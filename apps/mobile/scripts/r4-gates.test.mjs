@@ -64,3 +64,22 @@ test('C1 needs ten enrollments with a median of 16 s or less; C3 a p95 of 8 s or
     ],
   );
 });
+
+test('joins an event that logcat wrapped over several lines', () => {
+  const wrapped = `
+11-30 15:50:25.069  7472  7519 I ReactNativeJS: 'enroll.video_completed', { duration_ms: 130156,
+11-30 15:50:25.069  7472  7519 I ReactNativeJS:   keyframe_count: 6,
+11-30 15:50:25.069  7472  7519 I ReactNativeJS:   capture_ms: 5223,
+11-30 15:50:25.069  7472  7519 I ReactNativeJS:   voice_used: false }
+11-30 15:50:38.973  7472  7519 I ReactNativeJS: 'scan.tap_to_result', { duration_ms: 4156, ok: true, detection_count: 1 }
+`;
+  assert.deepEqual(readTimings(wrapped).video, [
+    {
+      duration_ms: 130156,
+      keyframe_count: 6,
+      capture_ms: 5223,
+      voice_used: false,
+    },
+  ]);
+  assert.deepEqual(readTimings(wrapped).scan, [4156]);
+});

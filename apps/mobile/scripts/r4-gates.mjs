@@ -9,7 +9,12 @@ const LINE =
 
 export function readTimings(text) {
   const out = { enroll: [], video: [], scan: [], scanFailures: 0 };
-  for (const line of text.split('\n')) {
+  // Metro wraps long objects over several logcat lines; join those continuations first.
+  const joined = text.replace(
+    /\n(?:\d\d-\d\d [\d:.]+ +\d+ +\d+ \w ReactNativeJS:)?\s{2,}(?=\w+\W)/g,
+    ' ',
+  );
+  for (const line of joined.split('\n')) {
     const match = LINE.exec(line);
     if (!match) continue;
     const ms = Number(match[2]);
