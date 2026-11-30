@@ -171,6 +171,8 @@ jobs:
           EXPO_PUBLIC_NATIVE_CAMERA: ${{ inputs.video_enroll && '1' || '0' }}
           EXPO_PUBLIC_ONE_TRIP_ENROLL: ${{ inputs.video_enroll && '1' || '0' }}
           EXPO_PUBLIC_VIDEO_ENROLL: ${{ inputs.video_enroll && '1' || '0' }}
+          # ML Kit on the software-rendered emulator is slow, so give the product search more time.
+          EXPO_PUBLIC_VIDEO_SEARCH_LIMIT_MS: ${{ inputs.video_enroll && '12000' || '' }}
         working-directory: apps/mobile/android
         run: >-
           ./gradlew assembleRelease

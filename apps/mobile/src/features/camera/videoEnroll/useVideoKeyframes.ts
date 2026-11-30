@@ -19,7 +19,23 @@ import {
 } from './capture';
 import { boxCenter, type Point } from './geometry';
 
-export const VIDEO_SEARCH_LIMIT_MS = 4_000;
+const DEFAULT_VIDEO_SEARCH_LIMIT_MS = 4_000;
+
+/** A positive integer overrides the default; anything else (unset, empty, NaN, <= 0) keeps it. */
+export function parseSearchLimit(raw: string | undefined): number {
+  const value = Number(raw);
+  return raw !== undefined &&
+    raw.trim() !== '' &&
+    Number.isInteger(value) &&
+    value > 0
+    ? value
+    : DEFAULT_VIDEO_SEARCH_LIMIT_MS;
+}
+
+// Expo inlines EXPO_PUBLIC_* only for this static access. Only the Android E2E build sets it.
+export const VIDEO_SEARCH_LIMIT_MS = parseSearchLimit(
+  process.env.EXPO_PUBLIC_VIDEO_SEARCH_LIMIT_MS,
+);
 const TICK_MS = 100;
 
 export type CameraVideoFrame = {
