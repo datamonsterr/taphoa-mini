@@ -299,6 +299,13 @@ export function CameraScreen() {
                 onBarcodeScanned={barcode.onScan}
                 scanningRef={barcode.scanningRef}
                 dropHandler={Platform.OS === 'web' && !barcode.enabled}
+                prepareVideoDetection={
+                  videoAvailable &&
+                  quickActive &&
+                  !sheetOpen &&
+                  !addingAngle &&
+                  (!oneTripCapturing || !!video)
+                }
                 onVideoFrame={video ? onVideoFrame : undefined}
               />
             ) : null

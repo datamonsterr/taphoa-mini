@@ -35,6 +35,8 @@ export type ObjectDetectionProps = {
   objectDetection?: boolean;
   /** Called on the React Native thread with the camera's timestamp in milliseconds. */
   onObjects?: (objects: DetectedObject[], timestampMs: number) => void;
+  /** Warm the detector while the seller lines up the product before pressing the shutter. */
+  prepareVideoDetection?: boolean;
   /** Include Y thumbnails and upright dimensions while taking enrollment keyframes. */
   onVideoFrame?: (frame: CameraVideoFrame) => void;
 };
@@ -47,6 +49,7 @@ export function NativeLivePreview({
   codeMode = false,
   objectDetection = false,
   onObjects,
+  prepareVideoDetection = false,
   onVideoFrame,
 }: {
   cameraRef: React.RefObject<PictureTaker | null>;
@@ -71,8 +74,9 @@ export function NativeLivePreview({
     codeEnabled.setBlocking(codeMode);
   }, [codeEnabled, codeMode]);
   const sampleLuma = onVideoFrame != null;
+  const reportObjects = objectDetection && onObjects != null;
   const detectEnabled =
-    !codeMode && (sampleLuma || (objectDetection && onObjects != null));
+    !codeMode && (prepareVideoDetection || sampleLuma || reportObjects);
   const objectsEnabled = useMemo(() => createSynchronizable(false), []);
   const lastObjectFrame = useMemo(
     () => createSynchronizable<number | null>(null),
@@ -131,7 +135,8 @@ export function NativeLivePreview({
                   height: sideways ? metadata.width : metadata.height,
                 },
               });
-            } else {
+            }
+            if (reportObjects) {
               scheduleOnRN(deliverObjects, objects, timestampMs);
             }
           } catch (error) {

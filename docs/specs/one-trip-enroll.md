@@ -65,7 +65,8 @@ The phone sends **K = 6 by default, at most 8** (`MAX_IMAGES`; the server answer
 phone; the server does no frame selection.
 
 With the three enrollment flags enabled, the Android native camera supplies tracked boxes and a
-16×16 thumbnail from the frame's Y plane. The shutter starts a three-second search. When no
+16×16 thumbnail from the frame's Y plane. The detector warms up on entry to quick enrollment,
+and the shutter starts a four-second search. When no
 product locks before the deadline, the detector is unavailable, or capture ends with fewer than
 three confirmed keyframes, the shutter runs the R4 three-photo burst. Selected video stills
 enter the segmentation queue in selection order. The voice sheet opens when capture ends and

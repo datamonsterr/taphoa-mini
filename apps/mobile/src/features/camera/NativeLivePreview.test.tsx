@@ -195,3 +195,34 @@ test('video worklet delivers Y thumbnails and upright size before releasing the 
   });
   expect(dispose).toHaveBeenCalledTimes(1);
 });
+
+test('warms the detector before the video shutter and keeps the same tracker across it', async () => {
+  const detectObjects = jest.fn(() => []);
+  const createDetector = jest.mocked(createObjectDetector);
+  createDetector.mockClear();
+  createDetector.mockReturnValueOnce({
+    detectObjects,
+    dispose: jest.fn(),
+    name: 'ObjectDetector',
+    equals: jest.fn(),
+    toString: () => 'ObjectDetector',
+  });
+  const { rerender } = await render(
+    <Harness codeMode={false} prepareVideoDetection />,
+  );
+  mockOnFrame(mockFrame);
+  expect(detectObjects).toHaveBeenCalledTimes(1);
+
+  const onVideoFrame = jest.fn();
+  await rerender(
+    <Harness
+      codeMode={false}
+      prepareVideoDetection
+      onVideoFrame={onVideoFrame}
+    />,
+  );
+  mockOnFrame({ ...mockFrame, timestamp: 1_150 * timestampPerMs });
+  expect(createDetector).toHaveBeenCalledTimes(1);
+  expect(detectObjects).toHaveBeenCalledTimes(2);
+  expect(onVideoFrame).toHaveBeenCalledTimes(1);
+});

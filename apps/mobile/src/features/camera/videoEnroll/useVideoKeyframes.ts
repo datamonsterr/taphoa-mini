@@ -19,7 +19,7 @@ import {
 } from './capture';
 import { boxCenter, type Point } from './geometry';
 
-export const VIDEO_SEARCH_LIMIT_MS = 3_000;
+export const VIDEO_SEARCH_LIMIT_MS = 4_000;
 const TICK_MS = 100;
 
 export type CameraVideoFrame = {
@@ -85,12 +85,19 @@ export function useVideoKeyframes(cameraRef: RefObject<PictureTaker | null>) {
         'timestampMs' in action &&
         action.timestampMs - run.startedAt >= VIDEO_SEARCH_LIMIT_MS
       ) {
+        console.info('enroll.video_fallback', { reason: 'search_timeout' });
         cancel();
         return;
       }
       const { state, takeKeyframe } = reduceVideoEnroll(previous, action);
       run.state = state;
       if (state.phase === 'done' || state.phase === 'failed') {
+        if (state.phase === 'failed') {
+          console.info('enroll.video_fallback', {
+            reason: 'insufficient_keyframes',
+            keyframe_count: state.keyframes.length,
+          });
+        }
         session.current = null;
         finishSession(
           run,

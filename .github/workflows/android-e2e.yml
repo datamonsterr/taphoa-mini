@@ -389,13 +389,23 @@ jobs:
 
       # Screenshots (one per screen), commands.json and logs.
       - name: Upload Maestro debug output
-        if: always()
+        if: always() && !inputs.video_enroll
         uses: actions/upload-artifact@v7
         with:
           name: maestro-debug-${{ matrix.shard }}
           path: |
             apps/mobile/maestro-debug
             ~/.maestro/tests
+          if-no-files-found: warn
+
+      - name: Upload video enrollment evidence
+        if: always() && inputs.video_enroll
+        uses: actions/upload-artifact@v7
+        with:
+          name: video-enroll-evidence
+          path: |
+            apps/mobile/maestro-debug/**/takeScreenshot/video-enroll-*.png
+            apps/mobile/maestro-debug/**/screenshots/*.png
             apps/mobile/video-enroll-logcat.txt
           if-no-files-found: warn
 

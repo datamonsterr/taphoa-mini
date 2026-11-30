@@ -15,7 +15,9 @@ appId: com.datamonsterr.taphoamini
     timeout: 20000
 - assertVisible: 'Quét mã'
 - tapOn: 'Thêm vào kho với giá'
-- tapOn: 'Chụp'
+- tapOn:
+    text: 'Chụp'
+    waitToSettleTimeoutMs: 500
 - extendedWaitUntil:
     visible: 'Xoay sản phẩm chậm'
     timeout: 9000
