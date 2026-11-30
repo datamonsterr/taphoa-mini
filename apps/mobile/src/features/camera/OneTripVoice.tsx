@@ -9,6 +9,7 @@ import {
 
 import { Mic } from '@/components/icons';
 import { Icon } from '@/components/ui/Icon';
+import { isApiError } from '@/lib/api/errors';
 import { useSettingsStore } from '@/stores/settings';
 import { colors, fontSize, radius, size, space } from '@/theme';
 import { fontFamily } from '@/theme/typography';
@@ -63,9 +64,17 @@ export function OneTripVoice({ fixture, onResult }: Props) {
       (failure: unknown) => {
         if (mine !== attempt.current) return;
         setSending(false);
-        setError(
-          classifyFailure(failure) === 'no_speech' ? HEARD_NOTHING : FAILED,
-        );
+        const kind = classifyFailure(failure);
+        if (fixture) {
+          console.warn('enroll.voice_fixture_failed', {
+            kind,
+            ...(isApiError(failure) && {
+              status: failure.status,
+              code: failure.code,
+            }),
+          });
+        }
+        setError(kind === 'no_speech' ? HEARD_NOTHING : FAILED);
       },
     );
   };

@@ -171,12 +171,14 @@ jobs:
           EXPO_PUBLIC_NATIVE_CAMERA: ${{ inputs.video_enroll && '1' || '0' }}
           EXPO_PUBLIC_ONE_TRIP_ENROLL: ${{ inputs.video_enroll && '1' || '0' }}
           EXPO_PUBLIC_VIDEO_ENROLL: ${{ inputs.video_enroll && '1' || '0' }}
-          EXPO_PUBLIC_E2E_VIDEO_VOICE: ${{ inputs.video_enroll && '1' || '0' }}
         working-directory: apps/mobile/android
-        run: >-
-          ./gradlew assembleRelease
-          -PreactNativeArchitectures=x86_64
-          -Pandroid.enableMinifyInReleaseBuilds=false
+        run: |
+          if [ "$EXPO_PUBLIC_VIDEO_ENROLL" = 1 ]; then
+            # This recorded fixture goes through the real STT provider on Railway test.
+            EXPO_PUBLIC_E2E_VIDEO_VOICE_BYTES="$(node -e 'console.log(JSON.stringify([...require("node:fs").readFileSync(process.argv[1])]))' ../../../packages/eval/golden/voice/26-price-line-total-mismatch.m4a)"
+            export EXPO_PUBLIC_E2E_VIDEO_VOICE_BYTES
+          fi
+          ./gradlew assembleRelease -PreactNativeArchitectures=x86_64 -Pandroid.enableMinifyInReleaseBuilds=false
 
       # APKs are already compressed, so skip zip compression.
       - name: Upload APK

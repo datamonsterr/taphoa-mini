@@ -123,6 +123,10 @@ const encoder = new TextEncoder();
 
 /** The fixture's fake m4a: header plus the embedded `VOICE_PARSE=` answer, when it has one. */
 export function fixtureBytes(name: string): Uint8Array {
+  if (name === 'product-name-price-live.m4a') {
+    const bytes = process.env.EXPO_PUBLIC_E2E_VIDEO_VOICE_BYTES;
+    if (bytes) return Uint8Array.from(JSON.parse(bytes) as number[]);
+  }
   const answer = ANSWERS[name];
   if (!answer) return M4A_HEADER;
   const marker = encoder.encode(
@@ -153,20 +157,6 @@ export const fixtureClip = (name: string): VoiceClip => ({
 
 /** The multipart audio part for a clip. Native sends a lazily read file part; the web a Blob. */
 export async function clipToUpload(clip: VoiceClip) {
-  if (
-    clip.fixture &&
-    clip.name === 'product-name-price-live.m4a' &&
-    process.env.EXPO_PUBLIC_E2E_VIDEO_VOICE === '1'
-  ) {
-    // The Android video-enroll run uses real STT on the test backend. Supply the same recorded
-    // utterance on every emulator run through the existing R4 fixture entrance.
-    const { Asset } = await import('expo-asset');
-    const source =
-      require('../../../../../packages/eval/golden/voice/26-price-line-total-mismatch.m4a') as number;
-    const asset = await Asset.fromModule(source).downloadAsync();
-    if (!asset.localUri) throw new Error('Missing recorded voice fixture');
-    clip = { ...clip, uri: asset.localUri, fixture: false };
-  }
   if (Platform.OS === 'web') {
     if (clip.fixture)
       return {
