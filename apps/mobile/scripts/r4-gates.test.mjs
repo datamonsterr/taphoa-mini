@@ -9,11 +9,27 @@ const logcat = `
 11-25 10:00:03.000  1234  5678 I ReactNativeJS: 'scan.tap_to_result', { duration_ms: 20004, ok: false, detection_count: 0 }
 11-25 10:00:04.000  1234  5678 I ReactNativeJS: 'receipt.tap_to_navigation', { duration_ms: 900 }
 enroll.one_trip_completed {"duration_ms":15000,"shot_count":3,"voice_used":false}
+enroll.video_completed {"duration_ms":15000,"keyframe_count":6,"capture_ms":4200,"voice_used":false}
+11-25 10:00:08.000  1234  5678 I ReactNativeJS: 'enroll.video_completed', { duration_ms: 12400, keyframe_count: 3, capture_ms: 8000, voice_used: true }
 `;
 
-test('reads both events from logcat and browser console lines', () => {
+test('reads enrollment and scan events from logcat and browser console lines', () => {
   assert.deepEqual(readTimings(logcat), {
     enroll: [12400, 15000],
+    video: [
+      {
+        duration_ms: 15000,
+        keyframe_count: 6,
+        capture_ms: 4200,
+        voice_used: false,
+      },
+      {
+        duration_ms: 12400,
+        keyframe_count: 3,
+        capture_ms: 8000,
+        voice_used: true,
+      },
+    ],
     scan: [2100, 20004],
     scanFailures: 1,
   });

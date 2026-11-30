@@ -112,14 +112,15 @@ const capitalize = (text: string) =>
  * four digits, so "coca 330" stays a name.
  */
 export function parseNamePrice(text: string): { name: string; price?: number } {
-  const words = text.trim().split(/\s+/).filter(Boolean);
+  const nameOnly = text.trim().split(/\s+/).join(' ');
+  const words = nameOnly.replace(/[.!?,;…]+$/, '').split(' ');
   let start = words.length;
   while (start > 0 && isPriceWord(words[start - 1]!.toLocaleLowerCase('vi')))
     start--;
   const price = priceOf(
     words.slice(start).map((w) => w.toLocaleLowerCase('vi')),
   );
-  if (price === undefined) return { name: capitalize(words.join(' ')) };
+  if (price === undefined) return { name: capitalize(nameOnly) };
   const nameWords = words.slice(0, start);
   if (nameWords.at(-1)?.toLocaleLowerCase('vi') === 'giá') nameWords.pop();
   return { name: capitalize(nameWords.join(' ')), price };
@@ -128,14 +129,22 @@ export function parseNamePrice(text: string): { name: string; price?: number } {
 // --- Timing (gate C1: one product in 16 s or less) ------------------------------------------
 
 let startedAt: number | undefined;
+let videoCaptureMs: number | undefined;
 
 /** The first shutter press of a one-trip enrollment. */
 export function markOneTripStart(): void {
   startedAt = performance.now();
+  videoCaptureMs = undefined;
+}
+
+export function markVideoCaptureFinished(): void {
+  if (startedAt !== undefined)
+    videoCaptureMs = Math.round(performance.now() - startedAt);
 }
 
 export function cancelOneTrip(): void {
   startedAt = undefined;
+  videoCaptureMs = undefined;
 }
 
 /**
@@ -145,13 +154,23 @@ export function cancelOneTrip(): void {
 export function finishOneTrip(props: {
   shot_count: number;
   voice_used: boolean;
+  keyframe_count?: number;
 }): void {
   if (startedAt === undefined) return;
+  const { shot_count, voice_used, keyframe_count = 0 } = props;
+  const duration_ms = Math.round(performance.now() - startedAt);
   const payload = {
-    duration_ms: Math.round(performance.now() - startedAt),
-    ...props,
+    duration_ms,
+    shot_count,
+    voice_used,
   };
-  startedAt = undefined;
+  const capture_ms = videoCaptureMs;
+  cancelOneTrip();
   console.info('enroll.one_trip_completed', payload);
   capture('one_trip_enrollment_completed', payload);
+  if (capture_ms !== undefined && keyframe_count > 0) {
+    const video = { duration_ms, keyframe_count, capture_ms, voice_used };
+    console.info('enroll.video_completed', video);
+    capture('enroll.video_completed', video);
+  }
 }

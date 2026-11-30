@@ -53,7 +53,7 @@ function captureStill(camera: PictureTaker, options: CameraPictureOptions) {
   return next;
 }
 
-/** Only temporary probe files are deleted; full shutter photos belong to their session. */
+/** Discard a temporary camera file once the owning capture no longer needs it. */
 export function discardProbePhoto(uri: string) {
   if (!uri.startsWith('file:')) return;
   try {

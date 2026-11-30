@@ -5,16 +5,28 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const LINE =
-  /(enroll\.one_trip_completed|scan\.tap_to_result)\W.*?duration_ms\W+(\d+)(.*)/;
+  /(enroll\.(?:one_trip|video)_completed|scan\.tap_to_result)\W.*?duration_ms\W+(\d+)(.*)/;
 
 export function readTimings(text) {
-  const out = { enroll: [], scan: [], scanFailures: 0 };
+  const out = { enroll: [], video: [], scan: [], scanFailures: 0 };
   for (const line of text.split('\n')) {
     const match = LINE.exec(line);
     if (!match) continue;
     const ms = Number(match[2]);
     if (match[1] === 'enroll.one_trip_completed') out.enroll.push(ms);
-    else {
+    else if (match[1] === 'enroll.video_completed') {
+      const keyframes = /keyframe_count\W+(\d+)/.exec(match[3]);
+      const capture = /capture_ms\W+(\d+)/.exec(match[3]);
+      const voice = /voice_used\W+(true|false)/.exec(match[3]);
+      if (keyframes && capture && voice) {
+        out.video.push({
+          duration_ms: ms,
+          keyframe_count: Number(keyframes[1]),
+          capture_ms: Number(capture[1]),
+          voice_used: voice[1] === 'true',
+        });
+      }
+    } else {
       out.scan.push(ms);
       if (/ok\W+false/.test(match[3])) out.scanFailures++;
     }
@@ -59,6 +71,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.log(
       `${g.pass ? 'PASS' : 'FAIL'} ${g.id} ${g.label}: ${g.value ?? '-'} ms (limit ${g.limit} ms)`,
     );
+  for (const sample of timings.video) {
+    console.log(`enroll.video_completed ${JSON.stringify(sample)}`);
+  }
   console.log(
     `scan failures (timeouts/errors, counted in p95): ${timings.scanFailures}`,
   );

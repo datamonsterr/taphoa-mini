@@ -26,7 +26,7 @@ type Props = {
   onAddPhoto: () => void;
   onCreated: (product: Product) => void;
   /** One-trip enrollment: spoken name and price, and the C1 timing on save. */
-  oneTrip?: { fixture?: string };
+  oneTrip?: { fixture?: string; preparing?: boolean };
 };
 
 export function QuickEnrollSheet({
@@ -51,8 +51,9 @@ export function QuickEnrollSheet({
   const accepted = shots.filter((s) => s.status === 'accepted');
 
   async function save(values: ProductValues, forceNew = false) {
-    if (pending.current) return;
-    const references = selectReferences(useQuickEnrollStore.getState());
+    if (pending.current || oneTrip?.preparing) return;
+    const snapshot = useQuickEnrollStore.getState();
+    const references = selectReferences(snapshot);
     if (references.length < MIN_SHOTS) return;
     productId.current ??= newUuid();
     pending.current = true;
@@ -68,6 +69,11 @@ export function QuickEnrollSheet({
         finishOneTrip({
           shot_count: references.length,
           voice_used: spoken.version > 0,
+          keyframe_count: snapshot.shots.filter(
+            (shot) =>
+              shot.videoKeyframe &&
+              references.some(({ image_id }) => image_id === shot.imageId),
+          ).length,
         });
       onCreated(product);
       if (useQuickEnrollStore.getState().active) dispatch({ type: 'toggle' });
@@ -122,7 +128,7 @@ export function QuickEnrollSheet({
       onAddPhoto={onAddPhoto}
       onRemovePhoto={(id) => dispatch({ type: 'remove', id })}
       onSave={(values) => void save(values)}
-      saving={saving}
+      saving={saving || !!oneTrip?.preparing}
       barcodeError={barcodeError}
       onBarcodeChange={() => setBarcodeError('')}
       onClose={() => {

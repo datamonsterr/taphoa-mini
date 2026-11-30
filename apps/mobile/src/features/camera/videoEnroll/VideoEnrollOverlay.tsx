@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, View } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
 
 import { Text } from '@/components/ui';
+import { mapBox, type Size } from '@/lib/bbox';
 import { t, useT } from '@/lib/i18n';
 import { speakVietnamese, stopSpeech } from '@/lib/speech';
 import { useSettingsStore } from '@/stores/settings';
@@ -11,12 +12,13 @@ import { camera, colors, radius, size, space, typography } from '@/theme';
 import { strings } from '../strings';
 import { getVideoEnrollPrompt, type VideoEnrollState } from './capture';
 import { isVideoEnrollEnabled } from './flags';
-import { boxCenter, type Point } from './geometry';
+import { boxCenter, type Box, type Point } from './geometry';
 
 export type VideoEnrollOverlayProps = {
   state: VideoEnrollState;
-  /** Size in dp of the same preview the detections were normalized against. */
-  previewSize: { width: number; height: number };
+  previewSize: Size;
+  /** Upright camera frame size before the live preview crops it to cover the view. */
+  frameSize?: Size;
   onTap: (point: Point) => void;
 };
 
@@ -79,6 +81,7 @@ export function VideoEnrollOverlay(props: VideoEnrollOverlayProps) {
 function ActiveOverlay({
   state,
   previewSize,
+  frameSize = previewSize,
   onTap,
   prompt,
 }: VideoEnrollOverlayProps & {
@@ -88,6 +91,19 @@ function ActiveOverlay({
   const elder = useSettingsStore((settings) => settings.elderMode);
   const { width, height } = previewSize;
   const { lockedObject } = state;
+  const toPreview = ({ x, y, width, height }: Box) =>
+    mapBox(
+      [
+        x * frameSize.width,
+        y * frameSize.height,
+        width * frameSize.width,
+        height * frameSize.height,
+      ],
+      frameSize,
+      previewSize,
+      'cover',
+    );
+  const lockedBox = lockedObject && toPreview(lockedObject.box);
 
   useEffect(() => speakVietnamese(t(strings, prompt, 'vi')), [prompt]);
   useEffect(() => stopSpeech, []);
@@ -101,9 +117,11 @@ function ActiveOverlay({
       {width > 0 &&
         height > 0 &&
         state.detections.map(({ box, trackingId }, index) => {
+          const visible = toPreview(box);
+          if (!visible.width || !visible.height) return null;
           const target = elder ? size.tapXl : size.tapMin;
-          const horizontal = Math.max(0, (target - box.width * width) / 2);
-          const vertical = Math.max(0, (target - box.height * height) / 2);
+          const horizontal = Math.max(0, (target - visible.width) / 2);
+          const vertical = Math.max(0, (target - visible.height) / 2);
           return (
             <Pressable
               key={trackingId ?? `untracked-${index}`}
@@ -119,29 +137,39 @@ function ActiveOverlay({
                 const x = nativeEvent?.locationX;
                 const y = nativeEvent?.locationY;
                 const inside =
-                  x > 0 &&
-                  y > 0 &&
-                  x <= box.width * width &&
-                  y <= box.height * height;
+                  x > 0 && y > 0 && x <= visible.width && y <= visible.height;
+                const scale = Math.max(
+                  width / frameSize.width,
+                  height / frameSize.height,
+                );
+                const drawnWidth = frameSize.width * scale;
+                const drawnHeight = frameSize.height * scale;
                 onTap(
                   inside
-                    ? { x: box.x + x / width, y: box.y + y / height }
+                    ? {
+                        x:
+                          (visible.x + x + (drawnWidth - width) / 2) /
+                          drawnWidth,
+                        y:
+                          (visible.y + y + (drawnHeight - height) / 2) /
+                          drawnHeight,
+                      }
                     : boxCenter(box),
                 );
               }}
               style={[
                 styles.box,
                 {
-                  left: box.x * width,
-                  top: box.y * height,
-                  width: box.width * width,
-                  height: box.height * height,
+                  left: visible.x,
+                  top: visible.y,
+                  width: visible.width,
+                  height: visible.height,
                 },
               ]}
             />
           );
         })}
-      {lockedObject && width > 0 && height > 0 && (
+      {lockedBox && lockedBox.width > 0 && lockedBox.height > 0 && (
         <View
           pointerEvents="none"
           testID="video-enroll-locked"
@@ -149,10 +177,10 @@ function ActiveOverlay({
             styles.box,
             styles.locked,
             {
-              left: lockedObject.box.x * width,
-              top: lockedObject.box.y * height,
-              width: lockedObject.box.width * width,
-              height: lockedObject.box.height * height,
+              left: lockedBox.x,
+              top: lockedBox.y,
+              width: lockedBox.width,
+              height: lockedBox.height,
             },
           ]}
         />

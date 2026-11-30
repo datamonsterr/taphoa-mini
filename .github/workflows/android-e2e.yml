@@ -21,6 +21,10 @@ on:
         description: Business time HH:MM (Asia/Ho_Chi_Minh) both clocks start at, default 10:00; use 23:58 to prove a shard survives midnight
         required: false
         default: '10:00'
+      video_enroll:
+        description: Run video enrollment with all three flags on against the held Railway test backend
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -29,7 +33,7 @@ concurrency:
   group: >-
     android-e2e-${{ github.ref }}-${{
       github.event.action == 'labeled' && github.event.label.name != 'e2e' && github.run_id || 'active'
-    }}
+    }}-${{ inputs.video_enroll && 'video' || 'standard' }}
   cancel-in-progress: true
 
 jobs:
@@ -84,7 +88,7 @@ jobs:
   # Standard GitHub-hosted x86 runners expose KVM to the emulator jobs.
   backend-binary:
     needs: clerk-secrets
-    if: needs.clerk-secrets.outputs.configured == 'true'
+    if: needs.clerk-secrets.outputs.configured == 'true' && !inputs.video_enroll
     runs-on: ${{ vars.CI_HEAVY_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
@@ -155,7 +159,7 @@ jobs:
 
       - name: Build release APK
         env:
-          EXPO_PUBLIC_API_URL: http://10.0.2.2:8080
+          EXPO_PUBLIC_API_URL: ${{ inputs.video_enroll && vars.BACKEND_URL_TEST || 'http://10.0.2.2:8080' }}
           # Expo embeds these during assembleRelease, not when Maestro launches the APK.
           EXPO_PUBLIC_POSTHOG_KEY: ${{ secrets.POSTHOG_PROJECT_TOKEN }}
           EXPO_PUBLIC_POSTHOG_HOST: ${{ vars.POSTHOG_HOST }}
@@ -164,6 +168,10 @@ jobs:
           EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ secrets.CLERK_PUBLISHABLE_KEY }}
           # voice.yaml opens taphoa://voice?fixture=<clip>: the E2E build honours the fixture param.
           EXPO_PUBLIC_VOICE_FIXTURES: '1'
+          EXPO_PUBLIC_NATIVE_CAMERA: ${{ inputs.video_enroll && '1' || '0' }}
+          EXPO_PUBLIC_ONE_TRIP_ENROLL: ${{ inputs.video_enroll && '1' || '0' }}
+          EXPO_PUBLIC_VIDEO_ENROLL: ${{ inputs.video_enroll && '1' || '0' }}
+          EXPO_PUBLIC_E2E_VIDEO_VOICE: ${{ inputs.video_enroll && '1' || '0' }}
         working-directory: apps/mobile/android
         run: >-
           ./gradlew assembleRelease
@@ -190,17 +198,16 @@ jobs:
   maestro:
     name: maestro (${{ matrix.shard }})
     needs: [clerk-secrets, backend-binary, apk]
-    if: needs.clerk-secrets.outputs.configured == 'true'
+    if: >-
+      !cancelled() && needs.clerk-secrets.outputs.configured == 'true' &&
+      needs.apk.result == 'success' &&
+      (inputs.video_enroll || needs.backend-binary.result == 'success')
     runs-on: ${{ vars.CI_ANDROID_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - shard: a
-            flows: .maestro/multi-session.yaml .maestro/onboarding.yaml .maestro/assistant.yaml .maestro/voice.yaml .maestro/smoke.yaml .maestro/receipts.yaml .maestro/grid-sale.yaml .maestro/expense.yaml
-          - shard: b
-            flows: .maestro/quick-enroll.yaml .maestro/inventory.yaml .maestro/debts.yaml .maestro/checkout.yaml .maestro/barcode.yaml .maestro/voice-bubble.yaml .maestro/assistant-mic-denied.yaml .maestro/close-day.yaml .maestro/void-sale.yaml
+        shard: ${{ fromJSON(inputs.video_enroll && '["video"]' || '["a","b"]') }}
     env:
       MAESTRO_VERSION: 2.11.0
       # Opt out of Maestro telemetry and the update/analyze banners in CI logs.
@@ -209,6 +216,10 @@ jobs:
       # Tags the Clerk users the flows create (sign-in.yaml) so the last step can delete exactly
       # this shard's users. Only [a-z0-9-].
       RUN_TAG: ${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
+      MAESTRO_FLOWS: >-
+        ${{ matrix.shard == 'a' && '.maestro/multi-session.yaml .maestro/onboarding.yaml .maestro/assistant.yaml .maestro/voice.yaml .maestro/smoke.yaml .maestro/receipts.yaml .maestro/grid-sale.yaml .maestro/expense.yaml' ||
+            matrix.shard == 'b' && '.maestro/quick-enroll.yaml .maestro/inventory.yaml .maestro/debts.yaml .maestro/checkout.yaml .maestro/barcode.yaml .maestro/voice-bubble.yaml .maestro/assistant-mic-denied.yaml .maestro/close-day.yaml .maestro/void-sale.yaml' ||
+            '.maestro/video/enroll.yaml' }}
     steps:
       - uses: actions/checkout@v7
       # Only the jank budget script and the final Clerk sweep need Node; the sweep installs just
@@ -228,16 +239,19 @@ jobs:
           java-version: '17'
 
       - uses: actions/download-artifact@v8
+        if: '!inputs.video_enroll'
         with:
           name: backend-binary
           path: ci-bin
-      - run: chmod +x ci-bin/taphoa-api
+      - if: '!inputs.video_enroll'
+        run: chmod +x ci-bin/taphoa-api
       # Lands where the old in-job Gradle build wrote it, so the emulator step path is unchanged.
       - uses: actions/download-artifact@v8
         with:
           name: android-apk
           path: apps/mobile/android/app/build/outputs/apk/release
       - uses: actions/cache@v6
+        if: '!inputs.video_enroll'
         id: models
         with:
           path: |
@@ -247,6 +261,7 @@ jobs:
       # Postgres, Redis, RustFS in compose plus the release backend on :8080 (all interfaces).
       # S3 URLs are presigned for 10.0.2.2 so the emulator can download images.
       - name: Start backend stack
+        if: '!inputs.video_enroll'
         env:
           BACKEND_BIN: ${{ github.workspace }}/ci-bin/taphoa-api
           E2E_PUBLIC_HOST: 10.0.2.2
@@ -265,6 +280,16 @@ jobs:
           echo "$clock" | tee -a "$GITHUB_ENV"
           while IFS= read -r line; do export "${line?}"; done <<<"$clock"
           scripts/e2e/stack.sh up
+
+      - name: Prepare Railway test and the emulator camera source
+        if: inputs.video_enroll
+        env:
+          TEST_BACKEND: ${{ vars.BACKEND_URL_TEST }}
+        run: |
+          test -n "$TEST_BACKEND"
+          scripts/ci/wait-healthy.sh "$TEST_BACKEND"
+          command -v ffmpeg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; }
+          bash apps/mobile/scripts/make-video-enroll-clip.sh "$GITHUB_WORKSPACE/video-enroll.mp4"
 
       - name: Install Maestro CLI
         run: |
@@ -327,6 +352,7 @@ jobs:
         env:
           # The host-side receipt seed signs in as this flow's own Clerk test user.
           MAESTRO_CLERK_SECRET_KEY: ${{ secrets.CLERK_SECRET_KEY }}
+          E2E_VIDEO_ENROLL: ${{ inputs.video_enroll && '1' || '0' }}
         with:
           api-level: 34
           target: google_apis
@@ -341,15 +367,16 @@ jobs:
           # virtualscene: the emulated back camera renders a 3D scene, so capture returns a real image.
           emulator-options: >-
             -no-window -gpu swiftshader_indirect -no-snapshot-save -noaudio -no-boot-anim
-            -camera-back virtualscene
-          script: apps/mobile/scripts/e2e-android.sh apps/mobile/android/app/build/outputs/apk/release/app-release.apk ${{ matrix.flows }}
+            -camera-back ${{ inputs.video_enroll && format('videofile:{0}/video-enroll.mp4', github.workspace) || 'virtualscene' }}
+            ${{ inputs.video_enroll && '-no-snapshot-load' || '' }}
+          script: apps/mobile/scripts/e2e-android.sh apps/mobile/android/app/build/outputs/apk/release/app-release.apk $MAESTRO_FLOWS
 
       - name: Backend log
-        if: always()
+        if: always() && !inputs.video_enroll
         run: tail -n 200 .e2e-stack/backend.log || true
 
       - name: Stop backend stack
-        if: always()
+        if: always() && !inputs.video_enroll
         run: scripts/e2e/stack.sh down
 
       - name: Upload Maestro report
@@ -369,11 +396,12 @@ jobs:
           path: |
             apps/mobile/maestro-debug
             ~/.maestro/tests
+            apps/mobile/video-enroll-logcat.txt
           if-no-files-found: warn
 
       # The backend's own view of each request (status, multipart rejections, panics).
       - name: Upload backend log
-        if: always()
+        if: always() && !inputs.video_enroll
         uses: actions/upload-artifact@v7
         with:
           name: maestro-backend-log-${{ matrix.shard }}
@@ -423,7 +451,7 @@ jobs:
   # the runner, Expo Go on the emulator loads it over 10.0.2.2.
   expo-go:
     needs: clerk-secrets
-    if: needs.clerk-secrets.outputs.configured == 'true'
+    if: needs.clerk-secrets.outputs.configured == 'true' && !inputs.video_enroll
     runs-on: ${{ vars.CI_ANDROID_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 45
     env:

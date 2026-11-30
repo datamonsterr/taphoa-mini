@@ -59,13 +59,42 @@ adb shell dumpsys gfxinfo "$app_id" reset >/dev/null || true
 maestro_status=0
 tag_args=()
 if [ -n "${RUN_TAG:-}" ]; then tag_args=(-e "RUN_TAG=$RUN_TAG"); fi
-maestro test "${tag_args[@]}" "${flows[@]}" \
+video_args=()
+if [ "${E2E_VIDEO_ENROLL:-}" = 1 ]; then
+  adb logcat -c
+  video_args=(--test-output-dir maestro-debug)
+fi
+maestro test "${tag_args[@]}" "${video_args[@]}" "${flows[@]}" \
   --format junit --output maestro-report.xml \
   --debug-output maestro-debug --flatten-debug-output || maestro_status=$?
+
+video_status=0
+if [ "${E2E_VIDEO_ENROLL:-}" = 1 ]; then
+  adb logcat -d -s ReactNativeJS:I >video-enroll-logcat.txt
+  node --input-type=module - video-enroll-logcat.txt <<'JS' || video_status=$?
+import { readFileSync } from 'node:fs';
+import { readTimings } from './scripts/r4-gates.mjs';
+const timings = readTimings(readFileSync(process.argv[2], 'utf8'));
+const sample = timings.video.find(({ keyframe_count, voice_used }) =>
+  keyframe_count >= 3 && keyframe_count <= 8 && voice_used,
+);
+if (!sample || timings.scan.length <= timings.scanFailures) {
+  console.error('Expected a completed video enrollment with voice and a successful scan');
+  process.exit(1);
+}
+const result = `enroll.video_completed ${JSON.stringify(sample)}`;
+console.log(result);
+if (process.env.GITHUB_STEP_SUMMARY) {
+  const { appendFileSync } = await import('node:fs');
+  appendFileSync(process.env.GITHUB_STEP_SUMMARY, `Video enroll sample\n\n\`${result}\`\n`);
+}
+JS
+fi
 
 adb shell dumpsys gfxinfo "$app_id" >gfxinfo.txt || true
 budget_status=0
 node scripts/gfxinfo-budget.mjs gfxinfo.txt || budget_status=$?
 
 if [ "$maestro_status" -ne 0 ]; then exit "$maestro_status"; fi
+if [ "$video_status" -ne 0 ]; then exit "$video_status"; fi
 exit "$budget_status"

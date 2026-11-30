@@ -1,4 +1,5 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react-native';
+import { createElement as mockCreateElement } from 'react';
 
 import { setApiTransport } from '@/lib/api';
 import { createMockFetch, resetMockDb } from '@/test/mock';
@@ -9,6 +10,10 @@ import { CameraScreen } from './CameraScreen';
 import { initialQuickEnroll, useQuickEnrollStore } from './quickEnroll';
 import { uploadClipsAsBlobs } from '../voice/testing';
 import { uploadPartsAsBlobs } from './testing';
+import {
+  VIDEO_SEARCH_LIMIT_MS,
+  type CameraVideoFrame,
+} from './videoEnroll/useVideoKeyframes';
 
 jest.mock('./oneTrip', () => ({
   ...jest.requireActual('./oneTrip'),
@@ -21,6 +26,23 @@ jest.mock('expo-router', () => ({
   useLocalSearchParams: () => mockParams,
   useIsFocused: () => true,
 }));
+
+let mockNative = false;
+let mockDetector = false;
+let mockOnVideoFrame: ((frame: CameraVideoFrame) => void) | undefined;
+jest.mock('./LivePreview', () => {
+  const actual =
+    jest.requireActual<typeof import('./LivePreview')>('./LivePreview');
+  return {
+    ...actual,
+    useNativeCameraEnabled: () => mockNative,
+    isNativeObjectDetectorAvailable: () => mockDetector,
+    LivePreview: (props: React.ComponentProps<typeof actual.LivePreview>) => {
+      mockOnVideoFrame = props.onVideoFrame;
+      return mockCreateElement(actual.LivePreview, props);
+    },
+  };
+});
 
 type Call = { method: string; path: string; body?: unknown };
 let calls: Call[] = [];
@@ -46,8 +68,22 @@ beforeEach(() => {
   uploadPartsAsBlobs();
   uploadClipsAsBlobs();
   mockParams = { one_trip: '1', fixture: 'product-name-price.m4a' };
+  mockNative = false;
+  mockDetector = false;
+  mockOnVideoFrame = undefined;
 });
-afterEach(() => jest.restoreAllMocks());
+const originalFlags = {
+  EXPO_PUBLIC_NATIVE_CAMERA: process.env.EXPO_PUBLIC_NATIVE_CAMERA,
+  EXPO_PUBLIC_ONE_TRIP_ENROLL: process.env.EXPO_PUBLIC_ONE_TRIP_ENROLL,
+  EXPO_PUBLIC_VIDEO_ENROLL: process.env.EXPO_PUBLIC_VIDEO_ENROLL,
+};
+afterEach(() => {
+  jest.restoreAllMocks();
+  for (const [flag, original] of Object.entries(originalFlags)) {
+    if (original === undefined) delete process.env[flag];
+    else process.env[flag] = original;
+  }
+});
 
 const posts = (path: string) =>
   calls.filter((c) => c.method === 'POST' && c.path === path);
@@ -192,4 +228,100 @@ it('cut-outs take turns for the single inference slot and retry when it is busy'
   await screen.findByRole('header', { name: 'Thêm hàng nhanh · 3/3' });
   expect(maxInFlight).toBe(1);
   expect(posts('/v1/segment/points')).toHaveLength(4);
+});
+
+function enableVideo(native: boolean, detector: boolean) {
+  mockNative = native;
+  mockDetector = detector;
+  process.env.EXPO_PUBLIC_NATIVE_CAMERA = '1';
+  process.env.EXPO_PUBLIC_ONE_TRIP_ENROLL = '1';
+  process.env.EXPO_PUBLIC_VIDEO_ENROLL = '1';
+}
+
+it.each([
+  [false, false],
+  [true, false],
+])(
+  'starts the R4 burst immediately when native=%s detector=%s',
+  async (native, detector) => {
+    enableVideo(native, detector);
+    await startOneTrip();
+    expect(screen.queryByTestId('video-enroll-overlay')).toBeNull();
+    await screen.findByRole('header', { name: 'Thêm hàng nhanh · 3/3' });
+    expect(posts('/v1/segment/points')).toHaveLength(3);
+  },
+);
+
+it('falls back to the R4 burst after a bounded search without a lock', async () => {
+  enableVideo(true, true);
+  const now = jest.spyOn(performance, 'now').mockReturnValue(0);
+  await startOneTrip();
+  expect(screen.getByTestId('video-enroll-overlay')).toBeOnTheScreen();
+  expect(posts('/v1/images')).toHaveLength(0);
+  now.mockReturnValue(VIDEO_SEARCH_LIMIT_MS);
+  await screen.findByRole('header', { name: 'Thêm hàng nhanh · 3/3' });
+  expect(screen.queryByTestId('video-enroll-overlay')).toBeNull();
+  expect(posts('/v1/segment/points')).toHaveLength(3);
+});
+
+it('captures six diverse keyframes, uses the selected order and tracked centres, and saves with voice', async () => {
+  enableVideo(true, true);
+  const now = jest.spyOn(performance, 'now').mockReturnValue(0);
+  const info = jest.spyOn(console, 'info').mockImplementation(() => {});
+  await startOneTrip();
+
+  const frame = async (time: number, angle: number) => {
+    now.mockReturnValue(time);
+    await act(async () =>
+      mockOnVideoFrame!({
+        size: { width: 720, height: 1280 },
+        detections: [
+          {
+            trackingId: 1,
+            box: { x: 0.42 - angle * 0.025, y: 0.25, width: 0.36, height: 0.4 },
+            luma: Array.from(
+              { length: 256 },
+              (_, i) => 10 + angle * 42 + ((i + Math.floor(i / 16)) % 2) * 20,
+            ),
+          },
+        ],
+      }),
+    );
+  };
+  await frame(10, 0);
+  await frame(510, 0);
+  expect(screen.getByTestId('video-enroll-locked')).toBeOnTheScreen();
+  expect(screen.getByRole('progressbar')).toBeOnTheScreen();
+  for (let angle = 1; angle < 6; angle++) await frame(510 + angle * 300, angle);
+  await screen.findByRole('header', { name: 'Thêm hàng nhanh · 6/3' });
+
+  const segments = posts('/v1/segment/points').map(
+    ({ body }) =>
+      body as {
+        image_id: string;
+        points: { x: number; y: number; label: number }[];
+      },
+  );
+  expect(segments).toHaveLength(6);
+  expect(segments[0]!.points).toEqual([{ x: 442, y: 461, label: 1 }]);
+  expect(segments[1]!.points[0]!.x).toBeLessThan(segments[0]!.points[0]!.x);
+
+  await fireEvent.press(screen.getByRole('button', { name: 'Nói tên và giá' }));
+  await waitFor(() =>
+    expect(screen.getByLabelText('Giá bán')).toHaveTextContent('5.000đ'),
+  );
+  now.mockReturnValue(6_300);
+  await fireEvent.press(screen.getByLabelText('Lưu sản phẩm'));
+  await screen.findByText('Đã thêm Mì hảo hảo');
+  expect(posts('/v1/products')[0]!.body).toMatchObject({
+    name: 'Mì hảo hảo',
+    price: 5000,
+    references: segments.map(({ image_id }) => ({ image_id })),
+  });
+  expect(info).toHaveBeenCalledWith('enroll.video_completed', {
+    duration_ms: 6300,
+    keyframe_count: 6,
+    capture_ms: 2010,
+    voice_used: true,
+  });
 });

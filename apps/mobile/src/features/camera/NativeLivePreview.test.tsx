@@ -153,3 +153,45 @@ test('object detection is opt-in, throttles on frame time and yields to code mod
   expect(detectObjects).toHaveBeenCalledTimes(2);
   expect(dispose).toHaveBeenCalledTimes(1);
 });
+
+test('video worklet delivers Y thumbnails and upright size before releasing the frame', async () => {
+  jest.mocked(createObjectDetector).mockReturnValueOnce({
+    detectObjects: () => [
+      { trackingId: 7, x: 0, y: 0, width: 128, height: 96 },
+    ],
+    dispose: jest.fn(),
+    name: 'ObjectDetector',
+    equals: jest.fn(),
+    toString: () => 'ObjectDetector',
+  });
+  const plane = new Uint8Array(132 * 96).fill(82);
+  const dispose = jest.fn();
+  const onVideoFrame = jest.fn(() => expect(dispose).not.toHaveBeenCalled());
+  await render(<Harness codeMode={false} onVideoFrame={onVideoFrame} />);
+  const frame = {
+    ...mockFrame,
+    dispose,
+    isPlanar: true,
+    getPlanes: () => [
+      {
+        isValid: true,
+        width: 128,
+        height: 96,
+        bytesPerRow: 132,
+        getPixelBuffer: () => plane.buffer,
+      },
+    ],
+  };
+  mockOnFrame(frame);
+  expect(onVideoFrame).toHaveBeenCalledWith({
+    detections: [
+      {
+        trackingId: 7,
+        box: { x: 0, y: 0, width: 1, height: 1 },
+        luma: Array(256).fill(82),
+      },
+    ],
+    size: { width: 96, height: 128 },
+  });
+  expect(dispose).toHaveBeenCalledTimes(1);
+});
