@@ -32,6 +32,10 @@ export const strings: Dict = {
     loading: 'Đang tải tài khoản',
     loadError: 'Không tải được tài khoản. Kiểm tra mạng rồi thử lại.',
     loadServerError: 'Máy chủ đang bận, chưa tải được tài khoản. Thử lại sau.',
+    loadNotFound:
+      'Không tìm thấy máy chủ, chưa tải được tài khoản. Máy chủ có thể đang tắt. Thử lại sau.',
+    loadAuthError:
+      'Máy chủ không nhận phiên đăng nhập này. Đăng xuất rồi đăng nhập lại.',
     retry: 'Thử lại',
     signOut: 'Đăng xuất',
     signOutError: 'Không đăng xuất được. Vui lòng thử lại.',
@@ -75,6 +79,10 @@ export const strings: Dict = {
     loadError: 'Could not load your account. Check your network and try again.',
     loadServerError:
       'The server is busy and could not load your account. Try again later.',
+    loadNotFound:
+      'The server was not found, so your account could not load. It may be offline. Try again later.',
+    loadAuthError:
+      'The server did not accept this sign-in. Sign out and sign in again.',
     retry: 'Try again',
     signOut: 'Sign out',
     signOutError: 'Could not sign out. Please try again.',

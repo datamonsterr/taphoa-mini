@@ -36,6 +36,21 @@ import { useLockOutgoingSession } from './useLockOutgoingSession';
 
 type GateState = { signedIn: boolean; hasMembership: boolean };
 
+/**
+ * Which sentence explains a failed `/v1/me`. Only a request that got no answer blames the network.
+ * A 404 means no backend answers at this URL (`/v1/me` itself always exists): a Railway test
+ * backend that is torn down answers `404 Application not found` from its edge. A 401 or 403
+ * means the server rejected the Clerk session, which signing in again fixes.
+ */
+export function meLoadErrorKey(
+  error: unknown,
+): 'loadError' | 'loadServerError' | 'loadNotFound' | 'loadAuthError' {
+  if (!isApiError(error)) return 'loadError';
+  if (error.status === 404) return 'loadNotFound';
+  if (error.status === 401 || error.status === 403) return 'loadAuthError';
+  return 'loadServerError';
+}
+
 /** What the bridge hands out while the device is locked: Clerk may have a session, the app has none. */
 const noToken = async () => null;
 
@@ -191,13 +206,7 @@ export function AuthGate({
       <Frame title={t('title')} back={false}>
         <FormError
           message={
-            signOut.failed
-              ? t('signOutError')
-              : t(
-                  isApiError(me.error) && me.error.status >= 500
-                    ? 'loadServerError'
-                    : 'loadError',
-                )
+            signOut.failed ? t('signOutError') : t(meLoadErrorKey(me.error))
           }
         />
         <ActionButton

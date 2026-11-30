@@ -35,7 +35,10 @@
       "extends": "preview",
       "env": {
         "EXPO_PUBLIC_API_URL": "https://backend-test-70c2.up.railway.app",
-        "EXPO_PUBLIC_ENVIRONMENT": "test"
+        "EXPO_PUBLIC_ENVIRONMENT": "test",
+        "EXPO_PUBLIC_NATIVE_CAMERA": "1",
+        "EXPO_PUBLIC_ONE_TRIP_ENROLL": "1",
+        "EXPO_PUBLIC_VIDEO_ENROLL": "1"
       }
     },
     "measure": {
@@ -43,7 +46,9 @@
       "env": {
         "EXPO_PUBLIC_API_URL": "https://backend-test-70c2.up.railway.app",
         "EXPO_PUBLIC_ENVIRONMENT": "test",
-        "EXPO_PUBLIC_ONE_TRIP_ENROLL": "1"
+        "EXPO_PUBLIC_NATIVE_CAMERA": "1",
+        "EXPO_PUBLIC_ONE_TRIP_ENROLL": "1",
+        "EXPO_PUBLIC_VIDEO_ENROLL": "1"
       }
     }
   }

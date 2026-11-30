@@ -49,6 +49,69 @@ from the sheet's camera tile; the shutter starts a one-trip capture only while n
   by sharpness, coverage ring, spoken prompts, phone boxes in scans, kNN voting. They need a local
   native ML Kit object-detection module (R3 ships barcode and text only) and the retrieval v2 work.
 
+## Video keyframes (epic #437)
+
+Decision: **video keyframes use the existing enrollment payload. No backend change, no
+migration, no new model.** The #301 keyframe endpoint is not ported.
+
+Payload (same as the photo burst):
+
+1. For each keyframe: `POST /v1/images` (purpose `enrollment`), then `POST /v1/segment/points`
+   with one positive point at the tracked box centre; keep the cut-out image id and bbox.
+2. `POST /v1/products` with `references: [{image_id, cutout_image_id, bbox}, ...]`.
+
+The phone sends **K = 6 by default, at most 8** (`MAX_IMAGES`; the server answers 409
+`image_limit` for 9, 422 for fewer than 3 = `MIN_REFERENCES`). Pick sharp, diverse frames on the
+phone; the server does no frame selection.
+
+### Evidence
+
+- Every reference is embedded, twice. The index job embeds the bbox crop and the cut-out of
+  each reference (`kind` `crop` and `cutout`), so 8 references give 16 embeddings plus one
+  prototype (mean of all of them, `reference_count` 8). Search takes the best of the nearest
+  embeddings and the prototype, so extra references only add match points. Nothing is capped or
+  down-sampled below 8.
+- Test `quick_enroll_eight_video_references_are_all_indexed_and_identifiable`
+  (`apps/backend/crates/api/tests/catalog.rs`): enrolls 8 references, checks 8 ordered
+  `product_images` rows, 16 embeddings over 8 images, prototype count 8, and that the 8th frame
+  alone finds the product (409 `duplicate_suspected`, similarity above 0.99) although only the
+  first reference is embedded while the request runs. It uses the mock embedder, so it proves
+  the plumbing, not retrieval quality.
+- Retrieval quality of 8 video frames against the 3-photo burst is **not measured**. The eval
+  tooling (`apps/backend/scripts/eval-recognition.sh`, `recognition-evidence.md`) needs the
+  embedder weights and an owner-supplied labelled dataset (see that file: none is in the repo,
+  and `PRD` A1 is still open). Measure it on the test backend with the R4 owner run (C1/C3)
+  before turning the video flow on by default.
+
+### What #301 added that references lack
+
+Migration 1603 widened `product_images.position` to 0..23 and added `source`
+(`photo`/`keyframe`); the endpoint took 8 to 24 frames and the index job picked 16 by
+farthest-point sampling on the embeddings (plus rotate/far augmentation). With K at most 8
+there is nothing to sample down, so it is not needed. Revisit only if measured quality at 8
+frames is clearly worse than the burst; that would need a decision first (and no SigLIP2).
+
+### Limits the phone must respect
+
+- **Sequential cut-outs.** One inference slot: `POST /v1/segment/points` answers 503
+  `unavailable` ("segmenter busy", `Retry-After: 1`) when it is held. Run cut-outs one at a
+  time and retry a 503 after the `Retry-After` delay (a few attempts, then drop that frame).
+- **Segmentation rate limit:** 60 requests per minute per member (`RATE_LIMIT_SEGMENT_PER_MINUTE`),
+  shared with `POST /v1/segment`. 8 frames use 8 of them; do not retry in a tight loop. The
+  Railway test environment does not raise it (`.railway/railway.ts` preserves only the store,
+  join, recover and receipt limits). `POST /v1/images` has no rate limit.
+- **Body size.** 10 MiB per image (`MAX_UPLOAD_BYTES`); downsize frames to 1024 px as the photo
+  burst does. The products request is small JSON.
+- **Order matters.** The duplicate check embeds only the first reference. Put the sharpest,
+  most frontal frame first; a 409 `duplicate_suspected` can be overridden with `force_new`.
+- **Distinct images.** Each frame is its own `image_id`; reusing one is a 422.
+- **Indexing is asynchronous.** `POST /v1/products` returns 201 with `index_status` `pending`;
+  the product is only identifiable once the job finishes (`ready`, event `product.indexed`).
+  8 references cost 16 embeddings on the same inference slot, so allow a longer wait than for 3
+  before the first identify (not measured here).
+- **Cut-out upload race.** Embedding waits up to 1 s for a just-uploaded cut-out, then falls
+  back to the bbox crop of the original; await each upload before sending the products request.
+
 ## Instrumentation
 
 - `enroll.one_trip_completed` `{duration_ms, shot_count, voice_used}`: `console.info` (logcat tag

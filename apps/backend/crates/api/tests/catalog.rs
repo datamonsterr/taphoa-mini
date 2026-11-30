@@ -584,6 +584,110 @@ async fn quick_enroll_pending_persistence_worker_and_duplicate_semantics() {
     assert_eq!(forced["index_status"], "pending");
 }
 
+/// Video keyframes (epic #437) ride the 3..8 `references` payload. Eight references
+/// must all be stored in order, all be embedded by the index job (crop and cutout each),
+/// feed one prototype, and be searchable: the last frame identifies the product even
+/// though only the first reference is embedded while the request is handled.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn quick_enroll_eight_video_references_are_all_indexed_and_identifiable() {
+    let w = world().await;
+    let refs = references(&w, 8, "video").await;
+    let id = Uuid::now_v7();
+    let p = ok(
+        &w.app,
+        "POST",
+        "/v1/products",
+        "/v1/products",
+        &w.lead,
+        json!({"id": id, "price": 7000, "references": refs}),
+        StatusCode::CREATED,
+    )
+    .await;
+    assert_eq!(p["index_status"], "pending");
+    assert_eq!(p["images"].as_array().unwrap().len(), 8);
+    let pool = w.state.postgres.as_ref().unwrap();
+    let positions: Vec<i16> = sqlx::query_scalar(
+        "SELECT position FROM product_images WHERE product_id=$1 ORDER BY position",
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(positions, (0..8).collect::<Vec<i16>>());
+    // Request handling embeds only the first reference for the duplicate check.
+    assert_eq!(
+        count(
+            &w,
+            "SELECT count(*) FROM product_embeddings WHERE product_id=$1",
+            id
+        )
+        .await,
+        0
+    );
+
+    index_product(&w, id).await;
+    assert_eq!(
+        count(
+            &w,
+            "SELECT count(*) FROM product_embeddings WHERE product_id=$1",
+            id
+        )
+        .await,
+        16,
+        "one crop and one cutout embedding per reference"
+    );
+    assert_eq!(
+        count(
+            &w,
+            "SELECT count(DISTINCT image_id) FROM product_embeddings WHERE product_id=$1",
+            id
+        )
+        .await,
+        8
+    );
+    assert_eq!(
+        count(
+            &w,
+            "SELECT reference_count::bigint FROM product_prototypes WHERE product_id=$1",
+            id
+        )
+        .await,
+        8
+    );
+
+    // Identify: a later frame (never the one embedded at enroll time) finds the product.
+    // The new request's first cutout has the same bytes as frame 8's cutout.
+    let probe = json!([
+        {"image_id": upload(&w, &w.lead, "probe-photo-0").await,
+         "cutout_image_id": upload(&w, &w.lead, "video-cutout-7").await,
+         "bbox": [0.0, 0.0, 2.0, 2.0]},
+        {"image_id": upload(&w, &w.lead, "probe-photo-1").await,
+         "cutout_image_id": upload(&w, &w.lead, "probe-cutout-1").await,
+         "bbox": [0.0, 0.0, 2.0, 2.0]},
+        {"image_id": upload(&w, &w.lead, "probe-photo-2").await,
+         "cutout_image_id": upload(&w, &w.lead, "probe-cutout-2").await,
+         "bbox": [0.0, 0.0, 2.0, 2.0]},
+    ]);
+    let err = expect_code(
+        &w.app,
+        "POST",
+        "/v1/products",
+        Some(&w.lead),
+        json!({"id": Uuid::now_v7(), "price": 7000, "references": probe}),
+        StatusCode::CONFLICT,
+        "duplicate_suspected",
+    )
+    .await;
+    assert_eq!(err["details"]["candidates"][0]["product_id"], json!(id));
+    assert!(
+        err["details"]["candidates"][0]["similarity"]
+            .as_f64()
+            .unwrap()
+            > 0.99
+    );
+}
+
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn quick_enroll_add_cutout_and_remove_enqueue() {
