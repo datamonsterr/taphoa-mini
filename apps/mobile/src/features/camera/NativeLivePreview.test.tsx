@@ -1,16 +1,30 @@
 /* eslint-disable @typescript-eslint/no-require-imports -- Jest mock factories run before imports. */
 import { act, render, waitFor } from '@testing-library/react-native';
 import { useRef } from 'react';
-import { NativeLivePreview } from './NativeLivePreview';
+import { Platform } from 'react-native';
+import { createObjectDetector } from '@taphoa/mlkit-object-detection';
+import {
+  NativeLivePreview,
+  type ObjectDetectionProps,
+} from './NativeLivePreview';
 import { useBarcodeScanner } from './useBarcodeScanner';
 import type { PictureTaker } from './capture';
 
-const mockFrame = { dispose: jest.fn() };
+const timestampPerMs = Platform.OS === 'android' ? 1e6 : 1e-3;
+const mockFrame = {
+  dispose: jest.fn(),
+  timestamp: 1_000 * timestampPerMs,
+  width: 128,
+  height: 96,
+  orientation: 'left',
+  isMirrored: false,
+};
 let mockOnFrame: (frame: typeof mockFrame) => void;
 const mockScan = jest.fn(() => ({
   barcodes: [{ rawValue: '4006381333931', formatName: 'EAN_13' }],
 }));
 const mockText = jest.fn(() => ({ text: '' }));
+jest.mock('@taphoa/mlkit-object-detection');
 jest.mock('react-native-vision-camera', () => {
   const { View } = require('react-native');
   const output = { dispose: jest.fn() };
@@ -28,21 +42,24 @@ jest.mock('react-native-vision-camera-mlkit', () => ({
   useTextRecognition: () => ({ textRecognition: mockText }),
 }));
 jest.mock('react-native-worklets', () => ({
-  createSynchronizable: () => {
-    let value = 0;
+  createSynchronizable: <T,>(initial: T) => {
+    let value = initial;
     return {
       getBlocking: () => value,
-      setBlocking: (next: number) => {
+      setBlocking: (next: T) => {
         value = next;
       },
     };
   },
-  scheduleOnRN: (fn: (...args: string[]) => void, ...args: string[]) =>
+  scheduleOnRN: <T extends unknown[]>(fn: (...args: T) => void, ...args: T) =>
     fn(...args),
 }));
 const lookup = jest.fn().mockResolvedValue({ id: 'known' });
 const onResult = jest.fn();
-function Harness({ codeMode = true }: { codeMode?: boolean }) {
+function Harness({
+  codeMode = true,
+  ...objectProps
+}: { codeMode?: boolean } & ObjectDetectionProps) {
   const ref = useRef<PictureTaker>(null);
   const scanningRef = useRef(true);
   const scanner = useBarcodeScanner({
@@ -53,6 +70,7 @@ function Harness({ codeMode = true }: { codeMode?: boolean }) {
   });
   return (
     <NativeLivePreview
+      {...objectProps}
       codeMode={codeMode}
       cameraRef={ref}
       scanningRef={scanningRef}
@@ -88,5 +106,50 @@ test('does not process frames outside code mode', async () => {
   await act(async () => mockOnFrame(mockFrame));
   expect(mockScan).not.toHaveBeenCalled();
   expect(mockText).not.toHaveBeenCalled();
+  expect(createObjectDetector).not.toHaveBeenCalled();
   expect(mockFrame.dispose).toHaveBeenCalled();
+});
+
+test('object detection is opt-in, throttles on frame time and yields to code mode', async () => {
+  const detectObjects = jest.fn(() => [
+    { trackingId: 7, x: 16, y: 12, width: 32, height: 12 },
+    { trackingId: null, x: 32, y: 24, width: 32, height: 24 },
+    { trackingId: null, x: 0, y: 0, width: 0, height: 0 },
+  ]);
+  const dispose = jest.fn();
+  jest.mocked(createObjectDetector).mockReturnValueOnce({
+    detectObjects,
+    dispose,
+    name: 'ObjectDetector',
+    equals: jest.fn(),
+    toString: () => 'ObjectDetector',
+  });
+  const onObjects = jest.fn();
+  const { rerender } = await render(
+    <Harness codeMode={false} onObjects={onObjects} />,
+  );
+  mockOnFrame(mockFrame);
+  expect(detectObjects).not.toHaveBeenCalled();
+
+  await rerender(
+    <Harness codeMode={false} objectDetection onObjects={onObjects} />,
+  );
+  mockOnFrame(mockFrame);
+  mockOnFrame({ ...mockFrame, timestamp: 1_100 * timestampPerMs });
+  mockOnFrame({ ...mockFrame, timestamp: 1_250 * timestampPerMs });
+  expect(detectObjects).toHaveBeenCalledTimes(2);
+  expect(onObjects).toHaveBeenNthCalledWith(
+    1,
+    [
+      { trackingId: 7, box: { x: 0.75, y: 0.125, width: 0.125, height: 0.25 } },
+      { trackingId: null, box: { x: 0.5, y: 0.25, width: 0.25, height: 0.25 } },
+    ],
+    1_000,
+  );
+  expect(onObjects).toHaveBeenNthCalledWith(2, expect.any(Array), 1_250);
+
+  await rerender(<Harness codeMode objectDetection onObjects={onObjects} />);
+  mockOnFrame({ ...mockFrame, timestamp: 1_500 * timestampPerMs });
+  expect(detectObjects).toHaveBeenCalledTimes(2);
+  expect(dispose).toHaveBeenCalledTimes(1);
 });

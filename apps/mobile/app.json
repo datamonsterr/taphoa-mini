@@ -69,6 +69,7 @@
         }
       ],
       "expo-asset",
+      "./modules/mlkit-object-detection/app.plugin.js",
       "./modules/voice-bubble/app.plugin.js",
       "expo-secure-store",
       "expo-localization",

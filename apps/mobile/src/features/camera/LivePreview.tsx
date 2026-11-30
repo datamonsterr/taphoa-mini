@@ -4,6 +4,7 @@ import { CameraView, type BarcodeScanningResult } from 'expo-camera';
 import { memo, useCallback, useEffect } from 'react';
 import { Platform, StyleSheet, TurboModuleRegistry } from 'react-native';
 import type { PictureTaker } from './capture';
+import type { ObjectDetectionProps } from './NativeLivePreview';
 
 import { BARCODE_SETTINGS } from './barcode';
 
@@ -57,7 +58,7 @@ type PreviewProps = {
   scanningRef: React.RefObject<boolean>;
   dropHandler: boolean;
   codeMode?: boolean;
-};
+} & ObjectDetectionProps;
 
 function ExpoLivePreview({
   cameraRef,

@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useImperativeHandle, useMemo } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+} from 'react';
 import { StyleSheet } from 'react-native';
 import {
   Camera,
@@ -15,6 +21,19 @@ import { discardProbePhoto } from './capture';
 import type { BarcodeScanningResult } from 'expo-camera';
 import { PostHogMaskView } from '@/components/ui/ReplayMask';
 import type { PictureTaker } from './capture';
+import {
+  getObjectDetectionFrameMetadata,
+  useObjectDetector,
+  type DetectedObject,
+} from './vision/objectDetection';
+
+const OBJECT_DETECTION_INTERVAL_MS = 125;
+
+export type ObjectDetectionProps = {
+  objectDetection?: boolean;
+  /** Called on the React Native thread with the camera's timestamp in milliseconds. */
+  onObjects?: (objects: DetectedObject[], timestampMs: number) => void;
+};
 
 export function NativeLivePreview({
   cameraRef,
@@ -22,13 +41,15 @@ export function NativeLivePreview({
   onBarcodeScanned,
   scanningRef,
   codeMode = false,
+  objectDetection = false,
+  onObjects,
 }: {
   cameraRef: React.RefObject<PictureTaker | null>;
   onReadyChange: (ready: boolean) => void;
   onBarcodeScanned: (result: BarcodeScanningResult) => void;
   scanningRef: React.RefObject<boolean>;
   codeMode?: boolean;
-}) {
+} & ObjectDetectionProps) {
   const { barcodeScanning } = useBarcodeScanning({
     formats: ['EAN_13', 'EAN_8', 'UPC_A', 'UPC_E', 'CODE_128'],
   });
@@ -44,6 +65,30 @@ export function NativeLivePreview({
   useEffect(() => {
     codeEnabled.setBlocking(codeMode);
   }, [codeEnabled, codeMode]);
+  const detectEnabled = objectDetection && !codeMode && onObjects != null;
+  const objectsEnabled = useMemo(() => createSynchronizable(false), []);
+  const lastObjectFrame = useMemo(
+    () => createSynchronizable<number | null>(null),
+    [],
+  );
+  useEffect(() => {
+    lastObjectFrame.setBlocking(null);
+    objectsEnabled.setBlocking(detectEnabled);
+    return () => objectsEnabled.setBlocking(false);
+  }, [detectEnabled, lastObjectFrame, objectsEnabled]);
+  const { detectObjects } = useObjectDetector(detectEnabled);
+  const onObjectsRef = useRef(onObjects);
+  useEffect(() => {
+    onObjectsRef.current = onObjects;
+  }, [onObjects]);
+  const deliverObjects = useCallback(
+    (objects: DetectedObject[], timestampMs: number) => {
+      if (objectsEnabled.getBlocking()) {
+        onObjectsRef.current?.(objects, timestampMs);
+      }
+    },
+    [objectsEnabled],
+  );
   const lastFrame = useMemo(() => createSynchronizable(0), []);
   const frames = useFrameOutput({
     pixelFormat: 'yuv',
@@ -51,7 +96,20 @@ export function NativeLivePreview({
     onFrame(frame) {
       'worklet';
       try {
-        if (!codeEnabled.getBlocking()) return;
+        if (!codeEnabled.getBlocking()) {
+          if (!objectsEnabled.getBlocking()) return;
+          const { timestampMs } = getObjectDetectionFrameMetadata(frame);
+          const last = lastObjectFrame.getBlocking();
+          if (last != null && timestampMs - last < OBJECT_DETECTION_INTERVAL_MS)
+            return;
+          lastObjectFrame.setBlocking(timestampMs);
+          try {
+            scheduleOnRN(deliverObjects, detectObjects(frame), timestampMs);
+          } catch (error) {
+            console.warn('Camera object detection failed', error);
+          }
+          return;
+        }
         const now = Date.now();
         if (now - lastFrame.getBlocking() < 500) return;
         lastFrame.setBlocking(now);
@@ -117,6 +175,7 @@ export function NativeLivePreview({
         device="back"
         isActive
         outputs={outputs}
+        orientationSource={detectEnabled ? 'interface' : 'device'}
         implementationMode="compatible"
         resizeMode="cover"
         onPreviewStarted={ready}
