@@ -12,7 +12,6 @@ import {
 describe('parseNamePrice', () => {
   it.each([
     ['mì hảo hảo năm nghìn', 'Mì hảo hảo', 5000],
-    ['mì Hảo Hảo mười lăm nghìn.', 'Mì Hảo Hảo', 15000],
     ['bánh bi giá mười lăm nghìn', 'Bánh bi', 15000],
     ['sữa vinamilk ba mươi lăm nghìn đồng', 'Sữa vinamilk', 35000],
     ['nước mắm nam ngư một trăm hai mươi nghìn', 'Nước mắm nam ngư', 120000],

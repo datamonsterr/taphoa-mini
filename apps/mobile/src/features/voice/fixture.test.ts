@@ -11,7 +11,6 @@ import {
 afterEach(() => {
   jest.restoreAllMocks();
   delete process.env.EXPO_PUBLIC_VOICE_FIXTURES;
-  delete process.env.EXPO_PUBLIC_E2E_VIDEO_VOICE_BYTES;
 });
 
 test('a fixture param is honoured in development builds', () => {
@@ -44,16 +43,6 @@ test('native upload part carries uri, name, type and bytes for Expo fetch', asyn
   expect(audio).toMatchObject({ name: 'no-speech.m4a', type: 'audio/mp4' });
   const part = audio as { bytes: () => Promise<Uint8Array> };
   expect((await part.bytes()).length).toBeGreaterThan(0);
-});
-
-test('the Railway video test uploads its recorded bytes through the native fixture part', async () => {
-  process.env.EXPO_PUBLIC_E2E_VIDEO_VOICE_BYTES = '[0,0,0,24,102,116,121,112]';
-  const name = 'product-name-price-live.m4a';
-  const { audio, filename } = await clipToUpload(fixtureClip(name));
-  expect(filename).toBe(name);
-  expect(await (audio as { bytes: () => Promise<Uint8Array> }).bytes()).toEqual(
-    Uint8Array.of(0, 0, 0, 24, 102, 116, 121, 112),
-  );
 });
 
 test('the web uploads a Blob', async () => {

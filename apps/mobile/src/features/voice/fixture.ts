@@ -123,10 +123,6 @@ const encoder = new TextEncoder();
 
 /** The fixture's fake m4a: header plus the embedded `VOICE_PARSE=` answer, when it has one. */
 export function fixtureBytes(name: string): Uint8Array {
-  if (name === 'product-name-price-live.m4a') {
-    const bytes = process.env.EXPO_PUBLIC_E2E_VIDEO_VOICE_BYTES;
-    if (bytes) return Uint8Array.from(JSON.parse(bytes) as number[]);
-  }
   const answer = ANSWERS[name];
   if (!answer) return M4A_HEADER;
   const marker = encoder.encode(

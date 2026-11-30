@@ -135,9 +135,10 @@ frames is clearly worse than the burst; that would need a decision first (and no
   samples, and checks the R4 gates.
 
 The Android E2E workflow's `video_enroll` dispatch option runs the flag-on Maestro flow against
-the Railway test backend. It supplies product footage through the emulator camera and sends a
-recorded Vietnamese utterance through the voice sheet to test STT. The run collects screenshots,
-logcat, and the measured enrollment time. Standard Android E2E runs use the flag-off build.
+the Railway test backend. It supplies product footage through the emulator camera and types the
+details into the R4 sheet while the test voice provider returns `voice_unavailable`. The run
+collects screenshots, logcat, and the measured enrollment time. Standard Android E2E runs use
+the flag-off build.
 
 ## Owner measurement (C1, C3)
 

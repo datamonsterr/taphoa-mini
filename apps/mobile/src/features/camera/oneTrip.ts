@@ -112,15 +112,14 @@ const capitalize = (text: string) =>
  * four digits, so "coca 330" stays a name.
  */
 export function parseNamePrice(text: string): { name: string; price?: number } {
-  const nameOnly = text.trim().split(/\s+/).join(' ');
-  const words = nameOnly.replace(/[.!?,;…]+$/, '').split(' ');
+  const words = text.trim().split(/\s+/).filter(Boolean);
   let start = words.length;
   while (start > 0 && isPriceWord(words[start - 1]!.toLocaleLowerCase('vi')))
     start--;
   const price = priceOf(
     words.slice(start).map((w) => w.toLocaleLowerCase('vi')),
   );
-  if (price === undefined) return { name: capitalize(nameOnly) };
+  if (price === undefined) return { name: capitalize(words.join(' ')) };
   const nameWords = words.slice(0, start);
   if (nameWords.at(-1)?.toLocaleLowerCase('vi') === 'giá') nameWords.pop();
   return { name: capitalize(nameWords.join(' ')), price };
