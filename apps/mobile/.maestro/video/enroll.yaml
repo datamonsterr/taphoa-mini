@@ -1,0 +1,58 @@
+appId: com.datamonsterr.taphoamini
+---
+# The emulator camera plays a moving product clip. Type the details in the R4 sheet while
+# Railway test returns voice_unavailable (see docs/deploy.md).
+- runFlow: ../subflows/launch.yaml
+- runFlow: ../subflows/sign-in.yaml
+- runFlow:
+    file: ../subflows/create-store.yaml
+    env:
+      STORE_NAME: 'Tạp hóa Video E2E'
+      OWNER_NAME: 'Cô Ba'
+- assertVisible: 'Quét mã'
+- tapOn: 'Thêm vào kho với giá'
+- tapOn:
+    text: 'Chụp'
+    waitToSettleTimeoutMs: 500
+- extendedWaitUntil:
+    visible: 'Xoay sản phẩm chậm'
+    timeout: 9000
+- takeScreenshot: video-enroll-01-coverage
+- extendedWaitUntil:
+    visible: 'Nói tên và giá'
+    timeout: 20000
+- tapOn: 'Tên (không bắt buộc)'
+- inputText: 'Mi Hao Hao Video E2E'
+- pressKey: Enter
+- assertVisible: 'Lưu sản phẩm'
+- tapOn: '1'
+- tapOn: '5'
+- scrollUntilVisible:
+    element:
+      text: '000'
+- tapOn: '000'
+- assertVisible: '15.000đ'
+- extendedWaitUntil:
+    visible:
+      text: 'Lưu sản phẩm'
+      enabled: true
+    timeout: 90000
+- takeScreenshot: video-enroll-02-details
+- tapOn: 'Lưu sản phẩm'
+# The toast is short-lived and a slow emulator can miss it; the matched scan below proves the save.
+- extendedWaitUntil:
+    visible: 'Đã thêm Mi Hao Hao Video E2E'
+    timeout: 60000
+    optional: true
+- takeScreenshot: video-enroll-03-saved
+- extendedWaitUntil:
+    notVisible: 'đang học'
+    timeout: 120000
+- tapOn: 'Chụp'
+- extendedWaitUntil:
+    visible:
+      text: 'Thêm vào giỏ'
+      enabled: true
+    timeout: 30000
+- assertVisible: '.*15.000đ.*'
+- takeScreenshot: video-enroll-04-matched

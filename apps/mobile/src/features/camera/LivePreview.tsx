@@ -38,14 +38,19 @@ export function useNativeCameraEnabled(): boolean {
     process.env.EXPO_PUBLIC_NATIVE_CAMERA !== '1'
   )
     return false;
+  return hasNativeCameraObjects('CameraFactory', 'VisionCameraMLKit');
+}
+
+export function isNativeObjectDetectorAvailable(): boolean {
+  return hasNativeCameraObjects('ObjectDetector');
+}
+
+function hasNativeCameraObjects(...names: string[]): boolean {
   if (!TurboModuleRegistry.get('NitroModules')) return false;
   try {
     const { NitroModules } =
       require('react-native-nitro-modules') as typeof import('react-native-nitro-modules');
-    return (
-      NitroModules.hasHybridObject('CameraFactory') &&
-      NitroModules.hasHybridObject('VisionCameraMLKit')
-    );
+    return names.every((name) => NitroModules.hasHybridObject(name));
   } catch {
     return false;
   }

@@ -26,6 +26,8 @@ import {
   useObjectDetector,
   type DetectedObject,
 } from './vision/objectDetection';
+import { addDetectionLuma } from './videoEnroll/yPlane';
+import type { CameraVideoFrame } from './videoEnroll/useVideoKeyframes';
 
 const OBJECT_DETECTION_INTERVAL_MS = 125;
 
@@ -33,6 +35,10 @@ export type ObjectDetectionProps = {
   objectDetection?: boolean;
   /** Called on the React Native thread with the camera's timestamp in milliseconds. */
   onObjects?: (objects: DetectedObject[], timestampMs: number) => void;
+  /** Warm the detector while the seller lines up the product before pressing the shutter. */
+  prepareVideoDetection?: boolean;
+  /** Include Y thumbnails and upright dimensions while taking enrollment keyframes. */
+  onVideoFrame?: (frame: CameraVideoFrame) => void;
 };
 
 export function NativeLivePreview({
@@ -43,6 +49,8 @@ export function NativeLivePreview({
   codeMode = false,
   objectDetection = false,
   onObjects,
+  prepareVideoDetection = false,
+  onVideoFrame,
 }: {
   cameraRef: React.RefObject<PictureTaker | null>;
   onReadyChange: (ready: boolean) => void;
@@ -65,7 +73,10 @@ export function NativeLivePreview({
   useEffect(() => {
     codeEnabled.setBlocking(codeMode);
   }, [codeEnabled, codeMode]);
-  const detectEnabled = objectDetection && !codeMode && onObjects != null;
+  const sampleLuma = onVideoFrame != null;
+  const reportObjects = objectDetection && onObjects != null;
+  const detectEnabled =
+    !codeMode && (prepareVideoDetection || sampleLuma || reportObjects);
   const objectsEnabled = useMemo(() => createSynchronizable(false), []);
   const lastObjectFrame = useMemo(
     () => createSynchronizable<number | null>(null),
@@ -78,14 +89,22 @@ export function NativeLivePreview({
   }, [detectEnabled, lastObjectFrame, objectsEnabled]);
   const { detectObjects } = useObjectDetector(detectEnabled);
   const onObjectsRef = useRef(onObjects);
+  const onVideoFrameRef = useRef(onVideoFrame);
   useEffect(() => {
     onObjectsRef.current = onObjects;
-  }, [onObjects]);
+    onVideoFrameRef.current = onVideoFrame;
+  }, [onObjects, onVideoFrame]);
   const deliverObjects = useCallback(
     (objects: DetectedObject[], timestampMs: number) => {
       if (objectsEnabled.getBlocking()) {
         onObjectsRef.current?.(objects, timestampMs);
       }
+    },
+    [objectsEnabled],
+  );
+  const deliverVideoFrame = useCallback(
+    (frame: CameraVideoFrame) => {
+      if (objectsEnabled.getBlocking()) onVideoFrameRef.current?.(frame);
     },
     [objectsEnabled],
   );
@@ -98,13 +117,28 @@ export function NativeLivePreview({
       try {
         if (!codeEnabled.getBlocking()) {
           if (!objectsEnabled.getBlocking()) return;
-          const { timestampMs } = getObjectDetectionFrameMetadata(frame);
+          const metadata = getObjectDetectionFrameMetadata(frame);
+          const { timestampMs } = metadata;
           const last = lastObjectFrame.getBlocking();
           if (last != null && timestampMs - last < OBJECT_DETECTION_INTERVAL_MS)
             return;
           lastObjectFrame.setBlocking(timestampMs);
           try {
-            scheduleOnRN(deliverObjects, detectObjects(frame), timestampMs);
+            const objects = detectObjects(frame);
+            if (sampleLuma) {
+              const sideways =
+                metadata.rotation === 90 || metadata.rotation === 270;
+              scheduleOnRN(deliverVideoFrame, {
+                detections: addDetectionLuma(frame, metadata, objects),
+                size: {
+                  width: sideways ? metadata.height : metadata.width,
+                  height: sideways ? metadata.width : metadata.height,
+                },
+              });
+            }
+            if (reportObjects) {
+              scheduleOnRN(deliverObjects, objects, timestampMs);
+            }
           } catch (error) {
             console.warn('Camera object detection failed', error);
           }

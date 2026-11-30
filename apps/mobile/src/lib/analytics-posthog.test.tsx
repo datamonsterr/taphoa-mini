@@ -101,6 +101,12 @@ const samples = {
     voice_used: true,
   },
   scan_tap_to_result: { duration_ms: 2100, ok: true, detection_count: 2 },
+  'enroll.video_completed': {
+    duration_ms: 15000,
+    keyframe_count: 6,
+    capture_ms: 4200,
+    voice_used: true,
+  },
 } satisfies AppEventProps;
 const requiredKeys: Record<keyof AppEventProps, string[]> = {
   $screen: ['$screen_name'],
@@ -121,6 +127,12 @@ const requiredKeys: Record<keyof AppEventProps, string[]> = {
   voice_sale_abandoned: ['stage'],
   one_trip_enrollment_completed: ['duration_ms', 'shot_count', 'voice_used'],
   scan_tap_to_result: ['duration_ms', 'ok', 'detection_count'],
+  'enroll.video_completed': [
+    'duration_ms',
+    'keyframe_count',
+    'capture_ms',
+    'voice_used',
+  ],
 };
 // $screen_name is the contract's reserved screen property, not a person's name.
 function assertSafe(value: unknown) {

@@ -153,3 +153,76 @@ test('object detection is opt-in, throttles on frame time and yields to code mod
   expect(detectObjects).toHaveBeenCalledTimes(2);
   expect(dispose).toHaveBeenCalledTimes(1);
 });
+
+test('video worklet delivers Y thumbnails and upright size before releasing the frame', async () => {
+  jest.mocked(createObjectDetector).mockReturnValueOnce({
+    detectObjects: () => [
+      { trackingId: 7, x: 0, y: 0, width: 128, height: 96 },
+    ],
+    dispose: jest.fn(),
+    name: 'ObjectDetector',
+    equals: jest.fn(),
+    toString: () => 'ObjectDetector',
+  });
+  const plane = new Uint8Array(132 * 96).fill(82);
+  const dispose = jest.fn();
+  const onVideoFrame = jest.fn(() => expect(dispose).not.toHaveBeenCalled());
+  await render(<Harness codeMode={false} onVideoFrame={onVideoFrame} />);
+  const frame = {
+    ...mockFrame,
+    dispose,
+    isPlanar: true,
+    getPlanes: () => [
+      {
+        isValid: true,
+        width: 128,
+        height: 96,
+        bytesPerRow: 132,
+        getPixelBuffer: () => plane.buffer,
+      },
+    ],
+  };
+  mockOnFrame(frame);
+  expect(onVideoFrame).toHaveBeenCalledWith({
+    detections: [
+      {
+        trackingId: 7,
+        box: { x: 0, y: 0, width: 1, height: 1 },
+        luma: Array(256).fill(82),
+      },
+    ],
+    size: { width: 96, height: 128 },
+  });
+  expect(dispose).toHaveBeenCalledTimes(1);
+});
+
+test('warms the detector before the video shutter and keeps the same tracker across it', async () => {
+  const detectObjects = jest.fn(() => []);
+  const createDetector = jest.mocked(createObjectDetector);
+  createDetector.mockClear();
+  createDetector.mockReturnValueOnce({
+    detectObjects,
+    dispose: jest.fn(),
+    name: 'ObjectDetector',
+    equals: jest.fn(),
+    toString: () => 'ObjectDetector',
+  });
+  const { rerender } = await render(
+    <Harness codeMode={false} prepareVideoDetection />,
+  );
+  mockOnFrame(mockFrame);
+  expect(detectObjects).toHaveBeenCalledTimes(1);
+
+  const onVideoFrame = jest.fn();
+  await rerender(
+    <Harness
+      codeMode={false}
+      prepareVideoDetection
+      onVideoFrame={onVideoFrame}
+    />,
+  );
+  mockOnFrame({ ...mockFrame, timestamp: 1_150 * timestampPerMs });
+  expect(createDetector).toHaveBeenCalledTimes(1);
+  expect(detectObjects).toHaveBeenCalledTimes(2);
+  expect(onVideoFrame).toHaveBeenCalledTimes(1);
+});

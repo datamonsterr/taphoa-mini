@@ -17,7 +17,12 @@ export function useObjectDetector(enabled = true) {
   const [detector, setDetector] = useState<ObjectDetector | null>(null);
   useEffect(() => {
     if (!enabled) return;
-    const detector = createObjectDetector();
+    let detector: ObjectDetector | null = null;
+    try {
+      detector = createObjectDetector();
+    } catch (error) {
+      console.warn('Camera object detector unavailable', error);
+    }
     // eslint-disable-next-line react-hooks/set-state-in-effect -- Create the native resource after commit and publish it to the frame worklet.
     setDetector(detector);
     return () => detector?.dispose();

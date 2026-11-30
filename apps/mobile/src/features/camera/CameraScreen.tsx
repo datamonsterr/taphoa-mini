@@ -28,7 +28,11 @@ import { CameraControls } from './CameraControls';
 import { styles } from './cameraStyles';
 import { confirmDiscardShots } from './quickEnrollParts';
 import { CartShortcut } from './CartShortcut';
-import { LivePreview, useNativeCameraEnabled } from './LivePreview';
+import {
+  isNativeObjectDetectorAvailable,
+  LivePreview,
+  useNativeCameraEnabled,
+} from './LivePreview';
 import type { PictureTaker } from './capture';
 import { selectMode, useCaptureModeStore } from './modeStore';
 import {
@@ -53,6 +57,8 @@ import { useCameraActions } from './useCameraActions';
 import { useScanView } from './useScanView';
 import { useScanSession } from './useScanSession';
 import { ViewfinderContent } from './ViewfinderContent';
+import { isVideoEnrollEnabled } from './videoEnroll/flags';
+import { VideoEnrollOverlay } from './videoEnroll/VideoEnrollOverlay';
 
 /** Screens 01–04: live camera, then frozen photo with boxes, prices and the `+` batch. */
 export function CameraScreen() {
@@ -94,6 +100,10 @@ export function CameraScreen() {
     fixture?: string;
   }>();
   const oneTrip = oneTripEnabled(searchParams.one_trip);
+  const videoAvailable =
+    isVideoEnrollEnabled() &&
+    nativeCameraEnabled &&
+    isNativeObjectDetectorAvailable();
   const receiptMode =
     searchParams.entry === 'receipt' || searchParams.mode === 'receipt';
   const joinedAt = useMembership()?.member.created_at;
@@ -108,11 +118,20 @@ export function CameraScreen() {
       reset,
       uploadImage,
     });
-  const { oneTripCapturing, startOneTrip, stopOneTrip } = useOneTripCapture({
+  const {
+    oneTripCapturing,
+    preparingVideo,
+    startOneTrip,
+    stopOneTrip,
+    video,
+    onVideoFrame,
+    onVideoTap,
+  } = useOneTripCapture({
     cameraRef,
     canEnroll,
     cameraReady,
     focused,
+    videoAvailable,
     uploadImage,
     onCaptured: () => setSheetOpen(true),
   });
@@ -191,7 +210,10 @@ export function CameraScreen() {
       setSheetOpen(false);
       setBarcodeResult(null);
       setAddingAngle(false);
-      if (!useQuickEnrollStore.getState().active) reset();
+      if (!useQuickEnrollStore.getState().active) {
+        if (videoAvailable) setCodeMode(false);
+        reset();
+      }
       dispatch({ type: 'toggle' });
     };
     if (quickActive && shots.length > 0) confirmDiscardShots(toggleMode);
@@ -205,6 +227,7 @@ export function CameraScreen() {
     cancelCapture,
     stopOneTrip,
     setBarcodeResult,
+    videoAvailable,
   ]);
 
   const openCart = useCallback(() => router.push('/cart'), [router]);
@@ -248,7 +271,7 @@ export function CameraScreen() {
       {focused ? <StatusBar style="light" /> : null}
       <View style={styles.modeRow}>
         <ModeToggle mode={mode} onChange={setMode} />
-        {nativeCameraEnabled ? (
+        {nativeCameraEnabled && !(quickActive && videoAvailable) ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Quét mã"
@@ -276,6 +299,14 @@ export function CameraScreen() {
                 onBarcodeScanned={barcode.onScan}
                 scanningRef={barcode.scanningRef}
                 dropHandler={Platform.OS === 'web' && !barcode.enabled}
+                prepareVideoDetection={
+                  videoAvailable &&
+                  quickActive &&
+                  !sheetOpen &&
+                  !addingAngle &&
+                  (!oneTripCapturing || !!video)
+                }
+                onVideoFrame={video ? onVideoFrame : undefined}
               />
             ) : null
           }
@@ -310,6 +341,14 @@ export function CameraScreen() {
             onAskPermission={askPermission}
             onOpenSettings={openSettings}
           />
+          {video ? (
+            <VideoEnrollOverlay
+              state={video.state}
+              frameSize={video.frameSize}
+              previewSize={viewSize}
+              onTap={onVideoTap}
+            />
+          ) : null}
         </Viewfinder>
       </View>
 
@@ -432,7 +471,12 @@ export function CameraScreen() {
           onCloseSheet={() => setSheetOpen(false)}
           onAddPhoto={() => setAddingAngle(true)}
           oneTrip={
-            oneTrip ? { fixture: fixtureName(searchParams.fixture) } : undefined
+            oneTrip
+              ? {
+                  fixture: fixtureName(searchParams.fixture),
+                  preparing: preparingVideo,
+                }
+              : undefined
           }
           onCreated={(product) => {
             setCreated((products) => [...products, product]);

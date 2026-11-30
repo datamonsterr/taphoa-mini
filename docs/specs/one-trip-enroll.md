@@ -64,6 +64,14 @@ The phone sends **K = 6 by default, at most 8** (`MAX_IMAGES`; the server answer
 `image_limit` for 9, 422 for fewer than 3 = `MIN_REFERENCES`). Pick sharp, diverse frames on the
 phone; the server does no frame selection.
 
+With the three enrollment flags enabled, the Android native camera supplies tracked boxes and a
+16×16 thumbnail from the frame's Y plane. The detector warms up on entry to quick enrollment,
+and the shutter starts a four-second search. When no
+product locks before the deadline, the detector is unavailable, or capture ends with fewer than
+three confirmed keyframes, the shutter runs the R4 three-photo burst. Selected video stills
+enter the segmentation queue in selection order. The voice sheet opens when capture ends and
+lets the seller fill in the product while the cut-outs finish.
+
 ### Evidence
 
 - Every reference is embedded, twice. The index job embeds the bbox crop and the cut-out of
@@ -120,7 +128,17 @@ frames is clearly worse than the burst; that would need a decision first (and no
 - `scan.tap_to_result` `{duration_ms, ok, detection_count}`: `console.info` and PostHog
   `scan_tap_to_result` for every checkout scan (flag independent). Timeouts (20 s) and errors log
   `ok: false` and count in the p95.
-- `apps/mobile/scripts/r4-gates.mjs <log>` reads both from a logcat dump and prints PASS/FAIL.
+- `enroll.video_completed` `{duration_ms, keyframe_count, capture_ms, voice_used}` reports a
+  saved video enrollment to `console.info` and PostHog. `capture_ms` runs from the shutter to
+  the end of keyframe capture. `keyframe_count` counts video references in the product request.
+- `apps/mobile/scripts/r4-gates.mjs <log>` reads the timing events from logcat, prints video
+  samples, and checks the R4 gates.
+
+The Android E2E workflow's `video_enroll` dispatch option runs the flag-on Maestro flow against
+the Railway test backend. It supplies product footage through the emulator camera and types the
+details into the R4 sheet while the test voice provider returns `voice_unavailable`. The run
+collects screenshots, logcat, and the measured enrollment time. Standard Android E2E runs use
+the flag-off build.
 
 ## Owner measurement (C1, C3)
 

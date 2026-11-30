@@ -19,7 +19,7 @@ type Props = {
   onCloseSheet: () => void;
   onAddPhoto: () => void;
   onCreated: (product: Product) => void;
-  oneTrip?: { fixture?: string };
+  oneTrip?: { fixture?: string; preparing?: boolean };
 };
 
 /** Quick-enroll overlays on top of the board: the point prompt and the "new product" sheet. */

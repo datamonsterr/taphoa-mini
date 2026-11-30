@@ -19,6 +19,7 @@ export type Shot = {
   mask?: { width: number; height: number; pngBase64: string };
   bbox?: [number, number, number, number];
   cutoutImageId?: string;
+  videoKeyframe?: boolean;
   status: ShotStatus;
   error?: string;
 };

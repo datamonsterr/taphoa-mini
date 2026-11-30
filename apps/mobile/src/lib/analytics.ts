@@ -77,6 +77,12 @@ export type AppEventProps = {
     shot_count: number;
     voice_used: boolean;
   };
+  'enroll.video_completed': {
+    duration_ms: number;
+    keyframe_count: number;
+    capture_ms: number;
+    voice_used: boolean;
+  };
   /** Gate C3: shutter press to scan result (or error) on the camera screen. */
   scan_tap_to_result: {
     duration_ms: number;
