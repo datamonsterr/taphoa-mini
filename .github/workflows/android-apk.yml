@@ -78,8 +78,15 @@ jobs:
             echo "EXPO_PUBLIC_API_URL=https://backend-production-5f5c.up.railway.app" >> "$GITHUB_ENV"
             echo "EXPO_PUBLIC_ENVIRONMENT=production" >> "$GITHUB_ENV"
           else
-            echo "EXPO_PUBLIC_API_URL=https://backend-test-70c2.up.railway.app" >> "$GITHUB_ENV"
-            echo "EXPO_PUBLIC_ENVIRONMENT=test" >> "$GITHUB_ENV"
+            # Test builds only; production keeps the three flags unset. Same flags as the test profile in apps/mobile/eas.json.
+            {
+              echo "EXPO_PUBLIC_API_URL=https://backend-test-70c2.up.railway.app"
+              echo "EXPO_PUBLIC_ENVIRONMENT=test"
+              echo "EXPO_PUBLIC_NATIVE_CAMERA=1"
+              echo "EXPO_PUBLIC_ONE_TRIP_ENROLL=1"
+              echo "EXPO_PUBLIC_VIDEO_ENROLL=1"
+            } >> "$GITHUB_ENV"
+            echo "Flags on: EXPO_PUBLIC_NATIVE_CAMERA=1, EXPO_PUBLIC_ONE_TRIP_ENROLL=1, EXPO_PUBLIC_VIDEO_ENROLL=1" >> "$GITHUB_STEP_SUMMARY"
           fi
 
       # Read by app.config.ts, so prebuild writes them into android/app/build.gradle.
@@ -151,6 +158,8 @@ jobs:
           **Install:** scan with the phone camera, or open [${APK_NAME}](${apk_url}) on the phone.
 
           ![Install QR](${RELEASES}/${tag}/install-qr.png)
+
+          Flags on: EXPO_PUBLIC_NATIVE_CAMERA=1, EXPO_PUBLIC_ONE_TRIP_ENROLL=1, EXPO_PUBLIC_VIDEO_ENROLL=1.
 
           Signed with the debug keystore: uninstall an EAS-built app before installing. Builds from this workflow install over each other.
 
