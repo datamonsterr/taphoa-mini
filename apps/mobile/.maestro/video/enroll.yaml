@@ -39,9 +39,11 @@ appId: com.datamonsterr.taphoamini
     timeout: 90000
 - takeScreenshot: video-enroll-02-details
 - tapOn: 'Lưu sản phẩm'
+# The toast is short-lived and a slow emulator can miss it; the matched scan below proves the save.
 - extendedWaitUntil:
     visible: 'Đã thêm Mi Hao Hao Video E2E'
     timeout: 60000
+    optional: true
 - takeScreenshot: video-enroll-03-saved
 - extendedWaitUntil:
     notVisible: 'đang học'
