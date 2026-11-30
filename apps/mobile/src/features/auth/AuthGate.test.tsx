@@ -7,7 +7,8 @@ import {
 } from '@testing-library/react-native';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { Text } from 'react-native';
-import { AuthGate } from './AuthGate';
+import { AuthGate, meLoadErrorKey } from './AuthGate';
+import { ApiError } from '@/lib/api/errors';
 import { renderWithProviders, createTestQueryClient } from '@/test/render';
 import { useCurrentStore } from '@/stores/currentStore';
 import { useCartStore } from '@/stores/cart';
@@ -291,6 +292,69 @@ test('me failing with a network error blames the network, not the server', async
       'Máy chủ đang bận, chưa tải được tài khoản. Thử lại sau.',
     ),
   ).toBeNull();
+});
+
+test('me answered 404 by a torn-down Railway backend says the server was not found', async () => {
+  const qc = createTestQueryClient();
+  let down = true;
+  // The Railway edge answers this for every path while the test backend has no deployment.
+  setApiTransport((async () =>
+    down
+      ? Response.json(
+          {
+            status: 'error',
+            code: 404,
+            message: 'Application not found',
+            request_id: 'req_test',
+          },
+          { status: 404 },
+        )
+      : Response.json({
+          clerk_user_id: 'user_test',
+          profile: null,
+          memberships: [],
+        })) as typeof fetch);
+  await renderWithProviders(gate, qc);
+  expect(
+    await screen.findByText(
+      'Không tìm thấy máy chủ, chưa tải được tài khoản. Máy chủ có thể đang tắt. Thử lại sau.',
+    ),
+  ).toBeOnTheScreen();
+  expect(
+    screen.queryByText('Không tải được tài khoản. Kiểm tra mạng rồi thử lại.'),
+  ).toBeNull();
+  down = false;
+  await fireEvent.press(screen.getByRole('button', { name: 'Thử lại' }));
+  expect(await screen.findByText('onboarding')).toBeOnTheScreen();
+});
+
+test('me rejected with 401 asks to sign in again, not to check the network', async () => {
+  setApiTransport((async () =>
+    Response.json(
+      { error: 'unauthorized', code: 'unauthorized' },
+      { status: 401 },
+    )) as typeof fetch);
+  await renderWithProviders(gate);
+  expect(
+    await screen.findByText(
+      'Máy chủ không nhận phiên đăng nhập này. Đăng xuất rồi đăng nhập lại.',
+    ),
+  ).toBeOnTheScreen();
+  expect(
+    screen.queryByText('Không tải được tài khoản. Kiểm tra mạng rồi thử lại.'),
+  ).toBeNull();
+  expect(screen.getByRole('button', { name: 'Đăng xuất' })).toBeOnTheScreen();
+});
+
+test.each([
+  [new TypeError('Network request failed'), 'loadError'],
+  [new ApiError(404, { error: 'Not Found' }), 'loadNotFound'],
+  [new ApiError(401, { error: 'unauthorized' }), 'loadAuthError'],
+  [new ApiError(403, { error: 'forbidden' }), 'loadAuthError'],
+  [new ApiError(429, { error: 'rate_limited' }), 'loadServerError'],
+  [new ApiError(502, { error: 'Bad Gateway' }), 'loadServerError'],
+])('meLoadErrorKey(%s) is %s', (error, key) => {
+  expect(meLoadErrorKey(error)).toBe(key);
 });
 
 describe('the me error frame', () => {

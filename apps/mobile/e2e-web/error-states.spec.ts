@@ -366,6 +366,44 @@ test.describe('#178 onboarding failures', () => {
 });
 
 test.describe('#178 account load', () => {
+  test('GET /v1/me answering a Railway edge 404 says the server was not found', async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    // A torn-down Railway test backend answers this from its edge for every path.
+    await page.route(/\/v1\/me(\?|$)/, (route) =>
+      route.fulfill({
+        status: 404,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          status: 'error',
+          code: 404,
+          message: 'Application not found',
+        }),
+      }),
+    );
+    // Same as the 500 case below: no stored copy of `me`, so the cold start shows the error.
+    await page.addInitScript(
+      (key) => localStorage.removeItem(key),
+      // CACHE_STORAGE_KEY in src/lib/offline/persist.ts
+      'taphoa-query-cache',
+    );
+    const answered = page.waitForResponse(
+      (r) => /\/v1\/me(\?|$)/.test(r.url()) && r.status() === 404,
+    );
+    await page.reload();
+    await answered;
+    await expect(
+      page.getByText(
+        'Không tìm thấy máy chủ, chưa tải được tài khoản. Máy chủ có thể đang tắt. Thử lại sau.',
+      ),
+    ).toBeVisible();
+    await expect(
+      page.getByText('Không tải được tài khoản. Kiểm tra mạng rồi thử lại.'),
+    ).toHaveCount(0);
+    await shot(page, testInfo, 'me-404-server-not-found');
+  });
+
   test('GET /v1/me answering 500 blames the server, not the network', async ({
     page,
   }, testInfo) => {
