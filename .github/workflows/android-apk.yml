@@ -163,6 +163,13 @@ jobs:
 
           Signed with the debug keystore: uninstall an EAS-built app before installing. Builds from this workflow install over each other.
 
+          ### Before you sign in
+
+          The Railway test backend only runs during a temporary [Real-device test backend](https://github.com/datamonsterr/taphoa-mini/actions/workflows/test-hold.yml) hold.
+          Open the [health check](${EXPO_PUBLIC_API_URL}/healthz) and wait for HTTP 200 before signing in.
+
+          If the health check returns HTTP 404 "Application not found", no hold is running. Start one from the workflow linked above with \`ref\` set to \`main\` and \`build_apk\` set to \`false\`.
+
           Build log: ${RUN_URL}
           NOTES
           sed -i 's/^          //' dist/notes.md
