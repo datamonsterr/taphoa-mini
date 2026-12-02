@@ -28,6 +28,10 @@ Terminology: [CONTEXT.md](CONTEXT.md). Decisions: [ADR 0001](docs/adr/0001-monor
 
 ## Quickstart
 
+Orca worktrees install pnpm dependencies and Lefthook hooks automatically; Rust builds use a
+per-worktree Cargo target directory. Archiving a worktree stops its Compose project and
+worktree processes, then removes that target directory.
+
 From the repository root:
 
 ```sh
