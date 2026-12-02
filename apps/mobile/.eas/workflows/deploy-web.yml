@@ -1,4 +1,4 @@
-# Deploys the web build to EAS Hosting. It calls the backend at EXPO_PUBLIC_API_URL (EAS environment variable).
+# Deploys the web build to EAS Hosting.
 # Docs: https://docs.expo.dev/eas/hosting/workflows/
 name: Deploy web
 
@@ -24,5 +24,14 @@ jobs:
     type: deploy
     name: Deploy web to EAS Hosting
     environment: production
+    # EAS Hosting exports web without the eas.json native build profile.
+    env:
+      EXPO_PUBLIC_API_URL: https://backend-production-5f5c.up.railway.app
+    hooks:
+      after_checkout:
+        - name: Check required public web configuration
+          run: |
+            : "${EXPO_PUBLIC_API_URL:?Set EXPO_PUBLIC_API_URL for the production web export}"
+            : "${EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY:?Set EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY in the EAS production environment}"
     params:
       prod: true
