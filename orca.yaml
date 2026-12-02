@@ -34,6 +34,9 @@ scripts:
 
     # Keep Rust fingerprints isolated per worktree; Cargo still inherits the global sccache wrapper.
     if [ -f rust-toolchain.toml ] || find . -maxdepth 3 -name Cargo.toml -print -quit | grep -q .; then
+      case "${ORCA_WORKSPACE_NAME:-}" in
+        ''|*[!A-Za-z0-9._-]*) echo "invalid ORCA_WORKSPACE_NAME: '${ORCA_WORKSPACE_NAME:-}'" >&2; exit 1 ;;
+      esac
       cargo_config=.cargo/config.toml
       if [ ! -e "$cargo_config" ]; then
         mkdir -p .cargo
@@ -48,12 +51,22 @@ scripts:
     fi
   archive: |
     set +e
-    cd "$ORCA_WORKTREE_PATH" 2>/dev/null || true
+    # Refuse to clean up anything unless the worktree path is a real, specific directory:
+    # an empty path would turn the process match below into "/*".
+    wt=$(realpath -e -- "${ORCA_WORKTREE_PATH:-}" 2>/dev/null)
+    home=$(realpath -e -- "${HOME:-/}" 2>/dev/null)
+    case "$wt" in ''|/|"$home")
+      echo "archive: unsafe ORCA_WORKTREE_PATH '${ORCA_WORKTREE_PATH:-}'; skipping cleanup" >&2
+      exit 0 ;;
+    esac
+    name_ok=false
+    case "${ORCA_WORKSPACE_NAME:-}" in ''|*[!A-Za-z0-9._-]*) ;; *) name_ok=true ;; esac
+    cd "$wt" || exit 0
 
     # Stop only this workspace's Compose project, whose name is unique to the worktree.
-    if command -v docker >/dev/null 2>&1 && [ -f "$ORCA_WORKTREE_PATH/docker-compose.yml" ]; then
+    if $name_ok && command -v docker >/dev/null 2>&1 && [ -f "$wt/docker-compose.yml" ]; then
       project=$(printf '%s' "$ORCA_WORKSPACE_NAME" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_-]/-/g')
-      docker compose -f "$ORCA_WORKTREE_PATH/docker-compose.yml" -p "$project" down --remove-orphans >/dev/null 2>&1 || true
+      docker compose -f "$wt/docker-compose.yml" -p "$project" down --remove-orphans >/dev/null 2>&1 || true
       echo 'cleanup: stopped workspace Compose project (if running)'
     fi
 
@@ -70,12 +83,12 @@ scripts:
         pid=${proc##*/}
         case "$ancestors" in *" $pid"*) continue ;; esac
         cwd=$(readlink "$proc/cwd" 2>/dev/null) || continue
-        case "$cwd" in "$ORCA_WORKTREE_PATH"|"$ORCA_WORKTREE_PATH"/*) kill "$pid" 2>/dev/null || true ;; esac
+        case "$cwd" in "$wt"|"$wt"/*) kill "$pid" 2>/dev/null || true ;; esac
       done
       echo 'cleanup: stopped workspace processes (if running)'
     fi
 
-    if command -v mise >/dev/null 2>&1; then mise trust --untrust --quiet "$ORCA_WORKTREE_PATH" >/dev/null 2>&1 || true; fi
-    rm -rf "$HOME/.cache/cargo-target/wt/$ORCA_WORKSPACE_NAME" 2>/dev/null || true
-    rm -f "$ORCA_WORKTREE_PATH/.cargo/config.toml" 2>/dev/null || true
+    if command -v mise >/dev/null 2>&1; then mise trust --untrust --quiet "$wt" >/dev/null 2>&1 || true; fi
+    if $name_ok; then rm -rf "$HOME/.cache/cargo-target/wt/$ORCA_WORKSPACE_NAME" 2>/dev/null || true; fi
+    rm -f "$wt/.cargo/config.toml" 2>/dev/null || true
     echo 'cleanup: removed worktree Cargo target and local config'
