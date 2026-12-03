@@ -1,11 +1,20 @@
-//! Wire v1: bincode 1, fixed-width little-endian numbers, bounded decode and no
+//! Worker wire format: bincode 1, fixed-width little-endian numbers, bounded decode and no
 //! trailing bytes. Bytes use one byte each and f32 embeddings four bytes each.
-//! Route versioning freezes these structs; incompatible changes require /v2/.
+//! Route and content type versions freeze their corresponding structs.
 use crate::{PointPrompt, Segment};
 use bincode::Options;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 pub const CONTENT_TYPE: &str = "application/vnd.taphoa.inference.v1";
+pub const CONTENT_TYPE_V2: &str = "application/vnd.taphoa.inference.v2";
+pub const VERSION_V2: &str = "2";
+pub const PROPOSAL_VIEW_KINDS: [&str; 5] = [
+    "primary",
+    "tight",
+    "partial_left",
+    "partial_right",
+    "partial_center",
+];
 pub const BODY_LIMIT: usize = 10 * 1024 * 1024;
 pub fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
     options().serialize(value).map_err(|e| e.to_string())
@@ -110,6 +119,36 @@ pub struct Health {
 mod tests {
     use super::*;
     #[test]
+    fn v2_embed_views_round_trip_preserves_input_order_and_bbox() {
+        let request = EmbedViewsRequest {
+            model_key: "siglip2".into(),
+            views: vec![
+                ViewInput {
+                    id: "second".into(),
+                    bytes: vec![1, 2, 3],
+                    bbox: Some([0.1, 0.2, 0.3, 0.4]),
+                    view_kind: "tight".into(),
+                },
+                ViewInput {
+                    id: "first".into(),
+                    bytes: vec![4],
+                    bbox: None,
+                    view_kind: "primary".into(),
+                },
+            ],
+            deadline_ms: 500,
+        };
+        let decoded: EmbedViewsRequest = decode(&encode(&request).unwrap()).unwrap();
+        assert_eq!(decoded.model_key, request.model_key);
+        assert_eq!(decoded.deadline_ms, 500);
+        assert_eq!(decoded.views[0].id, "second");
+        assert_eq!(decoded.views[0].bytes, [1, 2, 3]);
+        assert_eq!(decoded.views[0].bbox, request.views[0].bbox);
+        assert_eq!(decoded.views[1].id, "first");
+        assert!(decoded.views[1].bbox.is_none());
+    }
+
+    #[test]
     fn binary_lengths_and_mask_round_trip_are_bounded() {
         assert_eq!(encode(&vec![1.0f32; 384]).unwrap().len(), 8 + 384 * 4);
         assert!(decode::<ImageRequest>(&[255; 8]).is_err());
@@ -149,4 +188,92 @@ pub struct EmbeddingResponse {
     pub model: String,
     pub dim: usize,
     pub vectors: Vec<Vec<f32>>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ModelCapability {
+    pub model_key: String,
+    pub dim: usize,
+    pub checksum: String,
+    pub preprocessing: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CapabilitiesResponse {
+    pub version: String,
+    pub provider: String,
+    pub models: Vec<ModelCapability>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ProposeEmbedRequest {
+    pub image: Vec<u8>,
+    pub model_key: String,
+    pub max_proposals: usize,
+    pub max_extra_views: usize,
+    /// Time budget in milliseconds, including time spent in the worker queue.
+    pub deadline_ms: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ViewEmbedding {
+    pub kind: String,
+    pub vector: Vec<f32>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ProposalViews {
+    /// Zero-based position in the segmenter's proposal order.
+    pub id: u32,
+    /// Pixel coordinates in x, y, width, height order.
+    pub bbox: [f32; 4],
+    pub quality: f32,
+    pub area: u32,
+    pub views: Vec<ViewEmbedding>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct TimingsMs {
+    pub segment_ms: u64,
+    pub embed_ms: u64,
+    pub total_ms: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ProposeEmbedResponse {
+    pub model_key: String,
+    pub dim: usize,
+    pub proposals: Vec<ProposalViews>,
+    pub timings: TimingsMs,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ViewInput {
+    pub id: String,
+    pub bytes: Vec<u8>,
+    /// x, y, width, height. Values all within 0..=1 are normalized.
+    pub bbox: Option<[f32; 4]>,
+    pub view_kind: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct EmbedViewsRequest {
+    pub model_key: String,
+    pub views: Vec<ViewInput>,
+    /// Time budget in milliseconds, including time spent in the worker queue.
+    pub deadline_ms: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ViewVector {
+    pub id: String,
+    pub vector: Vec<f32>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct EmbedViewsResponse {
+    pub model_key: String,
+    pub dim: usize,
+    pub vectors: Vec<ViewVector>,
+    pub timings: TimingsMs,
 }

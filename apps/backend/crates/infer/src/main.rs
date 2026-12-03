@@ -1,7 +1,17 @@
-use std::{path::PathBuf, sync::Arc};
-use taphoa_infer::{Models, Service};
+use anyhow::Context;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    fmt::Write,
+    fs::File,
+    io::{BufRead, BufReader},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use taphoa_infer::{Models, RegisteredEmbedder, Service};
 use taphoa_recognition::{
-    DinoEmbedder, Embedder, PointPrompt, PointSegmenter, SamOptions, SamSegmenter, Segmenter,
+    DinoEmbedder, Embedder, ModelSpec, OnnxEmbedder, PointPrompt, PointSegmenter, SamOptions,
+    SamSegmenter, Segmenter,
     ocr::{ReceiptOcr, VietOcr},
     provider::Provider,
 };
@@ -61,10 +71,8 @@ fn load_and_warm() -> anyhow::Result<Models> {
         &path("SAM_DECODER_PATH", "sam_mask_decoder_multi.onnx"),
         SamOptions::from_env(),
     )?);
-    let dino = Arc::new(DinoEmbedder::load(
-        &path("DINO_MODEL_PATH", "dinov2_small.onnx"),
-        4,
-    )?);
+    let dino_path = path("DINO_MODEL_PATH", "dinov2_small.onnx");
+    let dino = Arc::new(DinoEmbedder::load(&dino_path, 4)?);
     let ocr = Arc::new(VietOcr::load_paths(
         &path("OCR_DET_PATH", "ocr_det.onnx"),
         &path("OCR_ENCODER_PATH", "ocr_vietocr_encoder.onnx"),
@@ -89,7 +97,21 @@ fn load_and_warm() -> anyhow::Result<Models> {
             label: 1,
         }],
     )?;
-    dino.embed(&photo)?;
+    let mut embedders = HashMap::new();
+    let (key, registered) =
+        register_embedder(dino.clone(), &dino_path, "rgb-square-imagenet", &photo)?;
+    embedders.insert(key, registered);
+    let siglip_path = path("SIGLIP2_MODEL_PATH", "siglip2.onnx");
+    if siglip_path.try_exists()? {
+        let siglip = Arc::new(OnnxEmbedder::load_with_spec(
+            &siglip_path,
+            4,
+            ModelSpec::siglip2(),
+        )?);
+        let (key, registered) =
+            register_embedder(siglip, &siglip_path, "rgb-letterbox-mean-std-0.5", &photo)?;
+        embedders.insert(key, registered);
+    }
     ocr.detector().detect(&photo)?;
     ocr.read_lines(&photo)?;
     // A blank detector can yield no lines. Explicitly exercise the recognizer too.
@@ -98,7 +120,47 @@ fn load_and_warm() -> anyhow::Result<Models> {
         segmenter: sam.clone(),
         points: sam,
         embedder: dino,
+        embedders,
         detector: ocr.detector(),
         ocr,
     })
+}
+
+fn register_embedder(
+    embedder: Arc<dyn Embedder>,
+    path: &Path,
+    preprocessing: &str,
+    photo: &[u8],
+) -> anyhow::Result<(String, RegisteredEmbedder)> {
+    let key = embedder.model().to_owned();
+    let vector = embedder.embed(photo)?;
+    anyhow::ensure!(
+        vector.len() == embedder.dim() && vector.iter().all(|v| v.is_finite()),
+        "invalid warmup embedding for {key}"
+    );
+    let file =
+        File::open(path).with_context(|| format!("open model artifact {}", path.display()))?;
+    let mut reader = BufReader::new(file);
+    let mut hash = Sha256::new();
+    loop {
+        let bytes = reader.fill_buf()?;
+        if bytes.is_empty() {
+            break;
+        }
+        hash.update(bytes);
+        let len = bytes.len();
+        reader.consume(len);
+    }
+    let mut checksum = String::with_capacity(64);
+    for byte in hash.finalize() {
+        write!(checksum, "{byte:02x}").expect("write to String");
+    }
+    Ok((
+        key,
+        RegisteredEmbedder {
+            embedder,
+            checksum,
+            preprocessing: preprocessing.into(),
+        },
+    ))
 }

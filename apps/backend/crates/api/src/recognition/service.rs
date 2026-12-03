@@ -605,11 +605,15 @@ pub(crate) async fn persist_scan(
         .map(|d| d.area.min(i32::MAX as u32) as i32)
         .collect();
     // pgvector 0.4.2 implements PgHasArrayType for Vector; SQLx 0.9 also supports
-    // Option<T> array elements, so native vector[] preserves NULL for non-384 adapters.
-    let embeddings: Vec<Option<pgvector::Vector>> = detections
-        .iter()
-        .map(|d| (d.embedding.len() == 384).then(|| pgvector::Vector::from(d.embedding.clone())))
-        .collect();
+    // Option<T> array elements preserve NULL for each detection's unused vector column.
+    let embeddings = |dim| -> Vec<Option<pgvector::Vector>> {
+        detections
+            .iter()
+            .map(|d| {
+                (d.embedding.len() == dim).then(|| pgvector::Vector::from(d.embedding.clone()))
+            })
+            .collect()
+    };
     let classes: Vec<String> = detections.iter().map(|d| d.class.to_string()).collect();
     let candidates: Vec<serde_json::Value> = detections
         .iter()
@@ -628,11 +632,11 @@ pub(crate) async fn persist_scan(
                  (SELECT COALESCE(max(seq), 0) FROM change_log WHERE store_id = $1), $9) \
              RETURNING created_at, catalog_version), \
          detected AS ( \
-             INSERT INTO detections (id, store_id, scan_id, position, bbox, score, area, crop_image_id, embedding, match, candidates) \
-             SELECT id, $1, $2, position, ARRAY[x, y, width, height], score, area, crop_id, embedding, match, candidates \
+             INSERT INTO detections (id, store_id, scan_id, position, bbox, score, area, crop_image_id, embedding, embedding_768, match, candidates) \
+             SELECT id, $1, $2, position, ARRAY[x, y, width, height], score, area, crop_id, embedding, embedding_768, match, candidates \
              FROM UNNEST($14::uuid[], $15::smallint[], $16::real[], $17::real[], $18::real[], $19::real[], \
-                         $20::real[], $21::integer[], $11::uuid[], $22::vector[], $23::text[], $24::jsonb[]) \
-             AS batch(id, position, x, y, width, height, score, area, crop_id, embedding, match, candidates)) \
+                         $20::real[], $21::integer[], $11::uuid[], $22::vector[], $23::vector[], $24::text[], $25::jsonb[]) \
+             AS batch(id, position, x, y, width, height, score, area, crop_id, embedding, embedding_768, match, candidates)) \
          SELECT scan.created_at, scan.catalog_version \
          FROM scan, (SELECT count(pg_notify('outbox', event.id::text)) FROM event) AS notified",
         crate::events::outbox_ctes("$1", "'scan.completed'", "$10")
@@ -660,7 +664,8 @@ pub(crate) async fn persist_scan(
             .bind(coordinate(3))
             .bind(&scores)
             .bind(&areas)
-            .bind(&embeddings)
+            .bind(embeddings(384))
+            .bind(embeddings(768))
             .bind(&classes)
             .bind(&candidates)
             .fetch_one(pool)
@@ -790,5 +795,82 @@ pub(crate) fn to_class(value: &str) -> Result<MatchClass, ApiError> {
         "ambiguous" => Ok(MatchClass::Ambiguous),
         "unknown" => Ok(MatchClass::Unknown),
         _ => Err(ApiError::internal()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "real Postgres required"]
+    async fn persist_scan_writes_each_embedding_to_its_dimension_column() {
+        let pool = PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
+            .await
+            .unwrap();
+        crate::MIGRATOR.run(&pool).await.unwrap();
+        let store_id: Uuid =
+            sqlx::query_scalar("INSERT INTO stores (name) VALUES ('Embedding test') RETURNING id")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let clerk_user_id = format!("test_{}", Uuid::new_v4());
+        let member_id: Uuid = sqlx::query_scalar("INSERT INTO members (clerk_user_id, store_id, display_name, role) VALUES ($1, $2, 'Lead', 'lead') RETURNING id")
+            .bind(&clerk_user_id).bind(store_id).fetch_one(&pool).await.unwrap();
+        let image_id: Uuid = sqlx::query_scalar("INSERT INTO images (id, store_id, object_key, content_type, byte_size) VALUES (gen_random_uuid(), $1, $2, 'image/jpeg', 1) RETURNING id")
+            .bind(store_id).bind(format!("{store_id}/scan")).fetch_one(&pool).await.unwrap();
+        let actor = Actor {
+            clerk_user_id,
+            member_id,
+            store_id,
+            clerk_session_id: "test".into(),
+            role: crate::auth::Role::Lead,
+            can_enroll: false,
+        };
+        let (scan, _, _) = persist_scan(
+            &pool,
+            &actor,
+            ScanDraft {
+                image_id,
+                mode: ScanMode::Multi,
+                purpose: ScanPurpose::Checkout,
+                embedder_model: "test".into(),
+                wall_time_ms: 10,
+                timings_ms: json!({}),
+            },
+            &[384, 768, 3].map(|dim| PersistDetection {
+                id: Uuid::new_v4(),
+                bbox: [1., 2., 3., 4.],
+                score: 0.9,
+                area: 12,
+                crop_key: format!("{store_id}/{dim}"),
+                thumbnail_bytes: 1,
+                embedding: vec![0.25; dim],
+                class: MatchClass::Unknown,
+                candidates: vec![],
+            }),
+        )
+        .await
+        .unwrap();
+        let vectors: Vec<(Option<pgvector::Vector>, Option<pgvector::Vector>)> = sqlx::query_as(
+            "SELECT embedding, embedding_768 FROM detections WHERE scan_id = $1 ORDER BY position",
+        )
+        .bind(scan)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        sqlx::query("DELETE FROM stores WHERE id = $1")
+            .bind(store_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            vectors,
+            [
+                (Some(pgvector::Vector::from(vec![0.25; 384])), None),
+                (None, Some(pgvector::Vector::from(vec![0.25; 768]))),
+                (None, None),
+            ]
+        );
     }
 }

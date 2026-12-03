@@ -96,6 +96,7 @@ pub struct AppState {
     pub vector_index: Option<Arc<dyn vector::VectorIndex>>,
     pub recognition: RecognitionConfig,
     pub storage: Option<Arc<dyn storage::ObjectStore>>,
+    pub temp_storage: Option<Arc<dyn storage::ObjectStore>>,
     /// Short-lived memo of a successful bucket check, so `/readyz` skips S3 on most calls.
     pub storage_ready: StorageReadiness,
     pub image_repository: Option<Arc<dyn images::ImageRepository>>,
@@ -171,6 +172,7 @@ impl Default for AppState {
             vector_index: None,
             recognition: RecognitionConfig::default(),
             storage: None,
+            temp_storage: None,
             storage_ready: StorageReadiness::default(),
             image_repository: None,
             image_url_ttl: Duration::from_secs(900),

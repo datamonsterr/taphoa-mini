@@ -9,7 +9,11 @@ use aws_sdk_s3::{
     primitives::ByteStream,
 };
 use chrono::{DateTime, Utc};
-use std::time::{Duration, SystemTime};
+use std::{
+    collections::HashMap,
+    sync::Mutex,
+    time::{Duration, SystemTime},
+};
 
 pub struct SignedUrl {
     pub url: String,
@@ -25,6 +29,9 @@ pub trait ObjectStore: Send + Sync {
     /// Read an object (catalog embeds stored photos). Fakes may leave the default.
     async fn get(&self, _key: &str) -> anyhow::Result<Vec<u8>> {
         anyhow::bail!("object reads are not supported by this store")
+    }
+    async fn exists(&self, _key: &str) -> anyhow::Result<bool> {
+        anyhow::bail!("object existence checks are not supported by this store")
     }
 }
 
@@ -96,6 +103,80 @@ impl StorageConfig {
             create_bucket: boolean("S3_CREATE_BUCKET")?,
             url_ttl: Duration::from_secs(ttl),
         }))
+    }
+}
+
+/// Staging uses a separate bucket and signs only against its own endpoint.
+pub struct TempStorageConfig {
+    storage: StorageConfig,
+}
+impl TempStorageConfig {
+    pub fn from_env(main: Option<&StorageConfig>) -> anyhow::Result<Option<Self>> {
+        Self::parse(main, |name| std::env::var(name).ok())
+    }
+
+    fn parse(
+        main: Option<&StorageConfig>,
+        get: impl Fn(&str) -> Option<String>,
+    ) -> anyhow::Result<Option<Self>> {
+        let endpoint = get("IMPORTS_TEMP_AWS_ENDPOINT_URL");
+        let access_key = get("IMPORTS_TEMP_AWS_ACCESS_KEY_ID");
+        let secret_key = get("IMPORTS_TEMP_AWS_SECRET_ACCESS_KEY");
+        let region = get("IMPORTS_TEMP_AWS_DEFAULT_REGION");
+        let bucket = get("IMPORTS_TEMP_S3_BUCKET_NAME");
+        let force_path_style = get("IMPORTS_TEMP_S3_FORCE_PATH_STYLE");
+        let create_bucket = get("IMPORTS_TEMP_S3_CREATE_BUCKET");
+        if main.is_none()
+            && [
+                &endpoint,
+                &access_key,
+                &secret_key,
+                &region,
+                &bucket,
+                &force_path_style,
+                &create_bucket,
+            ]
+            .into_iter()
+            .all(Option::is_none)
+        {
+            return Ok(None);
+        }
+        let bucket = bucket.unwrap_or_else(|| "imports-temp".into());
+        anyhow::ensure!(
+            !main.is_some_and(|config| bucket == config.bucket),
+            "IMPORTS_TEMP_S3_BUCKET_NAME must differ from AWS_S3_BUCKET_NAME"
+        );
+        let storage = StorageConfig::parse(|name| match name {
+            "AWS_ENDPOINT_URL" => endpoint
+                .clone()
+                .or_else(|| main.map(|c| c.endpoint.clone())),
+            "AWS_ACCESS_KEY_ID" => access_key
+                .clone()
+                .or_else(|| main.map(|c| c.access_key.clone())),
+            "AWS_SECRET_ACCESS_KEY" => secret_key
+                .clone()
+                .or_else(|| main.map(|c| c.secret_key.clone())),
+            "AWS_DEFAULT_REGION" => region.clone().or_else(|| main.map(|c| c.region.clone())),
+            "AWS_S3_BUCKET_NAME" => Some(bucket.clone()),
+            "S3_FORCE_PATH_STYLE" => force_path_style
+                .clone()
+                .or_else(|| main.map(|c| c.force_path_style.to_string())),
+            "S3_CREATE_BUCKET" => create_bucket
+                .clone()
+                .or_else(|| main.map(|c| c.create_bucket.to_string())),
+            _ => None,
+        })
+        .context("temporary import storage configuration")?
+        .expect("staging bucket is always configured");
+        Ok(Some(Self { storage }))
+    }
+
+    pub fn create_bucket(&self) -> bool {
+        self.storage.create_bucket
+    }
+
+    pub async fn new_store(&self) -> S3Store {
+        S3Store::new(&self.storage).await
     }
 }
 
@@ -207,6 +288,29 @@ impl ObjectStore for S3Store {
         })
         .await
     }
+    async fn exists(&self, key: &str) -> anyhow::Result<bool> {
+        crate::telemetry::client("s3 HeadObject", &self.server_address, async {
+            match self
+                .client
+                .head_object()
+                .bucket(&self.bucket)
+                .key(key)
+                .send()
+                .await
+            {
+                Ok(_) => Ok(true),
+                Err(error)
+                    if error
+                        .raw_response()
+                        .is_some_and(|response| response.status().as_u16() == 404) =>
+                {
+                    Ok(false)
+                }
+                Err(error) => Err(error.into()),
+            }
+        })
+        .await
+    }
     async fn delete(&self, key: &str) -> anyhow::Result<()> {
         crate::telemetry::client("s3 DeleteObject", &self.server_address, async {
             self.client
@@ -253,16 +357,101 @@ impl ObjectStore for S3Store {
     }
 }
 
+/// Ephemeral object storage for local callers and tests.
+#[derive(Default)]
+pub struct MemoryObjectStore {
+    objects: Mutex<HashMap<String, Vec<u8>>>,
+}
+
+#[async_trait]
+impl ObjectStore for MemoryObjectStore {
+    async fn put(&self, key: &str, _: &str, bytes: Vec<u8>) -> anyhow::Result<()> {
+        self.objects.lock().unwrap().insert(key.into(), bytes);
+        Ok(())
+    }
+
+    async fn get(&self, key: &str) -> anyhow::Result<Vec<u8>> {
+        self.objects
+            .lock()
+            .unwrap()
+            .get(key)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("object {key} not found"))
+    }
+
+    async fn exists(&self, key: &str) -> anyhow::Result<bool> {
+        Ok(self.objects.lock().unwrap().contains_key(key))
+    }
+
+    async fn delete(&self, key: &str) -> anyhow::Result<()> {
+        self.objects.lock().unwrap().remove(key);
+        Ok(())
+    }
+
+    async fn head_bucket(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    async fn presign_get(&self, _: &str, _: Duration) -> anyhow::Result<SignedUrl> {
+        bail!("presigning requires an HTTP-accessible object store")
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use std::{
-        collections::HashMap,
-        sync::{
-            Mutex,
-            atomic::{AtomicBool, Ordering},
-        },
-    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[tokio::test]
+    async fn temporary_store_tracks_objects_by_key() {
+        let store = MemoryObjectStore::default();
+        assert!(!store.exists("frame").await.unwrap());
+        store.put("frame", "image/jpeg", vec![1]).await.unwrap();
+        assert!(store.exists("frame").await.unwrap());
+        assert_eq!(store.get("frame").await.unwrap(), [1]);
+        store.delete("frame").await.unwrap();
+        assert!(!store.exists("frame").await.unwrap());
+    }
+
+    #[test]
+    fn temporary_storage_inherits_credentials_but_uses_a_separate_private_bucket() {
+        let main = StorageConfig::parse(|name| match name {
+            "AWS_ENDPOINT_URL" => Some("http://storage:9000".into()),
+            "S3_PUBLIC_ENDPOINT_URL" => Some("http://localhost:19000".into()),
+            "AWS_S3_BUCKET_NAME" => Some("images".into()),
+            "S3_FORCE_PATH_STYLE" | "S3_CREATE_BUCKET" => Some("true".into()),
+            name if name.starts_with("AWS_") => Some("test".into()),
+            _ => None,
+        })
+        .unwrap()
+        .unwrap();
+        let temp = TempStorageConfig::parse(Some(&main), |_| None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(temp.storage.bucket, "imports-temp");
+        assert_eq!(temp.storage.access_key, main.access_key);
+        assert_eq!(temp.storage.endpoint, main.endpoint);
+        assert!(temp.storage.public_endpoint.is_none());
+        assert!(temp.storage.create_bucket);
+        assert!(temp.storage.force_path_style);
+        assert!(
+            TempStorageConfig::parse(Some(&main), |name| {
+                (name == "IMPORTS_TEMP_S3_BUCKET_NAME").then(|| "images".into())
+            })
+            .is_err()
+        );
+        let overridden = TempStorageConfig::parse(Some(&main), |name| match name {
+            "IMPORTS_TEMP_AWS_ENDPOINT_URL" => Some("http://temp:9000".into()),
+            "IMPORTS_TEMP_AWS_ACCESS_KEY_ID" => Some("temp-user".into()),
+            "IMPORTS_TEMP_AWS_SECRET_ACCESS_KEY" => Some("temp-secret".into()),
+            _ => None,
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(overridden.storage.endpoint, "http://temp:9000");
+        assert_eq!(overridden.storage.access_key, "temp-user");
+        assert!(TempStorageConfig::parse(None, |_| None).unwrap().is_none());
+    }
 
     #[derive(Default)]
     pub struct FakeStore {
@@ -290,6 +479,10 @@ pub(crate) mod tests {
                 .get(key)
                 .cloned()
                 .ok_or_else(|| anyhow::anyhow!("object {key} not found"))
+        }
+        async fn exists(&self, key: &str) -> anyhow::Result<bool> {
+            self.head_bucket().await?;
+            Ok(self.objects.lock().unwrap().contains_key(key))
         }
         async fn head_bucket(&self) -> anyhow::Result<()> {
             if self.fail.load(Ordering::Relaxed) {
