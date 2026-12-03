@@ -21,13 +21,14 @@ appId: host.exp.exponent
       visible: ".*isn't responding.*"
     commands:
       - tapOn: 'Wait'
-# Cold bundle download + Hermes load in Expo Go on a software-GPU emulator is slow.
+# Cold bundle download + Hermes load in Expo Go on a software-GPU emulator normally takes ~25 s;
+# 90 s leaves headroom while failing fast on a download stall so e2e-expo-go.sh can retry once.
 # On first launch Expo Go opens its developer-menu sheet (app name, Reload / Go home, TOOLS)
 # over the app. The sheet is a modal, so the app's own views are hidden from Maestro until
 # it closes: wait for the sheet first, then close it with its X (top right of the sheet).
 - extendedWaitUntil:
     visible: '(Go home|Gửi mã|Continue)'
-    timeout: 180000
+    timeout: 90000
 # The first-run dev-menu intro ("This is the developer menu… Continue") can appear only once the
 # bundle has loaded, after the checks above ran; it is a modal that hides the app.
 - repeat:
