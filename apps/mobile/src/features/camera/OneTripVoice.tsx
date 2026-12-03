@@ -1,4 +1,5 @@
-import { useRef, useState } from 'react';
+import { getRecordingPermissionsAsync } from 'expo-audio';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -28,6 +29,8 @@ const FAILED = 'Chưa nghe được. Gõ tên và giá bằng tay nhé.';
 type Props = {
   /** Dev and e2e builds: a fixture clip stands in for the microphone. */
   fixture?: string;
+  active?: boolean;
+  autoStart?: boolean;
   onResult: (result: { name: string; price?: number }) => void;
 };
 
@@ -36,14 +39,21 @@ type Props = {
  * (`mode=transcribe`) and split on the phone into name and price for the sheet. Hidden where the
  * phone cannot record (web without a fixture); typing always stays available.
  */
-export function OneTripVoice({ fixture, onResult }: Props) {
+export function OneTripVoice({
+  active = true,
+  fixture,
+  autoStart = false,
+  onResult,
+}: Props) {
   const language = useSettingsStore((s) => s.language);
   const elder = useSettingsStore((s) => s.elderMode);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
   const attempt = useRef(0);
+  const pressed = useRef(false);
 
   const send = (clip: VoiceClip) => {
+    if (!active) return;
     const mine = ++attempt.current;
     setSending(true);
     uploadUtterance({
@@ -76,16 +86,52 @@ export function OneTripVoice({ fixture, onResult }: Props) {
     maxSeconds: MAX_SECONDS,
     onFinished: send,
   });
-  if (!recorder.available) return null;
+  const startWithPermission = useEffectEvent(() => {
+    if (active && !pressed.current)
+      void recorder.start({ requestPermission: false });
+  });
+  const { available, cancel } = recorder;
+  useEffect(() => {
+    if (active) return;
+    attempt.current++;
+    void cancel();
+    // Clear the abandoned upload state before the sheet is shown again.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setSending(false);
+  }, [active, cancel]);
+  useEffect(
+    () => () => {
+      attempt.current++;
+    },
+    [],
+  );
+  useEffect(() => {
+    if (!active || !autoStart || !available || fixture !== undefined) return;
+    let checking = true;
+    void getRecordingPermissionsAsync().then(
+      ({ granted }) => {
+        if (checking && granted === true) startWithPermission();
+      },
+      () => {},
+    );
+    return () => {
+      checking = false;
+    };
+  }, [active, autoStart, available, fixture]);
+
+  if (!active || !available) return null;
   const recording = recorder.status === 'recording';
 
   const onPress = async () => {
+    pressed.current = true;
     if (recording) {
       void recorder.stop();
       return;
     }
     setError('');
+    const mine = attempt.current;
     const started = await recorder.start();
+    if (mine !== attempt.current) return;
     // A fixture has nothing to wait for.
     if (started && fixture) void recorder.stop();
     else if (!started && recorder.status === 'denied')

@@ -1,3 +1,4 @@
+import { onlineManager } from '@tanstack/react-query';
 import {
   useCallback,
   useEffect,
@@ -7,8 +8,9 @@ import {
 } from 'react';
 import { Alert } from 'react-native';
 
-import { isApiError, useSegmentPoints, type useUploadImage } from '@/lib/api';
+import { isApiError } from '@/lib/api';
 import { downsizeForUpload } from '@/lib/api/downsize';
+import { segmentPoints, uploadImage } from '@/lib/api/images';
 import { mapBox, type Size } from '@/lib/bbox';
 import { newUuid } from '@/lib/uuid';
 
@@ -33,16 +35,81 @@ type Args = {
   cameraReady: boolean;
   focused: boolean;
   videoAvailable?: boolean;
-  uploadImage: ReturnType<typeof useUploadImage>['mutateAsync'];
   /** All angles are taken (their cut-outs may still be on the way): open the sheet. */
   onCaptured: () => void;
 };
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+function sleep(ms: number, signal: AbortSignal) {
+  return new Promise<void>((resolve) => {
+    const wake = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', wake);
+      resolve();
+    };
+    const timer = setTimeout(wake, ms);
+    if (signal.aborted) wake();
+    else signal.addEventListener('abort', wake, { once: true });
+  });
+}
+
+function waitForOnline(signal: AbortSignal): Promise<void> {
+  if (signal.aborted || onlineManager.isOnline()) return Promise.resolve();
+  return new Promise((resolve) => {
+    const wake = () => {
+      unsubscribe();
+      signal.removeEventListener('abort', wake);
+      resolve();
+    };
+    const unsubscribe = onlineManager.subscribe((online) => {
+      if (online) wake();
+    });
+    signal.addEventListener('abort', wake, { once: true });
+  });
+}
 
 /** The backend answers 503 at once while its single inference slot is taken (a scan, a cut-out). */
 const BUSY_TRIES = 4;
 const BUSY_WAIT_MS = 400;
+const MAX_RESIZES = 2;
+
+async function resizePhoto(
+  photo: Photo,
+  pending: Set<Promise<unknown>>,
+  signal: AbortSignal,
+) {
+  while (pending.size >= MAX_RESIZES && !signal.aborted)
+    await Promise.race(pending);
+  if (signal.aborted) return;
+  const job = downsizeForUpload(photo.uri, photo.width, photo.height);
+  const settled = job.catch(() => undefined);
+  pending.add(settled);
+  try {
+    return await job;
+  } finally {
+    pending.delete(settled);
+  }
+}
+
+async function segmentWithRetry(
+  imageId: string,
+  point: ReturnType<typeof centerPoint>,
+  signal: AbortSignal,
+) {
+  for (let attempt = 1; ; attempt++) {
+    await waitForOnline(signal);
+    if (signal.aborted) return;
+    try {
+      return await segmentPoints(
+        { image_id: imageId, points: [point] },
+        signal,
+      );
+    } catch (error) {
+      if (attempt >= BUSY_TRIES || !isApiError(error) || error.status !== 503)
+        throw error;
+      await sleep(error.retryAfterMs ?? BUSY_WAIT_MS * attempt, signal);
+    }
+  }
+}
 
 /**
  * One-trip capture: one press takes `ONE_TRIP_SHOTS` photos `ONE_TRIP_GAP_MS` apart. Each photo
@@ -55,11 +122,9 @@ export function useOneTripCapture({
   cameraReady,
   focused,
   videoAvailable,
-  uploadImage,
   onCaptured,
 }: Args) {
   const dispatch = useQuickEnrollStore((s) => s.dispatch);
-  const { mutateAsync: segmentPoints } = useSegmentPoints();
   const [capturing, setCapturing] = useState(false);
   const [preparingVideo, setPreparingVideo] = useState(false);
   const capturingRef = useRef(false);
@@ -70,16 +135,18 @@ export function useOneTripCapture({
     onFrame: onVideoFrame,
     onTap: onVideoTap,
   } = useVideoKeyframes(cameraRef);
-  const token = useRef(0);
-  /** Cut-outs run one at a time: the server has one inference slot. */
-  const slot = useRef<Promise<unknown>>(Promise.resolve());
+  const activeCapture = useRef<AbortController | null>(null);
+  // Native resizes may finish after cancellation. Keep their slots across shutter presses.
+  const pendingResizes = useRef(new Set<Promise<unknown>>());
+  // Hold the inference slot until the transport settles, even when the capture is cancelled.
+  const segmentSlot = useRef<Promise<unknown>>(Promise.resolve());
   const captured = useRef(onCaptured);
   useEffect(() => {
     captured.current = onCaptured;
   });
 
   const cancel = useCallback(() => {
-    token.current += 1;
+    activeCapture.current?.abort();
     cancelVideo();
     capturingRef.current = false;
     setCapturing(false);
@@ -89,7 +156,7 @@ export function useOneTripCapture({
 
   useEffect(
     () => () => {
-      token.current += 1;
+      activeCapture.current?.abort();
       cancelOneTrip();
     },
     [],
@@ -100,60 +167,65 @@ export function useOneTripCapture({
     if (!focused) cancel();
   }, [focused, cancel]);
 
-  const process = useCallback(
-    async (
-      mine: number,
+  const start = useCallback(async () => {
+    if (!canEnroll || !cameraReady || !focused || capturingRef.current) return;
+    activeCapture.current?.abort();
+    const controller = new AbortController();
+    activeCapture.current = controller;
+    const { signal } = controller;
+    const files = new Set<string>();
+    const discard = (uri: string) => {
+      if (files.delete(uri)) discardProbePhoto(uri);
+    };
+    signal.addEventListener('abort', () => files.forEach(discard), {
+      once: true,
+    });
+
+    markOneTripStart();
+    capturingRef.current = true;
+    setCapturing(true);
+    const jobs: Promise<boolean>[] = [];
+
+    async function process(
       photo: Photo,
       tracked?: { center: Point; frameSize: Size },
-    ): Promise<boolean> => {
+      previous?: Promise<unknown>,
+    ): Promise<boolean> {
+      files.add(photo.uri);
       let downsized: Photo | undefined;
-      let accepted = false;
       try {
-        if (mine !== token.current) return true;
-        downsized = await downsizeForUpload(
-          photo.uri,
-          photo.width,
-          photo.height,
+        downsized = await resizePhoto(photo, pendingResizes.current, signal);
+        if (!downsized) return true;
+        if (signal.aborted) {
+          if (downsized.uri !== photo.uri) discardProbePhoto(downsized.uri);
+          return true;
+        }
+        files.add(downsized.uri);
+        if (downsized.uri !== photo.uri) discard(photo.uri);
+        await waitForOnline(signal);
+        if (signal.aborted) return true;
+        const image = await uploadImage(
+          { uri: downsized.uri, name: 'enrollment.jpg', type: 'image/jpeg' },
+          'enrollment',
+          signal,
         );
-        if (mine !== token.current) return true;
-        const image = await uploadImage({
-          file: {
-            uri: downsized.uri,
-            name: 'enrollment.jpg',
-            type: 'image/jpeg',
-          },
-          purpose: 'enrollment',
-        });
+        if (signal.aborted) return true;
+        await previous;
+        if (signal.aborted) return true;
         const point = tracked
           ? trackedPoint(tracked.center, tracked.frameSize, downsized)
           : centerPoint(downsized.width, downsized.height);
-        const segment = async () => {
-          for (let attempt = 1; ; attempt++) {
-            if (mine !== token.current) throw new Error('cancelled');
-            try {
-              return await segmentPoints({
-                image_id: image.id,
-                points: [point],
-              });
-            } catch (error) {
-              if (
-                attempt >= BUSY_TRIES ||
-                !isApiError(error) ||
-                error.status !== 503
-              )
-                throw error;
-              await sleep(error.retryAfterMs ?? BUSY_WAIT_MS * attempt);
-            }
-          }
-        };
-        const turn = slot.current.then(segment);
-        slot.current = turn.catch(() => undefined);
+        const turn = segmentSlot.current.then(() =>
+          segmentWithRetry(image.id, point, signal),
+        );
+        segmentSlot.current = turn.catch(() => undefined);
         const result = await turn;
-        if (mine !== token.current) return true;
+        if (!result || signal.aborted) return true;
+        const id = newUuid();
         dispatch({
           type: 'auto',
           shot: {
-            id: newUuid(),
+            id,
             ...downsized,
             imageId: image.id,
             points: [point],
@@ -167,34 +239,21 @@ export function useOneTripCapture({
             ...(tracked && { videoKeyframe: true }),
           },
         });
-        accepted = true;
+        if (useQuickEnrollStore.getState().shots.some((shot) => shot.id === id))
+          files.delete(downsized.uri);
         return true;
       } catch (error) {
-        if (mine !== token.current) return true;
+        if (signal.aborted) return true;
         console.warn('one_trip.photo_failed', error);
         return false;
       } finally {
-        if (tracked) {
-          if (!accepted || downsized?.uri !== photo.uri)
-            discardProbePhoto(photo.uri);
-          if (!accepted && downsized && downsized.uri !== photo.uri) {
-            discardProbePhoto(downsized.uri);
-          }
-        }
+        discard(photo.uri);
+        if (downsized) discard(downsized.uri);
       }
-    },
-    [dispatch, segmentPoints, uploadImage],
-  );
+    }
 
-  const start = useCallback(async () => {
-    if (!canEnroll || !cameraReady || !focused || capturingRef.current) return;
-    const mine = ++token.current;
-    markOneTripStart();
-    capturingRef.current = true;
-    setCapturing(true);
-    const jobs: Promise<boolean>[] = [];
     const keyframes = videoAvailable ? await startVideo() : null;
-    if (mine !== token.current) {
+    if (signal.aborted) {
       keyframes?.forEach(({ photo }) => discardProbePhoto(photo.uri));
       return;
     }
@@ -202,25 +261,28 @@ export function useOneTripCapture({
       if (keyframes) {
         markVideoCaptureFinished();
         setPreparingVideo(true);
-        // Keep the T3 order. The backend checks duplicates against the first reference.
-        let previous = Promise.resolve(true);
+        // Resize and upload independently, then cut out and dispatch in selection order.
+        let previous = Promise.resolve<unknown>(undefined);
         for (const keyframe of keyframes) {
-          previous = previous.then(() =>
-            process(mine, keyframe.photo, keyframe),
-          );
-          jobs.push(previous);
+          const job = process(keyframe.photo, keyframe, previous);
+          jobs.push(job);
+          previous = previous.then(() => job);
         }
       } else {
         for (let shot = 0; shot < ONE_TRIP_SHOTS; shot++) {
-          if (shot > 0) await sleep(ONE_TRIP_GAP_MS);
-          if (mine !== token.current) return;
+          if (shot > 0) await sleep(ONE_TRIP_GAP_MS, signal);
+          if (signal.aborted) return;
           const photo = await takePhoto(cameraRef.current);
-          if (mine !== token.current) return;
-          jobs.push(process(mine, photo));
+          if (signal.aborted) {
+            discardProbePhoto(photo.uri);
+            return;
+          }
+          jobs.push(process(photo));
         }
       }
     } catch (error) {
-      if (mine !== token.current) return;
+      if (signal.aborted) return;
+      controller.abort();
       capturingRef.current = false;
       setCapturing(false);
       cancelOneTrip();
@@ -232,7 +294,8 @@ export function useOneTripCapture({
     setCapturing(false);
     captured.current();
     const results = await Promise.all(jobs);
-    if (mine !== token.current) return;
+    if (signal.aborted) return;
+    activeCapture.current = null;
     if (keyframes) {
       capturingRef.current = false;
       setPreparingVideo(false);
@@ -247,7 +310,7 @@ export function useOneTripCapture({
     cameraReady,
     focused,
     cameraRef,
-    process,
+    dispatch,
     startVideo,
     videoAvailable,
   ]);

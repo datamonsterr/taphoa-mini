@@ -106,26 +106,57 @@ function priceOf(words: string[]): number | undefined {
 const capitalize = (text: string) =>
   text ? text[0]!.toLocaleUpperCase('vi') + text.slice(1) : text;
 
+const splitWords = (segment: string) =>
+  segment
+    .split(/\s+/)
+    .map((word) => word.replace(/[.,;!?]+$/, ''))
+    .filter(Boolean);
+
 /**
  * Splits one utterance such as "mì hảo hảo năm nghìn" into a name and a price in đồng. The price
  * is the trailing run of number words; it needs a scale word ("nghìn", "chục", "k"…) or at least
- * four digits, so "coca 330" stays a name.
+ * four digits, so "coca 330" stays a name. A comma or semicolon (outside grouped thousands like
+ * "12,000đ") bounds the price suffix so trailing product numbers like "Coca 330, 5k" stay in
+ * the name.
  */
 export function parseNamePrice(text: string): { name: string; price?: number } {
-  const words = text.trim().split(/\s+/).filter(Boolean);
-  let start = words.length;
-  while (start > 0 && isPriceWord(words[start - 1]!.toLocaleLowerCase('vi')))
+  // Split on `;` and non-grouping `,`, preserving grouped thousands like `12,000` or `12.000,000`.
+  const clauses: string[][] = [];
+  const pattern = /(?<!\d)\d{1,3}(?:[.,]\d{3})+(?!\d)|[,;]/g;
+  let lastIndex = 0;
+  for (const match of text.matchAll(pattern)) {
+    if (match[0] !== ',' && match[0] !== ';') continue;
+    const idx = match.index!;
+    const words = splitWords(text.slice(lastIndex, idx));
+    if (words.length > 0) clauses.push(words);
+    lastIndex = idx + 1;
+  }
+  const tail = splitWords(text.slice(lastIndex));
+  if (tail.length > 0) clauses.push(tail);
+
+  if (clauses.length === 0) return { name: '' };
+
+  const lastClause = clauses.at(-1)!;
+  let start = lastClause.length;
+  while (
+    start > 0 &&
+    isPriceWord(lastClause[start - 1]!.toLocaleLowerCase('vi'))
+  )
     start--;
   const price = priceOf(
-    words.slice(start).map((w) => w.toLocaleLowerCase('vi')),
+    lastClause.slice(start).map((w) => w.toLocaleLowerCase('vi')),
   );
-  if (price === undefined) return { name: capitalize(words.join(' ')) };
-  const nameWords = words.slice(0, start);
+  if (price === undefined)
+    return { name: capitalize(clauses.flat().join(' ')) };
+  const nameWords = [
+    ...clauses.slice(0, -1).flat(),
+    ...lastClause.slice(0, start),
+  ];
   if (nameWords.at(-1)?.toLocaleLowerCase('vi') === 'giá') nameWords.pop();
   return { name: capitalize(nameWords.join(' ')), price };
 }
 
-// --- Timing (gate C1: one product in 16 s or less) ------------------------------------------
+// --- Timing (gate C1: one product in 15 s or less) ------------------------------------------
 
 let startedAt: number | undefined;
 let videoCaptureMs: number | undefined;

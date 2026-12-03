@@ -64,12 +64,30 @@ if [ "${E2E_VIDEO_ENROLL:-}" = 1 ]; then
   adb logcat -c
   video_args=(--test-output-dir maestro-debug)
 fi
-maestro test "${tag_args[@]}" "${video_args[@]}" "${flows[@]}" \
-  --format junit --output maestro-report.xml \
-  --debug-output maestro-debug --flatten-debug-output || maestro_status=$?
+run_maestro() {
+  maestro test "${tag_args[@]}" "${video_args[@]}" "${flows[@]}" \
+    --format junit --output maestro-report.xml \
+    --debug-output maestro-debug --flatten-debug-output
+}
+run_maestro || maestro_status=$?
 
 video_status=0
 if [ "${E2E_VIDEO_ENROLL:-}" = 1 ]; then
+  if [ "$maestro_status" -ne 0 ]; then
+    echo "Retrying video enrollment after Maestro exited with $maestro_status"
+    adb logcat -d -s ReactNativeJS:I >video-enroll-logcat-attempt1.txt || true
+    if [ -e maestro-report.xml ]; then
+      mv -f maestro-report.xml maestro-report-attempt1.xml
+    fi
+    if [ -e maestro-debug ]; then
+      rm -rf maestro-debug-attempt1
+      mv maestro-debug maestro-debug-attempt1
+    fi
+    adb shell am force-stop "$app_id" || true
+    adb logcat -c
+    maestro_status=0
+    run_maestro || maestro_status=$?
+  fi
   adb logcat -d -s ReactNativeJS:I >video-enroll-logcat.txt
   node --input-type=module - video-enroll-logcat.txt <<'JS' || video_status=$?
 import { readFileSync } from 'node:fs';

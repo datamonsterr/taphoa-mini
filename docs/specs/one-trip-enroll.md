@@ -1,32 +1,34 @@
 # One-trip enrollment
 
-Status: Behind a flag (`EXPO_PUBLIC_ONE_TRIP_ENROLL`, default off) · Roadmap R4 · Split from
+Status: Enabled in production Android builds · Roadmap R4 · Split from
 draft PR #301 ([object capture](https://github.com/datamonsterr/taphoa-mini/pull/301)) · Date: 2026-11-25
 
 ## Goal
 
-Enroll a new product in one trip: one shutter press takes the photos, then one spoken phrase
-fills name and price, then save. Gates from #301's object-capture spec:
+Enroll a product in two or three taps once the purple tag is active. The shutter captures
+the angles, one spoken phrase fills the name and price, and Save creates the product.
 
-| #   | Gate                                                         | How it is read                                  |
-| --- | ------------------------------------------------------------ | ----------------------------------------------- |
-| C1  | Median of 10 timed enrollments on a mid-range Android ≤ 16 s | `enroll.one_trip_completed` log / PostHog event |
-| C3  | Identify p95 shutter-to-result ≤ 8 s, WAN included           | `scan.tap_to_result` log / PostHog event        |
+| #   | Gate                                                                                | How it is read                                                       |
+| --- | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| C1  | Median of ≥ 10 valid video enrollments (3..8 keyframes) on mid-range Android ≤ 15 s | `enroll.video_completed` log / PostHog event (`keyframe_count` 3..8) |
+| C3  | Identify p95 shutter-to-result ≤ 8 s, WAN included                                  | `scan.tap_to_result` log / PostHog event                             |
 
 ## Flow (flag on)
 
 ```
 tag toggle on (purple)
-  -> shutter once: 3 photos, 700 ms apart ("Xoay sản phẩm" strip hint)   [C1 clock starts]
-       each photo, in the background: downsize 1024 -> POST /v1/images (enrollment)
-         -> POST /v1/segment/points with one centre point -> accepted reference
-       cut-outs run one at a time (the server has one inference slot) and retry a 503
-  -> sheet opens right after the third photo; title counts references (0/3 .. 3/3)
-  -> "Nói tên và giá": one phrase ("mì hảo hảo năm nghìn") -> POST /v1/voice/utterances
-       mode=transcribe -> parsed on the phone into name and price -> form prefilled
-     typing stays available; no-speech / failure says so and leaves the form editable
-  -> "Lưu sản phẩm" -> POST /v1/products with the 3 references        [C1 clock stops]
+  -> Tap 1: shutter starts auto-lock and video keyframe capture        [C1 clock starts]
+  -> sheet opens as soon as capture ends; photos prepare in the background
+  -> with microphone permission already granted, the sheet listens automatically
+     otherwise tap "Nói tên và giá" to start and grant permission when prompted
+     say "mì hảo hảo năm nghìn" -> POST /v1/voice/utterances (mode=transcribe)
+       -> phone parses name and price and fills the form
+  -> final tap: "Lưu sản phẩm" -> POST /v1/products with the references [C1 clock stops]
 ```
+
+Typing stays available while images upload and cut-outs finish. Fixture recordings always
+start from a tap. The fallback takes three photos 700 ms apart and prompts segmentation at
+each photo's centre.
 
 With the flag off nothing changes: each shutter press takes one photo and opens the point
 prompt (see `quick-enroll.md`). With the flag on, the point prompt is still used for extra angles
@@ -45,9 +47,6 @@ from the sheet's camera tile; the shutter starts a one-trip capture only while n
   the chat microphone); `parseNamePrice` reads the trailing Vietnamese amount ("năm nghìn",
   "mười lăm nghìn", "hai chục", "15k", "12.000đ", "năm nghìn rưỡi"). A trailing number without a
   scale word stays in the name ("coca 330").
-- **Not ported from #301:** live ML Kit object boxes and tracking, tap-a-box lock, auto keyframes
-  by sharpness, coverage ring, spoken prompts, phone boxes in scans, kNN voting. They need a local
-  native ML Kit object-detection module (R3 ships barcode and text only) and the retrieval v2 work.
 
 ## Video keyframes (epic #437)
 
@@ -56,8 +55,10 @@ migration, no new model.** The #301 keyframe endpoint is not ported.
 
 Payload (same as the photo burst):
 
-1. For each keyframe: `POST /v1/images` (purpose `enrollment`), then `POST /v1/segment/points`
-   with one positive point at the tracked box centre; keep the cut-out image id and bbox.
+1. Downsize all selected keyframes to 1024 px and upload them concurrently with
+   `POST /v1/images` (purpose `enrollment`). Call `POST /v1/segment/points` one at a time in
+   keyframe order, using one positive point at the tracked box centre. Keep each cut-out image
+   id and bbox. The sharpest frontal frame stays first for the duplicate check.
 2. `POST /v1/products` with `references: [{image_id, cutout_image_id, bbox}, ...]`.
 
 The phone sends **K = 6 by default, at most 8** (`MAX_IMAGES`; the server answers 409
@@ -66,11 +67,20 @@ phone; the server does no frame selection.
 
 With the three enrollment flags enabled, the Android native camera supplies tracked boxes and a
 16×16 thumbnail from the frame's Y plane. The detector warms up on entry to quick enrollment,
-and the shutter starts a four-second search. When no
-product locks before the deadline, the detector is unavailable, or capture ends with fewer than
-three confirmed keyframes, the shutter runs the R4 three-photo burst. Selected video stills
-enter the segmentation queue in selection order. The voice sheet opens when capture ends and
-lets the seller fill in the product while the cut-outs finish.
+and the shutter starts a four-second search. The R4 three-photo burst takes over if detection
+is unavailable, the product fails to lock by the deadline, or fewer than three frames survive
+capture.
+
+### Low- and mid-range Android tuning (#451)
+
+- ML Kit caps detection at 8 FPS (125 ms between runs) and drops frames while busy.
+- Auto-lock needs 350 ms of steady boxes with intersection over union (IoU) ≥ 0.70.
+  The lock tolerates 1,500 ms without a matching detection.
+- Capture evaluates every 200 ms and ends within 6,000 ms of lock. The luma Laplacian
+  variance floor is 65. A view changes when its luma mean absolute difference reaches
+  10 or its box IoU falls below 0.65.
+- The target stays six keyframes within a three-to-eight range, with 0.75 coverage
+  required for an early finish at the target count.
 
 ### Evidence
 
@@ -88,8 +98,7 @@ lets the seller fill in the product while the cut-outs finish.
 - Retrieval quality of 8 video frames against the 3-photo burst is **not measured**. The eval
   tooling (`apps/backend/scripts/eval-recognition.sh`, `recognition-evidence.md`) needs the
   embedder weights and an owner-supplied labelled dataset (see that file: none is in the repo,
-  and `PRD` A1 is still open). Measure it on the test backend with the R4 owner run (C1/C3)
-  before turning the video flow on by default.
+  and `PRD` A1 is still open). The R4 owner run on the test backend measures C1 and C3.
 
 ### What #301 added that references lack
 
@@ -132,30 +141,47 @@ frames is clearly worse than the burst; that would need a decision first (and no
   saved video enrollment to `console.info` and PostHog. `capture_ms` runs from the shutter to
   the end of keyframe capture. `keyframe_count` counts video references in the product request.
 - `apps/mobile/scripts/r4-gates.mjs <log>` reads the timing events from logcat, prints video
-  samples, and checks the R4 gates.
+  samples, and checks the R4 gates. C1 requires at least 10 valid `enroll.video_completed` samples
+  (`keyframe_count` between 3 and 8) with median `duration_ms` ≤ 15 s; fallback enrollments that
+  only emit `enroll.one_trip_completed` do not count toward C1.
 
-The Android E2E workflow's `video_enroll` dispatch option runs the flag-on Maestro flow against
-the Railway test backend. It supplies product footage through the emulator camera and types the
-details into the R4 sheet while the test voice provider returns `voice_unavailable`. The run
-collects screenshots, logcat, and the measured enrollment time. Standard Android E2E runs use
-the flag-off build.
+## Android E2E stability (#450)
+
+The `video_enroll` dispatch option runs the flag-on Maestro flow against the Railway test
+backend. The emulator loops a 12 s product clip with views held for 1.5 s, moderate turns and
+stepped lighting against a white background. CI allows a 12 s search and gives Maestro 18 s
+to see the rotate prompt and 25 s to see the voice prompt. Maestro types the details and
+verifies that checkout matches the saved product. On failure, the video flow backs up the first
+attempt (`video-enroll-logcat-attempt1.txt`, `maestro-report-attempt1.xml`,
+`maestro-debug-attempt1`) before clearing logcat and running one retry, evaluates the final
+attempt's `video-enroll-logcat.txt`, and includes the attempt 1 backups in the evidence artifact.
+Standard Android E2E uses the flag-off build.
+
+## Production size audit (#448)
+
+Production enables `EXPO_PUBLIC_NATIVE_CAMERA`, `EXPO_PUBLIC_ONE_TRIP_ENROLL` and
+`EXPO_PUBLIC_VIDEO_ENROLL` and ships an Android App Bundle. Google Play delivers only the
+device's ABI, with an estimated download saving of 10–15 MiB per device compared with a
+multi-ABI APK. The Chinese, Devanagari, Japanese and Korean ML Kit text recognizers stay
+disabled. Barcode scanning and Latin text recognition remain enabled. Preview, test, measure
+and E2E ship APKs.
 
 ## Owner measurement (C1, C3)
 
 1. Phone: a mid-range Android (for example Galaxy A15/A25 or Redmi Note 13 class, Android 13+),
    on the shop's normal Wi-Fi or 4G, battery saver off.
 2. Build: `cd apps/mobile && npx eas-cli@latest build --profile measure --platform android`
-   (the `test` backend plus `EXPO_PUBLIC_ONE_TRIP_ENROLL=1`; add `EXPO_PUBLIC_NATIVE_CAMERA=1`
-   to the profile to measure on the R3 camera). Install the APK, sign in to a test store with
-   enroll permission. The `test` backend must be up (roadmap U6).
+   (the test backend with the three native video enrollment flags). Install the APK and sign in to
+   a test store with enroll permission. The test backend must be up (roadmap U6).
 3. Warm up: one scan, then wait 10 s.
 4. C1: ten times, with a product you have not enrolled: tap the purple tag, press the shutter,
-   turn the product slowly while the three photos are taken, tap "Nói tên và giá", say name and
-   price once, check the form, tap "Lưu sản phẩm". Do not pause between steps.
+   turn the product slowly as it captures keyframes, say the name and price once, check the form
+   and tap "Lưu sản phẩm". Tap "Nói tên và giá" if recording did not start automatically. Fallback
+   photo-burst enrollments do not count toward C1.
 5. C3: twenty checkout scans of enrolled products (mix of single and several items, near and
    far): press the shutter and wait for the price pill.
 6. Read: `adb logcat -d -s ReactNativeJS:I > r4.log && node scripts/r4-gates.mjs r4.log`, run
    from `apps/mobile` with the phone on USB debugging (clear first with `adb logcat -c`). Or in
-   PostHog (environment `test`): median of `one_trip_enrollment_completed.duration_ms`, p95 of
-   `scan_tap_to_result.duration_ms`.
+   PostHog (environment `test`): median of `enroll.video_completed.duration_ms` across at least
+   10 samples with `keyframe_count` between 3 and 8, p95 of `scan_tap_to_result.duration_ms`.
 7. Post the script output and the phone model on the R4 issue.

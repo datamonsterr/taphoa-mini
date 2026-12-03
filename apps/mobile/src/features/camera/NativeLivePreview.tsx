@@ -29,7 +29,7 @@ import {
 import { addDetectionLuma } from './videoEnroll/yPlane';
 import type { CameraVideoFrame } from './videoEnroll/useVideoKeyframes';
 
-const OBJECT_DETECTION_INTERVAL_MS = 125;
+export const OBJECT_DETECTION_INTERVAL_MS = 125;
 
 export type ObjectDetectionProps = {
   objectDetection?: boolean;

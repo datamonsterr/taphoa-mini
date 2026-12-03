@@ -5,6 +5,7 @@ import { Platform } from 'react-native';
 import { createObjectDetector } from '@taphoa/mlkit-object-detection';
 import {
   NativeLivePreview,
+  OBJECT_DETECTION_INTERVAL_MS,
   type ObjectDetectionProps,
 } from './NativeLivePreview';
 import { useBarcodeScanner } from './useBarcodeScanner';
@@ -56,6 +57,11 @@ jest.mock('react-native-worklets', () => ({
 }));
 const lookup = jest.fn().mockResolvedValue({ id: 'known' });
 const onResult = jest.fn();
+
+test('caps native object detection at eight frames per second', () => {
+  expect(OBJECT_DETECTION_INTERVAL_MS).toBe(125);
+});
+
 function Harness({
   codeMode = true,
   ...objectProps

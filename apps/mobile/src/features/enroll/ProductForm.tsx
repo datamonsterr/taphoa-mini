@@ -70,11 +70,13 @@ type Props = {
   onSave: (values: ProductValues) => void;
   onValuesChange?: (values: ProductValues) => void;
   saving: boolean;
+  preparingPhotos?: boolean;
   disabled?: boolean;
   onClose: () => void;
   initialName?: string;
   initialPrice?: string;
   initialBarcode?: string;
+  spoken?: { name: string; price?: number };
   barcodeError?: string;
   onBarcodeChange?: () => void;
   saveLabel?: string;
@@ -115,11 +117,13 @@ export function ProductForm({
   onSave,
   onValuesChange,
   saving,
+  preparingPhotos = false,
   disabled = false,
   onClose,
   initialName = '',
   initialPrice = '',
   initialBarcode = '',
+  spoken,
   barcodeError,
   onBarcodeChange,
   saveLabel = 'Lưu vào kho và thêm vào giỏ',
@@ -129,10 +133,21 @@ export function ProductForm({
   children,
 }: Props) {
   const [barcode, setBarcode] = useState(initialBarcode);
-  const [name, setName] = useState(initialName);
-  const [digits, setDigits] = useState(() =>
-    String(Math.min(Number(initialPrice) || 0, 10 ** MAX_DIGITS - 1) || ''),
-  );
+  const [initial] = useState(() => ({
+    name: initialName,
+    price: initialPrice,
+  }));
+  const [typedName, setName] = useState<string>();
+  const [typedDigits, setDigits] = useState<string>();
+  const name = typedName ?? (spoken?.name || initial.name);
+  const digits =
+    typedDigits ??
+    String(
+      Math.min(
+        Number(spoken?.price ?? initial.price) || 0,
+        10 ** MAX_DIGITS - 1,
+      ) || '',
+    );
   const { height: windowHeight } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   // Same clamp as `Sheet`: the preferred height never passes the window below the top inset.
@@ -146,6 +161,7 @@ export function ProductForm({
     price > 0 &&
     photos.length >= minPhotos &&
     !saving &&
+    !preparingPhotos &&
     !disabled &&
     (!barcode || validBarcode(barcode));
   return (
@@ -192,7 +208,7 @@ export function ProductForm({
                 <CircleButton
                   icon={X}
                   accessibilityLabel={`Xóa ảnh ${index + 1}`}
-                  disabled={saving}
+                  disabled={saving || preparingPhotos}
                   onPress={() => onRemovePhoto(id)}
                 />
               ) : null}
@@ -202,7 +218,7 @@ export function ProductForm({
             <PressableScale
               accessibilityRole="button"
               accessibilityLabel="Thêm ảnh góc khác"
-              disabled={saving}
+              disabled={saving || preparingPhotos}
               onPress={onAddPhoto}
               style={styles.slot}
             >

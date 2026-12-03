@@ -1,8 +1,18 @@
 import {
+  CAPTURE_LIMIT_MS,
+  COVERAGE_TARGET,
+  DEFAULT_KEYFRAMES,
+  EVALUATE_MS,
+  MAX_KEYFRAMES,
+  MIN_KEYFRAMES,
+  SHARPNESS_FLOOR,
+  VIEW_IOU_FLOOR,
+  VIEW_MAD_FLOOR,
   boxLumaThumbnail,
   clampKeyframeCount,
   keyframeCoverage,
   laplacianVariance,
+  passesSharpnessFloor,
   selectKeyframes,
   viewChanged,
   type KeyframeCandidate,
@@ -30,6 +40,30 @@ const candidate = (
   };
 };
 
+it('sets the Android keyframe timing, thresholds and coverage defaults', () => {
+  expect({
+    CAPTURE_LIMIT_MS,
+    COVERAGE_TARGET,
+    DEFAULT_KEYFRAMES,
+    EVALUATE_MS,
+    MAX_KEYFRAMES,
+    MIN_KEYFRAMES,
+    SHARPNESS_FLOOR,
+    VIEW_IOU_FLOOR,
+    VIEW_MAD_FLOOR,
+  }).toEqual({
+    CAPTURE_LIMIT_MS: 6000,
+    COVERAGE_TARGET: 0.75,
+    DEFAULT_KEYFRAMES: 6,
+    EVALUATE_MS: 200,
+    MAX_KEYFRAMES: 8,
+    MIN_KEYFRAMES: 3,
+    SHARPNESS_FLOOR: 65,
+    VIEW_IOU_FLOOR: 0.65,
+    VIEW_MAD_FLOOR: 10,
+  });
+});
+
 it('samples only the requested box from an upright packed RGB thumbnail', () => {
   const pixels = new Uint8Array(4 * 4 * 3);
   for (const i of [5, 6, 9, 10]) pixels[i * 3] = 255;
@@ -49,9 +83,24 @@ it('measures luma edge sharpness and rejects malformed or flat thumbnails', () =
 
 it('recognizes a changed box or a changed luma thumbnail', () => {
   const front = candidate(1, 100);
-  expect(viewChanged(front, candidate(2, 111))).toBe(false);
-  expect(viewChanged(front, candidate(2, 112))).toBe(true);
-  expect(viewChanged(front, { ...front, box: { ...box, x: 0.5 } })).toBe(true);
+  expect(viewChanged(front, candidate(2, 109))).toBe(false);
+  expect(viewChanged(front, candidate(2, 110))).toBe(true);
+  // An inset box has an IoU equal to its width as a share of the original.
+  expect(viewChanged(front, { ...front, box: { ...box, width: 0.326 } })).toBe(
+    false,
+  );
+  expect(viewChanged(front, { ...front, box: { ...box, width: 0.324 } })).toBe(
+    true,
+  );
+});
+
+it('accepts soft detail at the sharpness floor and rejects flat or blurrier frames', () => {
+  expect(passesSharpnessFloor(laplacianVariance(checker(100, 0)))).toBe(false);
+  expect(passesSharpnessFloor(laplacianVariance(checker(100, 2)))).toBe(false);
+  expect(passesSharpnessFloor(65)).toBe(true);
+  expect(passesSharpnessFloor(laplacianVariance(checker(100, 2.25)))).toBe(
+    true,
+  );
 });
 
 it('seeds farthest-point sampling with the front, choosing the sharper view on ties', () => {
