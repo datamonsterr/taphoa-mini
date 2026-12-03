@@ -7,7 +7,7 @@ use anyhow::{Context, ensure};
 use async_trait::async_trait;
 use reqwest::Url;
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{net::IpAddr, time::Duration};
 use tokio::sync::mpsc::UnboundedSender;
 
 const DEFAULT_URL: &str = "https://api.z.ai/api/paas/v4/chat/completions";
@@ -53,8 +53,28 @@ impl ZaiConfig {
             !self.first_token_timeout.is_zero() && !self.timeout.is_zero(),
             "assistant model timeouts must be positive"
         );
-        endpoint_url(&self.url, URL_VAR)
+        let url = endpoint_url(&self.url, URL_VAR)?;
+        ensure!(
+            url.scheme() == "https" || is_loopback_host(&url),
+            "{URL_VAR} must use https:// for non-loopback hosts"
+        );
+        Ok(url)
     }
+}
+
+fn is_loopback_host(url: &Url) -> bool {
+    let host = url
+        .host_str()
+        .unwrap_or("")
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    host.trim_end_matches('.').eq_ignore_ascii_case("localhost")
+        || host.parse::<IpAddr>().is_ok_and(|ip| match ip {
+            IpAddr::V4(ip) => ip.is_loopback(),
+            IpAddr::V6(ip) => {
+                ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|ip| ip.is_loopback())
+            }
+        })
 }
 
 pub struct ZaiChat {
@@ -99,6 +119,10 @@ impl ChatModel for ZaiChat {
 
 fn request_body(request: &ChatRequest) -> Value {
     let mut body = openai_compat::request_body(request);
+    if !request.tools.is_empty() {
+        // Z.AI rejects `tool_choice: "required"` (error 1210); always send "auto".
+        body["tool_choice"] = json!("auto");
+    }
     if let Some(effort) = &request.reasoning_effort {
         body["thinking"] = json!({"type": "enabled"});
         body["reasoning_effort"] = json!(match effort.as_str() {
@@ -196,6 +220,8 @@ mod tests {
             "not-a-url",
             "ftp://example.com/chat",
             "http://",
+            "http://api.z.ai/api/paas/v4/chat/completions",
+            "http://example.com/chat",
             "https://example.com/chat#fragment",
             "https://user:credential@example.com/chat",
             "https://user@example.com/chat",
@@ -203,6 +229,16 @@ mod tests {
             let error = config(&[vars, ("ASSISTANT_ZAI_URL", url)]).err().unwrap();
             assert!(error.to_string().contains("ASSISTANT_ZAI_URL"));
             assert!(!error.to_string().contains(url));
+        }
+        for url in [
+            "https://api.z.ai/api/paas/v4/chat/completions",
+            "http://127.0.0.1:1234/chat",
+            "http://localhost:1234/chat",
+            "http://[::1]:1234/chat",
+        ] {
+            let parsed = config(&[vars, ("ASSISTANT_ZAI_URL", url)]).unwrap();
+            assert_eq!(parsed.url, url);
+            assert!(ZaiChat::new(parsed).is_ok(), "{url}");
         }
         for name in [
             "ASSISTANT_FIRST_TOKEN_TIMEOUT_MS",
@@ -288,7 +324,7 @@ mod tests {
             let (_, body) = mock.requests.try_recv().unwrap();
             assert_eq!(body["thinking"], json!({"type":"enabled"}));
             assert_eq!(body["reasoning_effort"], expected, "{effort}");
-            assert_eq!(body["tool_choice"], "required");
+            assert_eq!(body["tool_choice"], "auto");
         }
 
         req.tools.clear();
@@ -467,6 +503,36 @@ mod tests {
             "data: {}\n\n",
             json!({"error":{"message":format!("Authorization: Bearer {TEST_KEY}")}})
         );
+        for text in [false, true] {
+            let mut body = private.clone();
+            if text {
+                body += &event(json!({"content":"visible"}), Value::Null);
+            }
+            body += &failure;
+            let mock = canned(200, body).await;
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let error = client(&mock, 1000, 3000)
+                .chat(&request(), &tx)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error,
+                ModelError::StreamFailed {
+                    message: "provider failed during streaming".into(),
+                    text_sent: text
+                }
+            );
+            if text {
+                assert_eq!(rx.try_recv().unwrap(), "visible");
+            }
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn network_error_finish_reason_fails_stream_and_preserves_text_sent() {
+        let private = event(json!({"reasoning_content":"private"}), Value::Null);
+        let failure = event(json!({}), json!("network_error"));
         for text in [false, true] {
             let mut body = private.clone();
             if text {

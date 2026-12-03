@@ -198,44 +198,76 @@ fn turn_event(record: &TurnRecord, name: &str, properties: Value) -> CaptureEven
 pub(crate) fn turn_finished(state: &AppState, record: &TurnRecord) {
     let record = record.clone();
     let state = state.clone();
-    tokio::spawn(async move {
-        let context = record.context.as_ref();
-        let next = context.and_then(|c| c["next_step_id"].as_str());
-        let entry = if next.is_some() { "chip" } else if context.is_some_and(|c| !c["receipt_id"].is_null()) { "receipt" } else { "button" };
-        let use_cases = use_cases(record.tools.iter().map(|t| t.name.as_str()));
-        let masker = Masker::for_record(&record);
-        let mut events = vec![turn_event(&record,"$ai_trace",json!({
+    tokio::spawn(
+        async move {
+            for event in turn_events(&state, &record) {
+                if state.analytics.capture_event(event).await.is_err() {
+                    tracing::warn!("assistant analytics capture failed");
+                }
+            }
+        }
+        .with_current_subscriber(),
+    );
+}
+
+fn turn_events(state: &AppState, record: &TurnRecord) -> Vec<CaptureEvent> {
+    let context = record.context.as_ref();
+    let next = context.and_then(|c| c["next_step_id"].as_str());
+    let entry = if next.is_some() {
+        "chip"
+    } else if context.is_some_and(|c| !c["receipt_id"].is_null()) {
+        "receipt"
+    } else {
+        "button"
+    };
+    let use_cases = use_cases(record.tools.iter().map(|t| t.name.as_str()));
+    let masker = Masker::for_record(record);
+    let mut events = vec![turn_event(
+        record,
+        "$ai_trace",
+        json!({
             "$ai_span_name":"assistant.turn", "$ai_input_state":masker.text(&record.input), "$ai_output_state":masker.text(&record.content),
             "$ai_latency":record.latency.as_secs_f64(), "$ai_is_error":record.error.is_some(), "$ai_error":record.error,
             "use_cases":use_cases, "entry":entry, "next_step_kind":next.map(|s|s.split(':').next().unwrap_or(s)), "prompt_version":record.prompt_version
-        }))];
-        for attempt in &record.attempts {
-            let input: Vec<_> = attempt.request.messages.iter().map(|m|json!({"role":m.role,"content":m.content.as_deref().map(|text| masker.content(text, m.role))})).collect();
-            let mut properties = json!({
-                "$ai_span_id":attempt.span_id, "$ai_parent_id":record.trace_id,
-                "$ai_model":attempt.model, "$ai_provider":"openrouter", "$ai_input":json!(input),
-                "$ai_output_choices":masker.json(json!([{"role":"assistant","content":attempt.content}])),
-                "$ai_input_tokens":attempt.usage.input_tokens, "$ai_output_tokens":attempt.usage.output_tokens,
-                "$ai_latency":attempt.latency.as_secs_f64(), "$ai_time_to_first_token":attempt.time_to_first_token.map(|t|t.as_secs_f64()),
-                "time_to_first_token_ms":attempt.time_to_first_token.map(|t|t.as_secs_f64()*1000.0), "$ai_http_status":attempt.http_status,
-                "$ai_is_error":attempt.error.is_some(), "$ai_error":attempt.error.as_ref().map(|e| {let (kind,message)=error_info(e); json!({"kind":kind,"message":message})}),
-                "$ai_stop_reason":attempt.finish_reason, "$ai_tools":attempt.request.tools.iter().map(|t|masker.text(&t.name)).collect::<Vec<_>>(),
-                "$ai_stream":true, "fallback_index":attempt.fallback_index,
-                "openrouter_generation_id":attempt.generation_id
-            });
-            generation_costs(&mut properties, &attempt.request.model, attempt.usage.cost);
-            events.push(turn_event(&record,"$ai_generation",properties));
-        }
-        for tool in &record.tools {
-            events.push(turn_event(&record,"$ai_span",json!({
+        }),
+    )];
+    for attempt in &record.attempts {
+        let input: Vec<_> = attempt
+            .request
+            .messages
+            .iter()
+            .map(|m| {
+                json!({"role":m.role,"content":m.content.as_deref().map(|text| masker.content(text, m.role))})
+            })
+            .collect();
+        let mut properties = json!({
+            "$ai_span_id":attempt.span_id, "$ai_parent_id":record.trace_id,
+            "$ai_model":attempt.model, "$ai_provider":state.assistant.config.model_provider.as_str(), "$ai_input":json!(input),
+            "$ai_output_choices":masker.json(json!([{"role":"assistant","content":attempt.content}])),
+            "$ai_input_tokens":attempt.usage.input_tokens, "$ai_output_tokens":attempt.usage.output_tokens,
+            "$ai_latency":attempt.latency.as_secs_f64(), "$ai_time_to_first_token":attempt.time_to_first_token.map(|t|t.as_secs_f64()),
+            "time_to_first_token_ms":attempt.time_to_first_token.map(|t|t.as_secs_f64()*1000.0), "$ai_http_status":attempt.http_status,
+            "$ai_is_error":attempt.error.is_some(), "$ai_error":attempt.error.as_ref().map(|e| {let (kind,message)=error_info(e); json!({"kind":kind,"message":message})}),
+            "$ai_stop_reason":attempt.finish_reason, "$ai_tools":attempt.request.tools.iter().map(|t|masker.text(&t.name)).collect::<Vec<_>>(),
+            "$ai_stream":true, "fallback_index":attempt.fallback_index,
+            "openrouter_generation_id":attempt.generation_id
+        });
+        generation_costs(&mut properties, &attempt.request.model, attempt.usage.cost);
+        events.push(turn_event(record, "$ai_generation", properties));
+    }
+    for tool in &record.tools {
+        events.push(turn_event(
+            record,
+            "$ai_span",
+            json!({
                 "$ai_span_id":tool.span_id, "$ai_parent_id":record.trace_id, "$ai_span_name":format!("tool:{}",tool.name),
                 "$ai_input_state":masker.tool_args(&tool.name, tool.args.clone()), "$ai_output_state":masker.json(json!({"summary_vi":tool.summary_vi,"rows":tool.rows,"ok":tool.ok})),
                 "$ai_latency":tool.latency.as_secs_f64(), "$ai_is_error":!tool.ok, "$ai_error":if tool.ok {None} else {Some(if tool.denied {"denied"} else {"tool_failed"})},
                 "tool_kind":tool_kind(tool.kind), "denied":tool.denied
-            })));
-        }
-        for event in events { if state.analytics.capture_event(event).await.is_err() { tracing::warn!("assistant analytics capture failed"); } }
-    }.with_current_subscriber());
+            }),
+        ));
+    }
+    events
 }
 fn generation_costs(properties: &mut Value, model: &str, cost: Option<super::model::UsageCost>) {
     if model.ends_with(":free") {
@@ -789,5 +821,85 @@ mod tests {
             masker.tool_args("get_debts", json!({"search":"Lan","limit":5}))["limit"],
             5
         );
+    }
+
+    #[test]
+    fn turn_events_tag_ai_provider_from_selected_model_provider() {
+        use super::super::{
+            Language,
+            config::{AssistantConfig, ModelProvider},
+            model::{ChatMessage, ChatRequest, Usage},
+        };
+        use crate::auth::Role;
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        for (provider, expected) in [
+            (ModelProvider::Zai, "zai"),
+            (ModelProvider::OpenRouter, "openrouter"),
+        ] {
+            let mut state = AppState::default();
+            state.assistant.config = Arc::new(AssistantConfig {
+                model_provider: provider,
+                ..AssistantConfig::default()
+            });
+            let record = TurnRecord {
+                span_id: Some("span-1".into()),
+                input: "hello".into(),
+                context: None,
+                latency: Duration::from_millis(50),
+                actor: Actor {
+                    clerk_user_id: "user_1".into(),
+                    member_id: Uuid::new_v4(),
+                    store_id: Uuid::new_v4(),
+                    clerk_session_id: "sess_1".into(),
+                    role: Role::Lead,
+                    can_enroll: true,
+                },
+                today: chrono::NaiveDate::from_ymd_opt(2026, 12, 4).unwrap(),
+                language: Language::Vi,
+                prompt_version: "8",
+                thread_id: Uuid::new_v4(),
+                message_id: Uuid::new_v4(),
+                trace_id: "trace-1".into(),
+                eval: None,
+                attempts: vec![ModelAttempt {
+                    span_id: "attempt-1".into(),
+                    request: ChatRequest {
+                        model: "glm-5.3-flash".into(),
+                        messages: vec![ChatMessage::user("hello")],
+                        tools: Vec::new(),
+                        max_tokens: 64,
+                        reasoning_effort: None,
+                        tool_choice: None,
+                    },
+                    content: "ok".into(),
+                    model: "glm-5.3-flash".into(),
+                    fallback_index: 0,
+                    latency: Duration::from_millis(40),
+                    time_to_first_token: Some(Duration::from_millis(10)),
+                    http_status: Some(200),
+                    usage: Usage::default(),
+                    error: None,
+                    finish_reason: Some("stop".into()),
+                    generation_id: None,
+                }],
+                tools: Vec::new(),
+                content: "ok".into(),
+                transcript: Vec::new(),
+                tool_calls: Vec::new(),
+                cards: Vec::new(),
+                model: Some("glm-5.3-flash".into()),
+                usage: Usage::default(),
+                error: None,
+                grounding_retry: false,
+            };
+            let events = turn_events(&state, &record);
+            let generation = events
+                .iter()
+                .find(|event| event.event == "$ai_generation")
+                .expect("$ai_generation event");
+            assert_eq!(generation.properties["$ai_provider"], expected);
+        }
     }
 }

@@ -318,7 +318,10 @@ impl Completion {
         }
         let choice = &value["choices"][0];
         if value.get("error").is_some_and(|error| !error.is_null())
-            || choice["finish_reason"] == "error"
+            || matches!(
+                choice["finish_reason"].as_str(),
+                Some("error" | "network_error")
+            )
         {
             return Err(self.failed("provider failed during streaming"));
         }
