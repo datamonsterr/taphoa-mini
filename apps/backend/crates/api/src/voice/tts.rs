@@ -761,10 +761,39 @@ mod tests {
         assert_error(response, StatusCode::SERVICE_UNAVAILABLE, "tts_unavailable").await;
     }
 
+    fn redis_test_url(get: impl Fn(&str) -> Option<String>) -> Option<String> {
+        ["REDIS_URL", "TTS_TEST_REDIS_URL"]
+            .into_iter()
+            .filter_map(get)
+            .find(|url| !url.is_empty())
+    }
+
+    #[test]
+    fn redis_test_url_prefers_redis_url_and_falls_back_to_tts_test_redis_url() {
+        let both = |k: &str| match k {
+            "REDIS_URL" => Some("redis://primary:6379".into()),
+            "TTS_TEST_REDIS_URL" => Some("redis://fallback:6379".into()),
+            _ => None,
+        };
+        assert_eq!(redis_test_url(both), Some("redis://primary:6379".into()));
+
+        let fallback_only = |k: &str| match k {
+            "REDIS_URL" => Some(String::new()),
+            "TTS_TEST_REDIS_URL" => Some("redis://fallback:6379".into()),
+            _ => None,
+        };
+        assert_eq!(
+            redis_test_url(fallback_only),
+            Some("redis://fallback:6379".into())
+        );
+
+        assert_eq!(redis_test_url(|_| None), None);
+    }
+
     #[tokio::test]
-    #[ignore = "requires Redis at TTS_TEST_REDIS_URL"]
+    #[ignore = "requires REDIS_URL"]
     async fn redis_tts_cache_and_quota_are_shared_across_instances() {
-        let url = std::env::var("TTS_TEST_REDIS_URL").unwrap();
+        let url = redis_test_url(|k| std::env::var(k).ok()).expect("REDIS_URL must be set");
         let client = redis::Client::open(url).unwrap();
         let connection = ConnectionManager::new(client).await.unwrap();
         let provider = Arc::new(CountingTts {
