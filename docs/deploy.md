@@ -133,13 +133,14 @@ service-specific Dockerfile edits.
 
 Railway uses `ASSISTANT_MODEL_PROVIDER=zai` and `ASSISTANT_REASONING_EFFORT=low`
 in `.railway/railway.ts`. The assistant calls Z.AI directly with `ZAI_API_KEY`
-and defaults to `glm-5.3-flash`. **Staged Railway cutover:** before or when
-deploying `ASSISTANT_MODEL_PROVIDER=zai` to an environment, set `ZAI_API_KEY`
-and unset (or update to `glm-5.3-flash`) any preserved OpenRouter-format
-`ASSISTANT_MODELS` value in Railway so startup does not reject legacy
-`author/model` slugs under `zai`. Local `.env.example` files select `scripted`
-so local assistant turns need no model network calls. Production requires a live
-provider.
+and defaults to `glm-5.3-flash`. **Staged Railway cutover:** stage
+`ASSISTANT_MODEL_PROVIDER=zai`, `ZAI_API_KEY`, and unsetting (or updating to
+`glm-5.3-flash`) any preserved `ASSISTANT_MODELS` together with
+`--skip-deploys` so Railway does not restart or redeploy the old binary with a
+plain Z.AI model ID it rejects. Then run the deploy workflow for `test` first
+and verify before repeating for `production`. Local `.env.example` files select
+`scripted` so local assistant turns need no model network calls. Production
+requires a live provider.
 
 Voice still uses OpenRouter for speech-to-text and uses `OPENROUTER_API_KEY`.
 OpenRouter is also an optional assistant fallback. Set

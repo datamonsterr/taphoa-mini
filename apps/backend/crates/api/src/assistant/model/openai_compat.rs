@@ -68,11 +68,15 @@ impl OpenAiCompat {
         timeout: Duration,
     ) -> anyhow::Result<Self> {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let client = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder()
             .default_headers(headers)
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
-            .timeout(timeout)
+            .timeout(timeout);
+        if url.scheme() == "http" {
+            builder = builder.no_proxy();
+        }
+        let client = builder
             .build()
             .ok()
             .context("could not build assistant HTTP client")?;
@@ -499,5 +503,37 @@ mod tests {
             }
         }
         assert_eq!(events, ["{\n\"text\": \"Chào\"}"]);
+    }
+
+    #[tokio::test]
+    async fn http_loopback_client_connects_directly_without_proxy() {
+        let done = "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        let mut mock = test_support::canned(200, done.into()).await;
+        let url = endpoint_url(&mock.url, "ASSISTANT_ZAI_URL").unwrap();
+        assert_eq!(url.scheme(), "http");
+        let client = OpenAiCompat::new(
+            url,
+            bearer_headers("fixture-key", "ZAI_API_KEY").unwrap(),
+            Duration::from_secs(1),
+            Duration::from_secs(3),
+        )
+        .unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let response = client
+            .chat(
+                "glm-5.3-flash",
+                json!({"model": "glm-5.3-flash", "stream": true, "messages": []}),
+                &tx,
+                |_| None,
+                |status, _| ModelError::Other {
+                    status: Some(status),
+                    message: "unexpected error".into(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.http_status, 200);
+        let (headers, _body) = mock.requests.try_recv().unwrap();
+        assert_eq!(headers["authorization"], "Bearer fixture-key");
     }
 }
