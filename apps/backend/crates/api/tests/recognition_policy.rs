@@ -353,6 +353,37 @@ async fn production_refit_publishes_a_fitted_child_once_with_its_own_evaluation(
 
 #[tokio::test]
 #[ignore = "real Postgres required"]
+async fn production_refit_skips_processed_feedback_after_policy_rollback() {
+    use chrono::{Duration, Utc};
+    use taphoa_api::recognition::reranker::{RefitOutcome, run_store_policy_refit};
+
+    let pool = refit_pool().await;
+    let now = Utc::now();
+    let fixture = RefitFixture::new(&pool, now).await;
+    fixture.training(&pool, now, true).await;
+    fixture.replay(&pool, now, false).await;
+    let outcome = run_store_policy_refit(&pool, fixture.store, MODEL, now)
+        .await
+        .unwrap();
+    assert!(matches!(outcome, RefitOutcome::Published(_)), "{outcome:?}");
+
+    let mut tx = pool.begin().await.unwrap();
+    let parent = rollback_store_policy(&mut tx, fixture.store, MODEL, None)
+        .await
+        .unwrap();
+    assert_eq!(parent, Some(fixture.policy));
+    tx.commit().await.unwrap();
+
+    let outcome = run_store_policy_refit(&pool, fixture.store, MODEL, now + Duration::minutes(1))
+        .await
+        .unwrap();
+    assert!(matches!(outcome, RefitOutcome::Skipped), "{outcome:?}");
+    assert_eq!(fixture.active(&pool).await.id, fixture.policy);
+    fixture.cleanup(&pool).await;
+}
+
+#[tokio::test]
+#[ignore = "real Postgres required"]
 async fn daily_retention_refits_the_policy_for_a_model_with_new_feedback() {
     let pool = refit_pool().await;
     let now = chrono::Utc::now();

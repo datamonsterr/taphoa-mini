@@ -527,7 +527,7 @@ async fn scan_orders_classes_candidates_and_persists() {
         assert_eq!(row["detection_id"], detection["id"]);
         assert_ne!(row["proposal_id"], detection["id"]);
         assert_eq!(row["presentation"], presentation);
-        assert!(row["rendered_at"].is_string());
+        assert!(row["rendered_at"].is_null());
         assert_eq!(row["propensity"], 1.0);
         let bandit = &row["presentation_metadata"];
         assert_eq!(bandit["executed_action"], presentation);

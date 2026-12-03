@@ -174,16 +174,17 @@ async fn cart_changed(conn: &mut PgConnection, actor: &Actor, edit: &CartEdit) -
             UNION ALL
             SELECT 1 FROM detections d JOIN sale_lines l ON l.detection_id = d.id AND l.store_id = d.store_id
             WHERE d.store_id = $1 AND d.scan_id = $2
-         ) OR ($3::uuid IS NOT NULL AND (
-            EXISTS (SELECT 1 FROM recognition_feedback_events
-                    WHERE store_id = $1 AND scan_id = $2 AND cart_id = $3
-                      AND cart_revision > $4 AND expires_at > now())
-            OR EXISTS (SELECT 1 FROM assistant_actions
-                       WHERE store_id = $1 AND kind = 'cart_edit' AND status = 'done'
-                         AND payload->>'scan_id' = $2::uuid::text
-                         AND payload->>'cart_id' = $3::uuid::text
-                         AND (payload->>'cart_revision')::int >= $4)
-         ))",
+         ) OR EXISTS (
+            SELECT 1 FROM recognition_feedback_events
+            WHERE store_id = $1 AND scan_id = $2 AND cart_id IS NOT DISTINCT FROM $3
+              AND cart_revision > $4 AND expires_at > now()
+         ) OR EXISTS (
+            SELECT 1 FROM assistant_actions
+            WHERE store_id = $1 AND kind = 'cart_edit' AND status = 'done'
+              AND payload->>'scan_id' = $2::uuid::text
+              AND payload->>'cart_id' IS NOT DISTINCT FROM $3::uuid::text
+              AND (payload->>'cart_revision')::int >= $4
+         )",
     )
     .bind(store)
     .bind(edit.scan_id)
@@ -379,16 +380,17 @@ async fn owned(conn: &mut PgConnection, actor: &Actor, row: &ActionRow) -> ApiRe
             actor.require(Action::Sell)?;
             let edit: CartEdit =
                 serde_json::from_value(p.clone()).map_err(|_| ApiError::internal())?;
-            if let Some(cart_id) = edit.cart_id {
-                // Serialize confirmations of different actions that use the same cart revision.
-                sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-                    .bind(format!(
-                        "assistant-cart:{}:{}:{cart_id}",
-                        actor.store_id, edit.scan_id
-                    ))
-                    .execute(&mut *conn)
-                    .await?;
-            }
+            let cart_scope = edit
+                .cart_id
+                .map_or_else(|| "none".to_owned(), |id| id.to_string());
+            // Serialize confirmations of different actions that use the same cart revision.
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+                .bind(format!(
+                    "assistant-cart:{}:{}:{cart_scope}",
+                    actor.store_id, edit.scan_id
+                ))
+                .execute(&mut *conn)
+                .await?;
             if cart_changed(conn, actor, &edit).await? {
                 return Err(stale());
             }

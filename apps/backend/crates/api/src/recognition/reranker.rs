@@ -795,7 +795,13 @@ pub async fn run_store_policy_refit(
     .fetch_one(&mut *tx)
     .await?;
     let active = load_active_policy(&mut tx, store_id, model_key).await?;
-    let watermark = active.as_ref().and_then(|policy| policy.feedback_watermark);
+    let watermark = sqlx::query_scalar(
+        "SELECT MAX(feedback_watermark) FROM recognition_policies WHERE store_id = $1 AND model_key = $2",
+    )
+    .bind(store_id)
+    .bind(model_key)
+    .fetch_one(&mut *tx)
+    .await?;
     let observations = sqlx::query_as(
         "SELECT o.proposal_id, o.scan_id, o.bbox, o.created_at, o.candidate_features
          FROM recognition_observations o JOIN scans s ON (s.store_id, s.id) = (o.store_id, o.scan_id)

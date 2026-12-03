@@ -104,7 +104,7 @@ async fn scan_records_active_canary_action_and_rollback_restores_shadow() {
     let proposal_id: Uuid = serde_json::from_value(detection["proposal_id"].clone()).unwrap();
     let observed: (String, String, f32, bool) = sqlx::query_as(
         "SELECT presentation, presentation_metadata->>'executed_action', propensity,
-                rendered_at IS NOT NULL
+                rendered_at IS NULL
          FROM recognition_observations WHERE store_id = $1 AND proposal_id = $2",
     )
     .bind(store_id)

@@ -1163,6 +1163,7 @@ pub(crate) async fn persist_scan(
         })
         .collect();
     // `$10` is the envelope; `id` and `occurred_at` are filled in by the database.
+    // Leave rendered_at unset until the client acknowledges rendering.
     let sql = format!(
         "WITH {}, \
          crops AS ( \
@@ -1184,15 +1185,15 @@ pub(crate) async fn persist_scan(
              RETURNING id, position, proposal_id, bbox, COALESCE(embedding, embedding_768) AS embedding), \
          observed AS ( \
              INSERT INTO recognition_observations \
-                 (store_id, proposal_id, scan_id, detection_id, bbox, model_key, gallery_epoch, policy_id, feature_version, candidate_features, presentation_metadata, presentation, propensity, embedding, rendered_at) \
+                 (store_id, proposal_id, scan_id, detection_id, bbox, model_key, gallery_epoch, policy_id, feature_version, candidate_features, presentation_metadata, presentation, propensity, embedding) \
              SELECT $1, detected.proposal_id, scan.id, detected.id, detected.bbox, $8, scan.gallery_epoch, scan.policy_id, \
-                    $33::integer, audit.features, audit.metadata, audit.presentation, audit.propensity, detected.embedding, scan.created_at \
+                    $33::integer, audit.features, audit.metadata, audit.presentation, audit.propensity, detected.embedding \
              FROM detected CROSS JOIN scan \
              JOIN UNNEST($15::smallint[], $29::jsonb[], $30::jsonb[], $31::text[], $32::real[]) \
                AS audit(position, features, metadata, presentation, propensity) USING (position) \
              UNION ALL \
              SELECT $1, suppressed.proposal_id, scan.id, NULL, suppressed.bbox, $8, scan.gallery_epoch, scan.policy_id, \
-                    $33, suppressed.features, suppressed.metadata, 'suppressed', NULL, suppressed.embedding::vector, NULL \
+                    $33, suppressed.features, suppressed.metadata, 'suppressed', NULL, suppressed.embedding::vector \
              FROM scan CROSS JOIN jsonb_to_recordset($34::jsonb) \
                AS suppressed(proposal_id uuid, bbox real[], features jsonb, metadata jsonb, embedding real[])) \
          SELECT scan.* \

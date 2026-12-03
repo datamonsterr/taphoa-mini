@@ -537,6 +537,43 @@ async fn voice_cart_quantity_edit_advances_cart_revision() {
 
 #[tokio::test]
 #[ignore = "requires Postgres and Redis"]
+async fn voice_cart_without_cart_id_rejects_duplicate_revision() {
+    let w = World::new().await;
+    let ctx = context(&w, true).await;
+    let (scan, detection) = w.scan_fixture().await;
+    let product = w.product("Milk", 1000, None).await;
+    let proposal = observed_product(&w, scan, detection, product).await;
+    let args = json!({
+        "operation":"change_qty", "scan_id":scan, "proposal_id":proposal,
+        "cart_revision":3, "quantity":2
+    });
+    let first = propose(&ctx, "propose_cart_edit", args.clone()).await;
+    let second = propose(&ctx, "propose_cart_edit", args.clone()).await;
+    let later = propose(&ctx, "propose_cart_edit", args).await;
+    let (first, second) = tokio::join!(
+        decide(&w, &first, &w.seller, "confirm", Some("null-first")),
+        decide(&w, &second, &w.seller, "confirm", Some("null-second")),
+    );
+    let (applied, stale) = if first.status == StatusCode::OK {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    assert_eq!(applied.status, StatusCode::OK, "{}", applied.body);
+    assert_eq!(
+        applied.body["result"]["applied_edit"]["next_cart_revision"],
+        4
+    );
+    assert_eq!(stale.status, StatusCode::CONFLICT, "{}", stale.body);
+    assert_eq!(stale.body["code"], "action_stale");
+
+    let later = decide(&w, &later, &w.seller, "confirm", Some("null-later")).await;
+    assert_eq!(later.status, StatusCode::CONFLICT, "{}", later.body);
+    assert_eq!(later.body["code"], "action_stale");
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres and Redis"]
 async fn voice_cart_clarifies_ambiguous_products_and_detections() {
     let w = World::new().await;
     let ctx = context(&w, true).await;
