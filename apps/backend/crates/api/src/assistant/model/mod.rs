@@ -1,8 +1,9 @@
-//! The chat-model port. The agent loop (T2) calls it, `openrouter.rs` (T3) and the scripted mock
-//! implement it. One call is one model on one HTTP request; fallback across models is the loop's job.
+//! The chat-model port. The agent loop owns fallback across model attempts.
+mod openai_compat;
 pub mod openrouter;
 pub mod rules;
 pub mod scripted;
+pub mod zai;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -128,7 +129,7 @@ pub struct ChatResponse {
     pub usage: Usage,
     pub http_status: u16,
     pub time_to_first_token: Option<Duration>,
-    /// OpenRouter generation id (`gen-...`) of the call.
+    /// Generation id reported by the provider.
     #[serde(default)]
     pub generation_id: Option<String>,
 }

@@ -256,8 +256,10 @@ describe(
       expect(terminal.event, JSON.stringify(frames)).toBe('message.completed');
       if (terminal.event !== 'message.completed')
         throw new Error(JSON.stringify(frames));
-      // ASSISTANT_MODELS may be paid (z-ai/glm-5.3-flash) or free; any OpenRouter id.
-      expect(terminal.data.model).toMatch(/^[\w.-]+\/[\w.:-]+$/);
+      // ASSISTANT_MODELS may be OpenRouter (author/model) or plain Z.AI (glm-5.3-flash).
+      expect(terminal.data.model).toMatch(
+        /^(?:[\w.-]+\/[\w.:-]+|[A-Za-z0-9._-]+)$/,
+      );
       expect(frames[0]).toEqual({
         event: 'message.created',
         data: { message_id: terminal.data.message_id, thread_id: thread.id },
