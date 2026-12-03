@@ -97,6 +97,7 @@ pub struct CreateProductRequest {
     pub price: i64,
     pub image_ids: Option<Vec<Uuid>>,
     pub references: Option<Vec<ProductReference>>,
+    pub recognition_import_id: Option<Uuid>,
     #[serde(default)]
     pub name: Option<String>,
     pub base_unit: Option<String>,
@@ -150,6 +151,18 @@ impl CreateProductRequest {
             check_len(barcode, BARCODE_MAX, "barcode")?;
         }
         match (&self.image_ids, &self.references) {
+            (ids, None) if self.recognition_import_id.is_some() => {
+                if ids.as_ref().is_some_and(|ids| ids.len() > 1) {
+                    return Err(ApiError::validation_failed(
+                        "staged enrollment supports at most one catalog image",
+                    ));
+                }
+            }
+            (_, Some(_)) if self.recognition_import_id.is_some() => {
+                return Err(reference_validation(
+                    "recognition_import_id cannot be combined with references",
+                ));
+            }
             (Some(ids), None) => {
                 let mut seen = std::collections::HashSet::new();
                 if ids.is_empty()
@@ -441,6 +454,7 @@ mod tests {
             price,
             image_ids: Some(vec![Uuid::now_v7(); images]),
             references: None,
+            recognition_import_id: None,
             name: None,
             base_unit: None,
             cost_price: None,
@@ -450,6 +464,39 @@ mod tests {
             from_manual_line_id: None,
             force_new: false,
         }
+    }
+
+    #[test]
+    fn staged_import_allows_a_placeholder_or_one_catalog_photo() {
+        let mut body = json!({
+            "id": Uuid::new_v4(),
+            "price": 100,
+            "recognition_import_id": Uuid::new_v4(),
+            "image_ids": [],
+        });
+        let validate = |body: &Value| {
+            CreateProductRequest::parse(body.clone())
+                .unwrap()
+                .validate()
+        };
+        assert!(validate(&body).is_ok());
+        body.as_object_mut().unwrap().remove("image_ids");
+        assert!(validate(&body).is_ok());
+        body["image_ids"] = json!([Uuid::new_v4()]);
+        assert!(validate(&body).is_ok());
+        body["image_ids"] = json!([Uuid::new_v4(), Uuid::new_v4()]);
+        assert!(validate(&body).is_err());
+        body.as_object_mut().unwrap().remove("image_ids");
+        body["references"] = json!(
+            (0..3)
+                .map(|_| json!({
+                    "image_id": Uuid::new_v4(),
+                    "cutout_image_id": Uuid::new_v4(),
+                    "bbox": [0.0, 0.0, 1.0, 1.0],
+                }))
+                .collect::<Vec<_>>()
+        );
+        assert!(validate(&body).is_err());
     }
 
     #[test]

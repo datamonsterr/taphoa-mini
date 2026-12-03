@@ -50,7 +50,73 @@ const TABLES: &[&str] = &[
     "assistant_feedback",
     "devices",
     "push_tickets",
+    "recognition_imports",
+    "recognition_import_frames",
+    "recognition_sku_bundles",
+    "recognition_sku_vectors",
+    "recognition_gallery_changes",
+    "recognition_store_state",
 ];
+
+#[tokio::test]
+#[ignore = "real Postgres required"]
+async fn recognition_import_store_scoping_and_nullable_references() {
+    let Some(pool) = pool().await else { return };
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO stores (id, name) VALUES
+            ('00000000-0000-0000-0000-000000000021', 'imports'),
+            ('00000000-0000-0000-0000-000000000022', 'foreign');
+         WITH member AS (
+            INSERT INTO members (clerk_user_id, store_id, display_name, role)
+            VALUES ('fixture_' || gen_random_uuid()::text, '00000000-0000-0000-0000-000000000021', 'Lead', 'lead')
+            RETURNING id, store_id
+         )
+         INSERT INTO products (id, store_id, name, price, request_hash, created_by)
+         SELECT '00000000-0000-0000-0000-000000000023', store_id, 'SKU', 1, '\\x00', id FROM member;
+         INSERT INTO recognition_imports (store_id, id, actor_id, product_id, request_hash, capture_ms, frame_count, state, expires_at)
+         VALUES ('00000000-0000-0000-0000-000000000021', '00000000-0000-0000-0000-000000000024',
+            gen_random_uuid(), '00000000-0000-0000-0000-000000000023', '\\x00', 1000, 3, 'queued', now());
+         WITH bundle AS (
+            INSERT INTO recognition_sku_bundles (store_id, product_id, model_key, accept_threshold)
+            VALUES ('00000000-0000-0000-0000-000000000021', '00000000-0000-0000-0000-000000000023', 'model', 0.8)
+            RETURNING id, store_id, product_id
+         )
+         INSERT INTO recognition_gallery_changes (store_id, model_key, epoch, product_id, bundle_id)
+         SELECT store_id, 'model', 1, product_id, id FROM bundle;"
+    ).execute(&mut *tx).await.unwrap();
+
+    let mut cross_store = sqlx::Acquire::begin(&mut tx).await.unwrap();
+    let error = sqlx::query(
+        "UPDATE recognition_imports SET store_id = '00000000-0000-0000-0000-000000000022'
+         WHERE store_id = '00000000-0000-0000-0000-000000000021'
+           AND id = '00000000-0000-0000-0000-000000000024'",
+    )
+    .execute(&mut *cross_store)
+    .await
+    .unwrap_err();
+    assert!(
+        error
+            .as_database_error()
+            .unwrap()
+            .is_foreign_key_violation()
+    );
+    cross_store.rollback().await.unwrap();
+    sqlx::query("DELETE FROM products WHERE id = '00000000-0000-0000-0000-000000000023'")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    for (table, fk) in [
+        ("recognition_imports", "product_id"),
+        ("recognition_gallery_changes", "bundle_id"),
+    ] {
+        let (store, is_null): (uuid::Uuid, bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT store_id, {fk} IS NULL FROM {table} WHERE store_id = '00000000-0000-0000-0000-000000000021'"
+        ))).fetch_one(&mut *tx).await.unwrap();
+        assert_eq!(store.as_u128(), 0x21);
+        assert!(is_null);
+    }
+}
 
 #[tokio::test]
 #[ignore = "real Postgres required"]

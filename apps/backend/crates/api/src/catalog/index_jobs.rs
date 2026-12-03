@@ -534,7 +534,7 @@ fn model_unavailable(error: &anyhow::Error) -> bool {
                 .is_some_and(|e| e.status == 503)
     })
 }
-fn retry_delay(base: Duration, attempts: i32) -> Duration {
+pub(crate) fn retry_delay(base: Duration, attempts: i32) -> Duration {
     base.saturating_mul(1u32 << attempts.clamp(0, 31))
         .min(BACKOFF_CAP)
 }

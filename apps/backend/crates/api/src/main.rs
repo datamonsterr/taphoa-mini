@@ -18,9 +18,9 @@ use taphoa_api::{
     catalog::index_jobs::{WorkerConfig, spawn as spawn_index_worker},
     config::Config,
     events,
-    recognition::classify::RecognitionConfig,
+    recognition::{classify::RecognitionConfig, fitter::Fitter},
     retention, router,
-    storage::{S3Store, StorageConfig},
+    storage::{S3Store, StorageConfig, TempStorageConfig},
     vector::VectorIndex,
 };
 
@@ -60,6 +60,7 @@ async fn serve(analytics: Option<Arc<PostHogAnalytics>>) -> anyhow::Result<()> {
     let digest_config = DigestJobConfig::from_env()?;
     let config = Config::from_env()?;
     let storage_config = StorageConfig::from_env()?;
+    let temp_storage_config = TempStorageConfig::from_env(storage_config.as_ref())?;
     let mut state = AppState::connect_with_config(&config, None).await?;
     state.models = taphoa_api::models::LazyModels::from_config(&config)?;
     state.remote_models =
@@ -119,6 +120,13 @@ async fn serve(analytics: Option<Arc<PostHogAnalytics>>) -> anyhow::Result<()> {
         state.image_url_ttl = config.url_ttl;
         state.storage = Some(Arc::new(storage));
     }
+    if let Some(config) = temp_storage_config {
+        let storage = config.new_store().await;
+        if config.create_bucket() {
+            storage.ensure_bucket().await?;
+        }
+        state.temp_storage = Some(Arc::new(storage));
+    }
     // Real adapters arrive with the recognition epic; EMBEDDER=mock is for local/e2e only.
     if std::env::var("EMBEDDER").as_deref() == Ok("mock") {
         state.embedder = Some(Arc::new(taphoa_recognition::MockEmbedder));
@@ -164,6 +172,9 @@ async fn serve(analytics: Option<Arc<PostHogAnalytics>>) -> anyhow::Result<()> {
                 digest_config,
                 shutdown_rx.clone(),
             ));
+        }
+        if let Some(fitter) = Fitter::new(&state, WorkerConfig::default()) {
+            background.push(fitter.spawn(shutdown_rx.clone()));
         }
         // Spawn the index-job worker only when all required dependencies are present.
         if let (Some(embedder), Some(storage)) = (state.embedding_holder(), state.storage.clone()) {

@@ -255,6 +255,7 @@ impl RemoteModels {
     async fn response<T: DeserializeOwned>(
         &self,
         response: Result<reqwest::Response, reqwest::Error>,
+        content_type: &str,
     ) -> Result<T, CallError> {
         let mut response =
             response.map_err(|e| CallError::Unavailable(FailureReason::transport(&e).reason))?;
@@ -289,7 +290,7 @@ impl RemoteModels {
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
-            != Some(CONTENT_TYPE)
+            != Some(content_type)
         {
             return Err(CallError::Unavailable("worker_protocol"));
         }
@@ -334,11 +335,148 @@ impl RemoteModels {
                     .body(body)
                     .send()
                     .await,
+                CONTENT_TYPE,
             )
             .await
         });
         Self::log_call(operation, started, &result);
         result
+    }
+    pub async fn v2_capabilities(&self) -> Result<CapabilitiesResponse, RemoteError> {
+        let result: CapabilitiesResponse = self.request_v2("capabilities", None::<&()>).await?;
+        let mut keys = std::collections::HashSet::with_capacity(result.models.len());
+        if result.version != VERSION_V2
+            || result.models.iter().any(|model| {
+                model.model_key.is_empty()
+                    || !matches!(model.dim, 384 | 768)
+                    || !keys.insert(model.model_key.as_str())
+            })
+        {
+            return Err(Self::v2_protocol_error());
+        }
+        Ok(result)
+    }
+
+    pub async fn v2_propose_embed(
+        &self,
+        request: ProposeEmbedRequest,
+    ) -> Result<ProposeEmbedResponse, RemoteError> {
+        let dim = self.v2_model_dim(&request.model_key).await?;
+        let result: ProposeEmbedResponse = self.request_v2("propose-embed", Some(&request)).await?;
+        if result.model_key != request.model_key
+            || result.dim != dim
+            || result.proposals.len() > request.max_proposals.clamp(1, 24)
+            || result
+                .proposals
+                .iter()
+                .enumerate()
+                .any(|(position, proposal)| {
+                    proposal.id as usize != position
+                        || proposal.views.is_empty()
+                        || proposal.views.len() > 1 + request.max_extra_views.min(4)
+                        || proposal
+                            .views
+                            .iter()
+                            .zip(PROPOSAL_VIEW_KINDS)
+                            .any(|(view, kind)| {
+                                view.kind != kind || !Self::v2_valid_vector(&view.vector, dim)
+                            })
+                })
+        {
+            return Err(Self::v2_protocol_error());
+        }
+        Ok(result)
+    }
+
+    pub async fn v2_embed_views(
+        &self,
+        request: EmbedViewsRequest,
+    ) -> Result<EmbedViewsResponse, RemoteError> {
+        let dim = self.v2_model_dim(&request.model_key).await?;
+        let result: EmbedViewsResponse = self.request_v2("embed-views", Some(&request)).await?;
+        if result.model_key != request.model_key
+            || result.dim != dim
+            || result.vectors.len() != request.views.len()
+            || result
+                .vectors
+                .iter()
+                .zip(&request.views)
+                .any(|(vector, view)| {
+                    vector.id != view.id || !Self::v2_valid_vector(&vector.vector, dim)
+                })
+        {
+            return Err(Self::v2_protocol_error());
+        }
+        Ok(result)
+    }
+
+    async fn v2_model_dim(&self, model_key: &str) -> Result<usize, RemoteError> {
+        self.v2_capabilities()
+            .await?
+            .models
+            .into_iter()
+            .find(|model| model.model_key == model_key)
+            .map(|model| model.dim)
+            .ok_or_else(|| RemoteError {
+                status: 400,
+                message: "unknown worker model".into(),
+            })
+    }
+
+    fn v2_valid_vector(vector: &[f32], dim: usize) -> bool {
+        vector.len() == dim && vector.iter().all(|value| value.is_finite())
+    }
+
+    fn v2_protocol_error() -> RemoteError {
+        RemoteError {
+            status: 502,
+            message: "invalid response from inference worker".into(),
+        }
+    }
+
+    async fn request_v2<T: Serialize, R: DeserializeOwned>(
+        &self,
+        operation: &str,
+        payload: Option<&T>,
+    ) -> Result<R, RemoteError> {
+        let url = format!("{}/v2/{operation}", self.url);
+        let request = if let Some(payload) = payload {
+            let body = wire::encode(payload).map_err(|_| RemoteError {
+                status: 413,
+                message: "inference request exceeds 10 MiB".into(),
+            })?;
+            self.client
+                .post(url)
+                .header(reqwest::header::CONTENT_TYPE, CONTENT_TYPE_V2)
+                .body(body)
+        } else {
+            self.client.get(url)
+        };
+        let started = Instant::now();
+        let result = self
+            .response(
+                request.bearer_auth(&self.token).send().await,
+                CONTENT_TYPE_V2,
+            )
+            .await;
+        Self::log_call(operation, started, &result);
+        result.map_err(|error| match error {
+            CallError::Client(error) => error,
+            CallError::HttpStatus(status) => RemoteError {
+                status,
+                message: "inference worker returned an error".into(),
+            },
+            CallError::Unavailable("worker_timeout") => RemoteError {
+                status: 504,
+                message: "inference worker timed out".into(),
+            },
+            CallError::Unavailable("worker_protocol" | "worker_response_limit")
+            | CallError::UnknownEncoding => Self::v2_protocol_error(),
+            CallError::Unavailable(_) => RemoteError {
+                status: 503,
+                message: "inference worker unavailable".into(),
+            },
+        })
     }
     fn log_call<T>(operation: &str, started: Instant, result: &Result<T, CallError>) {
         let (outcome, status) = match result {
@@ -841,6 +979,162 @@ mod tests {
         ocr::{FakeReceiptOcr, FakeTextDetector},
     };
     const TOKEN: &str = "a-unit-test-token-at-least-32-characters";
+    #[tokio::test]
+    async fn v2_client_checks_model_dimensions_and_view_order() {
+        let app = Router::new()
+            .route(
+                "/v2/capabilities",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, CONTENT_TYPE_V2)],
+                        wire::encode(&CapabilitiesResponse {
+                            version: VERSION_V2.into(),
+                            provider: "cpu".into(),
+                            models: vec![ModelCapability {
+                                model_key: "wide".into(),
+                                dim: 768,
+                                checksum: "ab".repeat(32),
+                                preprocessing: "test".into(),
+                            }],
+                        })
+                        .unwrap(),
+                    )
+                }),
+            )
+            .route(
+                "/v2/embed-views",
+                post(|bytes: Bytes| async move {
+                    let request: EmbedViewsRequest = wire::decode(&bytes).unwrap();
+                    let mut response = EmbedViewsResponse {
+                        model_key: request.model_key,
+                        dim: 768,
+                        vectors: request
+                            .views
+                            .into_iter()
+                            .map(|view| ViewVector {
+                                id: view.id,
+                                vector: vec![0.0; 768],
+                            })
+                            .collect(),
+                        timings: TimingsMs::default(),
+                    };
+                    match request.deadline_ms {
+                        1 => response.model_key = "wrong".into(),
+                        2 => response.dim = 384,
+                        3 => response.vectors.swap(0, 1),
+                        4 => {
+                            response.vectors[0].vector.pop();
+                        }
+                        _ => (),
+                    }
+                    (
+                        [(header::CONTENT_TYPE, CONTENT_TYPE_V2)],
+                        wire::encode(&response).unwrap(),
+                    )
+                }),
+            )
+            .route(
+                "/v2/propose-embed",
+                post(|bytes: Bytes| async move {
+                    let request: ProposeEmbedRequest = wire::decode(&bytes).unwrap();
+                    let mut response = ProposeEmbedResponse {
+                        model_key: request.model_key,
+                        dim: 768,
+                        proposals: vec![ProposalViews {
+                            id: 0,
+                            bbox: [0.0, 0.0, 10.0, 10.0],
+                            quality: 1.0,
+                            area: 100,
+                            views: PROPOSAL_VIEW_KINDS[..2]
+                                .iter()
+                                .map(|kind| ViewEmbedding {
+                                    kind: (*kind).into(),
+                                    vector: vec![0.0; 768],
+                                })
+                                .collect(),
+                        }],
+                        timings: TimingsMs::default(),
+                    };
+                    match request.deadline_ms {
+                        1 => response.model_key = "wrong".into(),
+                        2 => response.dim = 384,
+                        3 => {
+                            response.proposals[0].views[1].vector.pop();
+                        }
+                        _ => (),
+                    }
+                    (
+                        [(header::CONTENT_TYPE, CONTENT_TYPE_V2)],
+                        wire::encode(&response).unwrap(),
+                    )
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let remote = ready_remote(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            TOKEN,
+            AppState::default(),
+        )
+        .unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        assert_eq!(remote.v2_capabilities().await.unwrap().models[0].dim, 768);
+        let request = |deadline_ms| EmbedViewsRequest {
+            model_key: "wide".into(),
+            deadline_ms,
+            views: ["z", "a"]
+                .into_iter()
+                .map(|id| ViewInput {
+                    id: id.into(),
+                    bytes: vec![],
+                    bbox: None,
+                    view_kind: "primary".into(),
+                })
+                .collect(),
+        };
+        assert_eq!(
+            remote.v2_embed_views(request(5000)).await.unwrap().vectors[0].id,
+            "z"
+        );
+        for invalid in 1..=4 {
+            assert!(
+                remote.v2_embed_views(request(invalid)).await.is_err(),
+                "case {invalid}"
+            );
+        }
+        let request = |model_key: &str, deadline_ms| ProposeEmbedRequest {
+            image: vec![],
+            model_key: model_key.into(),
+            max_proposals: 1,
+            max_extra_views: 1,
+            deadline_ms,
+        };
+        let valid = remote
+            .v2_propose_embed(request("wide", 5000))
+            .await
+            .unwrap();
+        assert_eq!(valid.proposals[0].views.len(), 2);
+        assert_eq!(
+            remote
+                .v2_propose_embed(request("unknown", 5000))
+                .await
+                .unwrap_err()
+                .status,
+            400
+        );
+        for (invalid, field) in [(1, "model_key"), (2, "dim"), (3, "view vector")] {
+            assert_eq!(
+                remote
+                    .v2_propose_embed(request("wide", invalid))
+                    .await
+                    .unwrap_err()
+                    .status,
+                502,
+                "invalid {field}"
+            );
+        }
+        server.abort();
+    }
+
     struct Local(Arc<AtomicUsize>);
     impl Segmenter for Local {
         fn segment(&self, _: &[u8]) -> Result<Vec<Segment>, SegmentError> {

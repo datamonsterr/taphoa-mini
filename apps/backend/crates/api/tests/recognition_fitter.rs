@@ -1,0 +1,855 @@
+//! Recognition fitting through the staged enrollment route against isolated Postgres databases.
+mod common;
+
+use axum::{
+    Router,
+    body::Body,
+    http::{Request, StatusCode},
+};
+use chrono::{DateTime, Utc};
+use common::world::send;
+use pgvector::Vector;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use std::{
+    io::Cursor,
+    sync::{
+        Arc,
+        atomic::{AtomicI32, AtomicU8, Ordering::Relaxed},
+    },
+    time::Duration,
+};
+use taphoa_api::{
+    AppState,
+    catalog::index_jobs::WorkerConfig,
+    recognition::fitter::{Fitter, sweep_purges},
+    router,
+    storage::{MemoryObjectStore, ObjectStore, SignedUrl},
+};
+use taphoa_recognition::{EmbedError, Embedder};
+use tokio::sync::{Notify, watch};
+use tower::ServiceExt;
+use uuid::Uuid;
+
+const MODEL: &str = "fitter-test";
+const IMPORTS: &str = "/v1/recognition/imports";
+const FRAMES: usize = 3;
+
+#[derive(Default)]
+struct TempStorage {
+    objects: MemoryObjectStore,
+    fault: AtomicU8,
+    block_get: AtomicI32,
+    reading: Notify,
+    resume: Notify,
+}
+
+#[async_trait::async_trait]
+impl ObjectStore for TempStorage {
+    async fn put(&self, key: &str, content_type: &str, bytes: Vec<u8>) -> anyhow::Result<()> {
+        self.objects.put(key, content_type, bytes).await
+    }
+
+    async fn delete(&self, key: &str) -> anyhow::Result<()> {
+        match self.fault.load(Relaxed) {
+            1 => anyhow::bail!("delete failed"),
+            3 => Ok(()),
+            _ => self.objects.delete(key).await,
+        }
+    }
+
+    async fn exists(&self, key: &str) -> anyhow::Result<bool> {
+        anyhow::ensure!(self.fault.load(Relaxed) != 2, "exists failed");
+        self.objects.exists(key).await
+    }
+
+    async fn get(&self, key: &str) -> anyhow::Result<Vec<u8>> {
+        let bytes = self.objects.get(key).await?;
+        if self.block_get.fetch_sub(1, Relaxed) == 1 {
+            self.reading.notify_one();
+            self.resume.notified().await;
+        }
+        Ok(bytes)
+    }
+
+    async fn head_bucket(&self) -> anyhow::Result<()> {
+        self.objects.head_bucket().await
+    }
+
+    async fn presign_get(&self, key: &str, ttl: Duration) -> anyhow::Result<SignedUrl> {
+        self.objects.presign_get(key, ttl).await
+    }
+}
+
+struct ColorEmbedder(usize);
+
+impl Embedder for ColorEmbedder {
+    fn model(&self) -> &str {
+        MODEL
+    }
+    fn dim(&self) -> usize {
+        self.0
+    }
+    fn embed(&self, image: &[u8]) -> Result<Vec<f32>, EmbedError> {
+        let rgb = taphoa_recognition::crop::decode_limited(image)
+            .map_err(EmbedError::InvalidImage)?
+            .into_rgb8();
+        let color = usize::from(rgb.get_pixel(0, 0)[0] > 100);
+        let mut vector = vec![0.0; self.0];
+        vector[color] = 1.0;
+        Ok(vector)
+    }
+}
+
+struct Fixture {
+    pool: PgPool,
+    app: Router,
+    state: AppState,
+    storage: Arc<TempStorage>,
+    token: String,
+    store: Uuid,
+    import: Uuid,
+    product: Uuid,
+    bytes: Vec<Vec<u8>>,
+    dim: usize,
+}
+
+impl Fixture {
+    async fn staged(pool: PgPool, dim: usize) -> Self {
+        let storage = Arc::new(TempStorage::default());
+        let mut state = AppState {
+            postgres: Some(pool.clone()),
+            embedder: Some(Arc::new(ColorEmbedder(dim))),
+            temp_storage: Some(storage.clone()),
+            ..AppState::default()
+        };
+        common::clerk::install(&mut state);
+        let app = router(state.clone());
+        let token = common::clerk::token();
+        let store = send(
+            &app,
+            "POST",
+            "/v1/stores",
+            Some(&token),
+            json!({"store_name":"Fitter","display_name":"Lead"}),
+        )
+        .await;
+        assert_eq!(store.status, StatusCode::CREATED, "{}", store.body);
+        let store = serde_json::from_value(store.body["store"]["id"].clone()).unwrap();
+        let import = Uuid::new_v4();
+        let bytes: Vec<_> = (0..FRAMES)
+            .map(|i| {
+                let color = if i < 2 { 10 } else { 200 };
+                let image = image::RgbImage::from_pixel(48, 40, image::Rgb([color, 10, 20]));
+                let mut png = Cursor::new(Vec::new());
+                image.write_to(&mut png, image::ImageFormat::Png).unwrap();
+                png.into_inner()
+            })
+            .collect();
+        let frames: Vec<_> = bytes
+            .iter()
+            .enumerate()
+            .map(|(ordinal, bytes)| {
+                json!({
+                    "ordinal": ordinal, "timestamp_ms": ordinal * 500,
+                    "bbox": [0.125, 0.25, 0.625, 0.5],
+                    "bytes": bytes.len(), "sha256": hex::encode(Sha256::digest(bytes)),
+                })
+            })
+            .collect();
+        let created = send(
+            &app,
+            "POST",
+            IMPORTS,
+            Some(&token),
+            json!({"id":import,"capture_ms":1000,"frames":frames}),
+        )
+        .await;
+        assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+        for (ordinal, bytes) in bytes.iter().enumerate() {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::put(format!("{IMPORTS}/{import}/frames/{ordinal}"))
+                        .header("authorization", format!("Bearer {token}"))
+                        .header("content-type", "image/png")
+                        .body(Body::from(bytes.clone()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+        Self {
+            pool,
+            app,
+            state,
+            storage,
+            token,
+            store,
+            import,
+            product: Uuid::new_v4(),
+            bytes,
+            dim,
+        }
+    }
+
+    async fn enqueue(&self) {
+        let created = send(
+            &self.app,
+            "POST",
+            "/v1/products",
+            Some(&self.token),
+            json!({
+                "id":self.product,"recognition_import_id":self.import,"price":200,"force_new":true,
+            }),
+        )
+        .await;
+        assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+        assert_eq!(created.body["index_status"], "pending");
+    }
+
+    fn fitter(&self) -> Fitter {
+        Fitter::new(
+            &self.state,
+            WorkerConfig {
+                backoff_base: Duration::from_secs(10),
+                ..WorkerConfig::default()
+            },
+        )
+        .unwrap()
+    }
+
+    fn key(&self, ordinal: usize) -> String {
+        format!("imports-temp/{}/{}/{ordinal}", self.store, self.import)
+    }
+
+    async fn status(&self) -> Value {
+        let status = send(
+            &self.app,
+            "GET",
+            &format!("{IMPORTS}/{}", self.import),
+            Some(&self.token),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status.status, StatusCode::OK, "{}", status.body);
+        status.body
+    }
+
+    async fn index_status(&self) -> String {
+        sqlx::query_scalar("SELECT index_status FROM products WHERE id=$1 AND store_id=$2")
+            .bind(self.product)
+            .bind(self.store)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    async fn indexed_events(&self) -> Vec<Value> {
+        sqlx::query_scalar(
+            "SELECT payload->'data' FROM outbox_events WHERE store_id=$1 AND type='product.indexed'",
+        ).bind(self.store).fetch_all(&self.pool).await.unwrap()
+    }
+
+    async fn bundle_count(&self) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM recognition_sku_bundles WHERE store_id=$1 AND product_id=$2",
+        )
+        .bind(self.store)
+        .bind(self.product)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn epoch(&self) -> Option<i64> {
+        sqlx::query_scalar(
+            "SELECT epoch FROM recognition_store_state WHERE store_id=$1 AND model_key=$2",
+        )
+        .bind(self.store)
+        .bind(MODEL)
+        .fetch_optional(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn assert_purged(&self, state: &str) {
+        let status = self.status().await;
+        assert_eq!(status["state"], state);
+        assert_eq!(status["purge_status"], "purged");
+        assert!(status["media_purged_at"].is_string());
+        let rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM recognition_import_frames WHERE store_id=$1 AND import_id=$2",
+        )
+        .bind(self.store)
+        .bind(self.import)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap();
+        assert_eq!(rows, 0);
+        for ordinal in 0..FRAMES {
+            assert!(!self.storage.exists(&self.key(ordinal)).await.unwrap());
+        }
+    }
+
+    async fn assert_cancelled(&self) {
+        let lease: Option<DateTime<Utc>> = sqlx::query_scalar(
+            "SELECT lease_until FROM recognition_imports WHERE store_id=$1 AND id=$2",
+        )
+        .bind(self.store)
+        .bind(self.import)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap();
+        assert_eq!(lease, None);
+        self.assert_purged("cancelled").await;
+        assert!(self.indexed_events().await.is_empty());
+    }
+
+    async fn assert_ready(&self, expected_epoch: i64) {
+        assert_eq!(self.index_status().await, "ready");
+        assert_eq!(self.bundle_count().await, 1);
+        assert_eq!(self.epoch().await, Some(expected_epoch));
+        assert_eq!(
+            self.indexed_events().await,
+            vec![json!({
+                "product_id":self.product, "index_status":"ready", "reference_count":FRAMES,
+            })]
+        );
+        let gallery = self
+            .state
+            .gallery_cache
+            .load_and_verify_epoch(&self.pool, self.store, MODEL, expected_epoch)
+            .await
+            .unwrap();
+        assert_eq!(gallery.dim, self.dim);
+        assert_eq!(gallery.epoch, expected_epoch);
+        assert_eq!(gallery.bundles.len(), 1);
+        assert_eq!(gallery.bundles[0].product_id, self.product);
+    }
+}
+
+#[sqlx::test(migrator = "taphoa_api::MIGRATOR")]
+#[ignore = "requires DATABASE_URL"]
+async fn staged_enrollment_publishes_verifies_emits_and_purges(pool: PgPool) {
+    let f = Fixture::staged(pool, 768).await;
+    f.enqueue().await;
+    for ordinal in 0..FRAMES {
+        assert_eq!(
+            f.storage.get(&f.key(ordinal)).await.unwrap(),
+            f.bytes[ordinal]
+        );
+    }
+    assert!(f.fitter().process_next().await.unwrap());
+    f.assert_ready(1).await;
+    f.assert_purged("ready").await;
+    let (source, threshold, suggest_only, recipe): (Uuid, f32, bool, Value) = sqlx::query_as(
+        "SELECT source_import_id, accept_threshold, suggest_only, fit_recipe
+         FROM recognition_sku_bundles WHERE store_id=$1 AND product_id=$2",
+    )
+    .bind(f.store)
+    .bind(f.product)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!((source, threshold, suggest_only), (f.import, 0.8, false));
+    assert_eq!(recipe["positive_groups"], 2);
+    let rows: Vec<(i16, String, i16, i32)> = sqlx::query_as(
+        "SELECT ordinal, kind, source_group, vector_dims(embedding)
+         FROM recognition_sku_vectors WHERE store_id=$1 ORDER BY ordinal",
+    )
+    .bind(f.store)
+    .fetch_all(&f.pool)
+    .await
+    .unwrap();
+    assert!((3..=5).contains(&rows.len()));
+    for (i, (ordinal, kind, group, dim)) in rows.iter().enumerate() {
+        assert_eq!(i16::try_from(i).unwrap(), *ordinal);
+        assert!(matches!(
+            kind.as_str(),
+            "real_medoid" | "centroid" | "partial_medoid"
+        ));
+        assert!(*group >= 0);
+        assert_eq!(*dim, 768);
+    }
+    let serving: bool = sqlx::query_scalar(
+        "SELECT is_serving FROM recognition_store_state WHERE store_id=$1 AND model_key=$2",
+    )
+    .bind(f.store)
+    .bind(MODEL)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert!(serving);
+    assert!(!f.fitter().process_next().await.unwrap());
+}
+
+#[sqlx::test(migrator = "taphoa_api::MIGRATOR")]
+#[ignore = "requires DATABASE_URL"]
+async fn stale_generation_cannot_publish_or_advance_epoch(pool: PgPool) {
+    let f = Fixture::staged(pool, 384).await;
+    f.enqueue().await;
+    f.storage.block_get.store(3, Relaxed);
+    let old = f.fitter();
+    let processing = tokio::spawn(async move { old.process_next().await });
+    tokio::time::timeout(Duration::from_secs(5), f.storage.reading.notified())
+        .await
+        .unwrap();
+    let generation: i64 = sqlx::query_scalar(
+        "UPDATE recognition_imports SET lease_generation=lease_generation+1,
+         lease_until=now() + interval '1 minute' WHERE store_id=$1 AND id=$2
+         AND state='running' AND lease_generation=1 RETURNING lease_generation",
+    )
+    .bind(f.store)
+    .bind(f.import)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(generation, 2);
+    f.storage.resume.notify_one();
+    assert!(processing.await.unwrap().unwrap());
+    assert_eq!(f.bundle_count().await, 0);
+    assert_eq!(f.epoch().await, None);
+    assert_eq!(f.status().await["state"], "running");
+    assert!(f.indexed_events().await.is_empty());
+
+    sqlx::query("UPDATE recognition_imports SET lease_until=now() WHERE store_id=$1 AND id=$2")
+        .bind(f.store)
+        .bind(f.import)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert!(f.fitter().process_next().await.unwrap());
+    let (generation, attempts, lease): (i64, i32, Option<DateTime<Utc>>) = sqlx::query_as(
+        "SELECT lease_generation, attempts, lease_until FROM recognition_imports
+         WHERE store_id=$1 AND id=$2",
+    )
+    .bind(f.store)
+    .bind(f.import)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!((generation, attempts, lease), (3, 2, None));
+    f.assert_ready(1).await;
+    f.assert_purged("ready").await;
+}
+
+async fn seed_pending_publication(f: &Fixture) {
+    let bundle: i64 = sqlx::query_scalar(
+        "INSERT INTO recognition_sku_bundles
+         (store_id, product_id, model_key, source_import_id, accept_threshold)
+         VALUES ($1,$2,$3,$4,0.8) RETURNING id",
+    )
+    .bind(f.store)
+    .bind(f.product)
+    .bind(MODEL)
+    .bind(f.import)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    let mut vector = vec![0.0; f.dim];
+    vector[0] = 1.0;
+    sqlx::query(
+        "INSERT INTO recognition_sku_vectors (store_id,bundle_id,ordinal,kind,source_group,embedding)
+         VALUES ($1,$2,0,'real_medoid',0,$3)",
+    ).bind(f.store).bind(bundle).bind(Vector::from(vector)).execute(&f.pool).await.unwrap();
+    sqlx::query("INSERT INTO recognition_store_state (store_id,model_key,epoch,is_serving) VALUES ($1,$2,1,true)")
+        .bind(f.store).bind(MODEL).execute(&f.pool).await.unwrap();
+    sqlx::query("INSERT INTO recognition_gallery_changes (store_id,model_key,epoch,product_id,bundle_id) VALUES ($1,$2,2,$3,$4)")
+        .bind(f.store).bind(MODEL).bind(f.product).bind(bundle).execute(&f.pool).await.unwrap();
+    sqlx::query(
+        "UPDATE recognition_imports SET state='published', lease_generation=1, attempts=1,
+         lease_until=now() + interval '1 hour', published_model_key=$3, published_epoch=2
+         WHERE store_id=$1 AND id=$2",
+    )
+    .bind(f.store)
+    .bind(f.import)
+    .bind(MODEL)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+}
+
+#[sqlx::test(migrator = "taphoa_api::MIGRATOR")]
+#[ignore = "requires DATABASE_URL"]
+async fn expired_published_claim_retries_pull_without_refitting_or_republishing(pool: PgPool) {
+    let f = Fixture::staged(pool, 384).await;
+    f.enqueue().await;
+    seed_pending_publication(&f).await;
+    sqlx::query(
+        "UPDATE recognition_imports SET expires_at=now() - interval '1 second'
+         WHERE store_id=$1 AND id=$2",
+    )
+    .bind(f.store)
+    .bind(f.import)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    // Claiming this published import must never read the staged photos.
+    f.storage.block_get.store(1, Relaxed);
+    let fitter = f.fitter();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), fitter.process_next())
+            .await
+            .unwrap()
+            .unwrap()
+    );
+    assert_eq!(f.status().await["state"], "published");
+    assert_eq!(f.index_status().await, "pending");
+    assert!(f.indexed_events().await.is_empty());
+    assert_eq!(f.bundle_count().await, 1);
+    assert!(f.storage.exists(&f.key(0)).await.unwrap());
+    assert!(!fitter.process_next().await.unwrap());
+    sqlx::query("UPDATE recognition_store_state SET epoch=2 WHERE store_id=$1 AND model_key=$2")
+        .bind(f.store)
+        .bind(MODEL)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE recognition_imports SET run_after=now() WHERE store_id=$1 AND id=$2")
+        .bind(f.store)
+        .bind(f.import)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert!(fitter.process_next().await.unwrap());
+    assert_eq!(f.storage.block_get.load(Relaxed), 1);
+    f.assert_ready(2).await;
+    f.assert_purged("ready").await;
+}
+
+#[sqlx::test(migrator = "taphoa_api::MIGRATOR")]
+#[ignore = "requires DATABASE_URL"]
+async fn expiry_sweep_preserves_media_for_a_running_active_lease(pool: PgPool) {
+    let f = Fixture::staged(pool, 384).await;
+    f.enqueue().await;
+    f.storage.block_get.store(1, Relaxed);
+    let fitter = f.fitter();
+    let processing = tokio::spawn(async move { fitter.process_next().await });
+    tokio::time::timeout(Duration::from_secs(5), f.storage.reading.notified())
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE recognition_imports SET expires_at=now() - interval '1 second'
+         WHERE store_id=$1 AND id=$2",
+    )
+    .bind(f.store)
+    .bind(f.import)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    sweep_purges(&f.pool, &*f.storage, Utc::now())
+        .await
+        .unwrap();
+    assert_eq!(f.status().await["state"], "running");
+    for ordinal in 0..FRAMES {
+        assert!(f.storage.exists(&f.key(ordinal)).await.unwrap());
+    }
+    f.storage.resume.notify_one();
+    assert!(processing.await.unwrap().unwrap());
+    f.assert_ready(1).await;
+    f.assert_purged("ready").await;
+}
+
+#[sqlx::test(migrator = "taphoa_api::MIGRATOR")]
+#[ignore = "requires DATABASE_URL"]
+async fn failed_delete_or_verification_keeps_ready_import_retryable(pool: PgPool) {
+    for fault in [1, 2, 3] {
+        let f = Fixture::staged(pool.clone(), 384).await;
+        f.enqueue().await;
+        f.storage.fault.store(fault, Relaxed);
+        assert!(f.fitter().process_next().await.unwrap());
+        f.assert_ready(1).await;
+        let status = f.status().await;
+        assert_eq!(status["state"], "ready");
+        assert_eq!(status["purge_status"], "failed");
+        assert_eq!(status["media_purged_at"], Value::Null);
+        assert_eq!(status["purge_attempts"], 1);
+        assert_eq!(status["uploaded_frames"], FRAMES);
+        f.storage.fault.store(0, Relaxed);
+        sweep_purges(&f.pool, &*f.storage, Utc::now())
+            .await
+            .unwrap();
+        f.assert_purged("ready").await;
+        assert_eq!(f.status().await["purge_attempts"], 1);
+    }
+}
+
+#[sqlx::test(migrator = "taphoa_api::MIGRATOR")]
+#[ignore = "requires DATABASE_URL"]
+async fn expiry_sweep_marks_and_purges_abandoned_uploads(pool: PgPool) {
+    let f = Fixture::staged(pool, 384).await;
+    let expires_at: DateTime<Utc> = sqlx::query_scalar(
+        "SELECT expires_at FROM recognition_imports WHERE store_id=$1 AND id=$2",
+    )
+    .bind(f.store)
+    .bind(f.import)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    sweep_purges(
+        &f.pool,
+        &*f.storage,
+        expires_at - chrono::Duration::seconds(1),
+    )
+    .await
+    .unwrap();
+    assert_eq!(f.status().await["state"], "uploading");
+    assert!(f.storage.exists(&f.key(0)).await.unwrap());
+
+    sweep_purges(&f.pool, &*f.storage, expires_at)
+        .await
+        .unwrap();
+    f.assert_purged("expired").await;
+    sweep_purges(&f.pool, &*f.storage, expires_at)
+        .await
+        .unwrap();
+    assert_eq!(f.status().await["purge_attempts"], 0);
+}
+
+#[sqlx::test(migrator = "taphoa_api::MIGRATOR")]
+#[ignore = "requires DATABASE_URL"]
+async fn fitting_errors_back_off_then_fail_and_purge(pool: PgPool) {
+    let f = Fixture::staged(pool, 384).await;
+    f.enqueue().await;
+    f.storage.delete(&f.key(0)).await.unwrap();
+    let fitter = f.fitter();
+    for attempt in 1..=5 {
+        assert!(fitter.process_next().await.unwrap());
+        let (attempts, delay): (i32, f64) = sqlx::query_as(
+            "SELECT attempts, EXTRACT(epoch FROM run_after - updated_at)::float8
+             FROM recognition_imports WHERE store_id=$1 AND id=$2",
+        )
+        .bind(f.store)
+        .bind(f.import)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+        assert_eq!(attempts, attempt);
+        if attempt < 5 {
+            assert_eq!(delay, [20.0, 40.0, 80.0, 160.0][attempt as usize - 1]);
+            assert_eq!(f.status().await["state"], "queued");
+            assert!(!fitter.process_next().await.unwrap());
+            sqlx::query(
+                "UPDATE recognition_imports SET run_after=now() WHERE store_id=$1 AND id=$2",
+            )
+            .bind(f.store)
+            .bind(f.import)
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        }
+    }
+    assert_eq!(f.index_status().await, "failed");
+    assert_eq!(f.status().await["error_code"], "fitting_failed");
+    f.assert_purged("failed").await;
+    assert!(f.indexed_events().await.is_empty());
+    assert_eq!(f.bundle_count().await, 0);
+    assert_eq!(f.epoch().await, None);
+}
+
+#[sqlx::test(migrator = "taphoa_api::MIGRATOR")]
+#[ignore = "requires DATABASE_URL"]
+async fn background_worker_polls_and_stops_on_shutdown(pool: PgPool) {
+    let f = Fixture::staged(pool, 384).await;
+    f.enqueue().await;
+    sqlx::query(
+        "UPDATE recognition_imports SET run_after=now() + interval '1 day'
+         WHERE store_id=$1 AND id=$2",
+    )
+    .bind(f.store)
+    .bind(f.import)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    let (shutdown, rx) = watch::channel(false);
+    let worker = Fitter::new(
+        &f.state,
+        WorkerConfig {
+            poll_interval: Duration::from_millis(25),
+            ..WorkerConfig::default()
+        },
+    )
+    .unwrap()
+    .spawn(rx);
+    // Changing the due time sends no notification. The interval must find the import.
+    sqlx::query("UPDATE recognition_imports SET run_after=now() WHERE store_id=$1 AND id=$2")
+        .bind(f.store)
+        .bind(f.import)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while f.status().await["purge_status"] != "purged" {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    shutdown.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), worker)
+        .await
+        .unwrap()
+        .unwrap();
+    f.assert_ready(1).await;
+}
+
+#[sqlx::test(migrator = "taphoa_api::MIGRATOR")]
+#[ignore = "requires DATABASE_URL"]
+async fn archived_product_cannot_publish(pool: PgPool) {
+    let f = Fixture::staged(pool, 384).await;
+    f.enqueue().await;
+    sqlx::query("UPDATE products SET archived=true WHERE store_id=$1 AND id=$2")
+        .bind(f.store)
+        .bind(f.product)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert!(f.fitter().process_next().await.unwrap());
+    assert_eq!(f.bundle_count().await, 0);
+    assert_eq!(f.epoch().await, None);
+    assert_eq!(f.index_status().await, "pending");
+    f.assert_cancelled().await;
+}
+
+#[sqlx::test(migrator = "taphoa_api::MIGRATOR")]
+#[ignore = "requires DATABASE_URL"]
+async fn product_deleted_during_fit_cannot_publish(pool: PgPool) {
+    let f = Fixture::staged(pool, 384).await;
+    f.enqueue().await;
+    f.storage.block_get.store(1, Relaxed);
+    let fitter = f.fitter();
+    let processing = tokio::spawn(async move { fitter.process_next().await });
+    tokio::time::timeout(Duration::from_secs(5), f.storage.reading.notified())
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM products WHERE store_id=$1 AND id=$2")
+        .bind(f.store)
+        .bind(f.product)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    f.storage.resume.notify_one();
+    assert!(processing.await.unwrap().unwrap());
+    assert_eq!(f.status().await["product_id"], Value::Null);
+    assert_eq!(f.bundle_count().await, 0);
+    assert_eq!(f.epoch().await, None);
+    f.assert_cancelled().await;
+}
+
+#[sqlx::test(migrator = "taphoa_api::MIGRATOR")]
+#[ignore = "requires DATABASE_URL"]
+async fn archived_or_deleted_product_cannot_verify_publication(pool: PgPool) {
+    for action in [
+        "UPDATE products SET archived=true WHERE store_id=$1 AND id=$2",
+        "DELETE FROM products WHERE store_id=$1 AND id=$2",
+    ] {
+        let f = Fixture::staged(pool.clone(), 384).await;
+        f.enqueue().await;
+        seed_pending_publication(&f).await;
+        sqlx::query(action)
+            .bind(f.store)
+            .bind(f.product)
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        // The committed gallery is still behind the requested epoch.
+        assert!(f.fitter().process_next().await.unwrap());
+        assert_eq!(f.epoch().await, Some(1));
+        f.assert_cancelled().await;
+    }
+}
+
+#[sqlx::test(migrator = "taphoa_api::MIGRATOR")]
+#[ignore = "requires DATABASE_URL"]
+async fn calibration_and_replay_use_active_gallery_and_keep_its_serving_model(pool: PgPool) {
+    let f = Fixture::staged(pool, 384).await;
+    f.enqueue().await;
+    let old = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO products (id, store_id, price, request_hash, created_by)
+         SELECT $1, store_id, price, request_hash, created_by FROM products
+         WHERE store_id=$2 AND id=$3",
+    )
+    .bind(old)
+    .bind(f.store)
+    .bind(f.product)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    let bundle: i64 = sqlx::query_scalar(
+        "INSERT INTO recognition_sku_bundles (store_id, product_id, model_key, accept_threshold)
+         VALUES ($1,$2,$3,0.8) RETURNING id",
+    )
+    .bind(f.store)
+    .bind(old)
+    .bind(MODEL)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    for (i, kind) in [(0i16, "real_medoid"), (1, "centroid")] {
+        let mut vector = vec![0.0; f.dim];
+        vector[i as usize] = 1.0;
+        sqlx::query(
+            "INSERT INTO recognition_sku_vectors (store_id,bundle_id,ordinal,kind,source_group,embedding)
+             VALUES ($1,$2,$3,$4,0,$5)",
+        )
+        .bind(f.store)
+        .bind(bundle)
+        .bind(i)
+        .bind(kind)
+        .bind(Vector::from(vector))
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO recognition_store_state (store_id,model_key,epoch,is_serving)
+         VALUES ($1,$2,1,false), ($1,'another-model',3,true)",
+    )
+    .bind(f.store)
+    .bind(MODEL)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO recognition_gallery_changes (store_id,model_key,epoch,product_id,bundle_id)
+         VALUES ($1,$2,1,$3,$4)",
+    )
+    .bind(f.store)
+    .bind(MODEL)
+    .bind(old)
+    .bind(bundle)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+
+    assert!(f.fitter().process_next().await.unwrap());
+    assert_eq!(f.epoch().await, Some(2));
+    assert_eq!(f.status().await["suggest_only"], true);
+    let gallery = f
+        .state
+        .gallery_cache
+        .load_and_verify_epoch(&f.pool, f.store, MODEL, 2)
+        .await
+        .unwrap();
+    assert_eq!(gallery.bundles.len(), 2);
+    let new = gallery
+        .bundles
+        .iter()
+        .find(|bundle| bundle.product_id == f.product)
+        .unwrap();
+    assert!(new.suggest_only);
+    assert!((new.accept_threshold - 0.8146747).abs() < 1e-6);
+    let serving: String = sqlx::query_scalar(
+        "SELECT model_key FROM recognition_store_state WHERE store_id=$1 AND is_serving",
+    )
+    .bind(f.store)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(serving, "another-model");
+    f.assert_purged("ready").await;
+}

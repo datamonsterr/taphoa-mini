@@ -5,6 +5,7 @@ use crate::{
     catalog::model::{ProductListRow, ProductRow},
     catalog::{enroll, model},
     error::ValidJson,
+    recognition::imports,
 };
 use axum::{
     Json,
@@ -312,40 +313,55 @@ pub(crate) async fn create(
             .into_response());
     }
 
+    let staged = match request.recognition_import_id {
+        Some(id) => Some(imports::load_for_enrollment(&state, actor.store_id, id).await?),
+        None => None,
+    };
     let embedder = state
         .model_embedder()
         .await?
         .ok_or_else(ApiError::unavailable)?;
     let model_name = embedder.model().to_owned();
     let images = enroll::resolve_images(&state, actor.store_id, &request.image_ids()).await?;
-    let mut cutout_ids: Vec<Uuid> = request
-        .references
-        .iter()
-        .flatten()
-        .map(|reference| reference.cutout_image_id)
-        .collect();
-    cutout_ids.sort_unstable();
-    cutout_ids.dedup();
-    let cutouts = enroll::resolve_images(&state, actor.store_id, &cutout_ids).await?;
-    let first_reference = request.references.as_ref().and_then(|refs| refs.first());
-    let cutout_key = first_reference
-        .and_then(|reference| {
-            cutouts
-                .iter()
-                .find(|image| image.id == reference.cutout_image_id)
-        })
-        .map(|image| image.object_key.as_str());
-    let vector = enroll::embed_reference(
-        &state,
-        embedder,
-        &images[0].object_key,
-        cutout_key,
-        first_reference.map(|reference| reference.bbox),
-    )
-    .await?;
-    let references = [(images[0].id, vector)];
+    let vector = if let Some(frame) = &staged {
+        let storage = state
+            .temp_storage
+            .as_ref()
+            .ok_or_else(ApiError::unavailable)?;
+        let bytes = storage
+            .get(&frame.object_key)
+            .await
+            .map_err(|_| ApiError::unavailable())?;
+        enroll::embed_staged_frame(&state, embedder, bytes, frame.bbox).await?
+    } else {
+        let mut cutout_ids: Vec<Uuid> = request
+            .references
+            .iter()
+            .flatten()
+            .map(|reference| reference.cutout_image_id)
+            .collect();
+        cutout_ids.sort_unstable();
+        cutout_ids.dedup();
+        let cutouts = enroll::resolve_images(&state, actor.store_id, &cutout_ids).await?;
+        let first_reference = request.references.as_ref().and_then(|refs| refs.first());
+        let cutout_key = first_reference
+            .and_then(|reference| {
+                cutouts
+                    .iter()
+                    .find(|image| image.id == reference.cutout_image_id)
+            })
+            .map(|image| image.object_key.as_str());
+        enroll::embed_reference(
+            &state,
+            embedder,
+            &images[0].object_key,
+            cutout_key,
+            first_reference.map(|reference| reference.bbox),
+        )
+        .await?
+    };
     if !request.force_new {
-        let hits = enroll::duplicate_hits(&state, actor.store_id, &model_name, &references).await?;
+        let hits = enroll::duplicate_hits(&state, actor.store_id, &model_name, &[&vector]).await?;
         if !hits.is_empty() {
             return Err(enroll::duplicate_error(&state, actor.store_id, hits).await?);
         }
@@ -365,7 +381,7 @@ pub(crate) async fn create(
     }
     sqlx::query(
         "INSERT INTO products (id, store_id, name, base_unit, price, cost_price, barcode, \
-         category_id, request_hash, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+         category_id, request_hash, created_by, index_status) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
     )
     .bind(request.id)
     .bind(actor.store_id)
@@ -377,6 +393,7 @@ pub(crate) async fn create(
     .bind(request.category_id)
     .bind(&hash[..])
     .bind(actor.member_id)
+    .bind(if staged.is_some() { "pending" } else { "ready" })
     .execute(&mut *tx)
     .await
     .map_err(unique_violation)?;
@@ -408,7 +425,11 @@ pub(crate) async fn create(
         .execute(&mut *tx)
         .await?;
     }
-    super::index_jobs::enqueue(&mut tx, actor.store_id, request.id).await?;
+    if let Some(id) = request.recognition_import_id {
+        imports::queue(&mut tx, actor.store_id, id, request.id, state.clock.now()).await?;
+    } else {
+        super::index_jobs::enqueue(&mut tx, actor.store_id, request.id).await?;
+    }
     sqlx::query(
         "INSERT INTO price_history (store_id, product_id, field, old_value, new_value, source, \
          changed_by) VALUES ($1,$2,'price',NULL,$3,'manual',$4)",
@@ -453,7 +474,16 @@ pub(crate) async fn create(
     } else {
         "enroll"
     };
-    crate::events::emit(&mut tx, crate::events::Event { store_id:actor.store_id, actor:Some(actor.event_actor()),typ:"product.enrolled",version:1,data:json!({"product_id":request.id,"reference_count":request.references.as_ref().map_or_else(||request.image_ids().len(),Vec::len),"source":source}),change:None }).await?;
+    let reference_count = staged.as_ref().map_or_else(
+        || {
+            request
+                .references
+                .as_ref()
+                .map_or_else(|| images.len(), Vec::len)
+        },
+        |frame| frame.frame_count as usize,
+    );
+    crate::events::emit(&mut tx, crate::events::Event { store_id:actor.store_id, actor:Some(actor.event_actor()),typ:"product.enrolled",version:1,data:json!({"product_id":request.id,"reference_count":reference_count,"source":source}),change:None }).await?;
     // Capture pending before commit makes the job visible to the worker.
     let row = load_product(&mut tx, actor.store_id, request.id)
         .await?
