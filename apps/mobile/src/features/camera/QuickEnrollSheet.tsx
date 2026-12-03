@@ -22,6 +22,7 @@ import {
 } from './quickEnroll';
 
 type Props = {
+  active?: boolean;
   onClose: () => void;
   onAddPhoto: () => void;
   onCreated: (product: Product) => void;
@@ -30,6 +31,7 @@ type Props = {
 };
 
 export function QuickEnrollSheet({
+  active = true,
   onClose,
   onAddPhoto,
   onCreated,
@@ -42,12 +44,7 @@ export function QuickEnrollSheet({
   const [saving, setSaving] = useState(false);
   const productId = useRef<string | null>(null);
   const pending = useRef(false);
-  /** Spoken values remount the form with them; `version` is its key. */
-  const [spoken, setSpoken] = useState<{
-    version: number;
-    name: string;
-    price?: number;
-  }>({ version: 0, name: '' });
+  const [spoken, setSpoken] = useState<{ name: string; price?: number }>();
   const accepted = shots.filter((s) => s.status === 'accepted');
 
   async function save(values: ProductValues, forceNew = false) {
@@ -68,7 +65,7 @@ export function QuickEnrollSheet({
       if (oneTrip)
         finishOneTrip({
           shot_count: references.length,
-          voice_used: spoken.version > 0,
+          voice_used: spoken !== undefined,
           keyframe_count: snapshot.shots.filter(
             (shot) =>
               shot.videoKeyframe &&
@@ -107,15 +104,18 @@ export function QuickEnrollSheet({
 
   return (
     <ProductForm
-      key={spoken.version}
-      initialName={spoken.name}
-      initialPrice={spoken.price ? String(spoken.price) : ''}
+      spoken={spoken}
       footer={
         oneTrip ? (
           <OneTripVoice
+            active={active}
             fixture={oneTrip.fixture}
-            onResult={(result) =>
-              setSpoken((prev) => ({ version: prev.version + 1, ...result }))
+            autoStart={!oneTrip.fixture && !spoken}
+            onResult={({ name, price }) =>
+              setSpoken((prev) => ({
+                name: name || prev?.name || '',
+                price: price ?? prev?.price,
+              }))
             }
           />
         ) : undefined
@@ -128,7 +128,8 @@ export function QuickEnrollSheet({
       onAddPhoto={onAddPhoto}
       onRemovePhoto={(id) => dispatch({ type: 'remove', id })}
       onSave={(values) => void save(values)}
-      saving={saving || !!oneTrip?.preparing}
+      saving={saving}
+      preparingPhotos={oneTrip?.preparing}
       barcodeError={barcodeError}
       onBarcodeChange={() => setBarcodeError('')}
       onClose={() => {

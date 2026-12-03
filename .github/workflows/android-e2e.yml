@@ -408,6 +408,9 @@ jobs:
             apps/mobile/maestro-debug/**/takeScreenshot/video-enroll-*.png
             apps/mobile/maestro-debug/**/screenshots/*.png
             apps/mobile/video-enroll-logcat.txt
+            apps/mobile/video-enroll-logcat-attempt1.txt
+            apps/mobile/maestro-report-attempt1.xml
+            apps/mobile/maestro-debug-attempt1
           if-no-files-found: warn
 
       # The backend's own view of each request (status, multipart rejections, panics).

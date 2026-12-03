@@ -132,7 +132,6 @@ export function CameraScreen() {
     cameraReady,
     focused,
     videoAvailable,
-    uploadImage,
     onCaptured: () => setSheetOpen(true),
   });
 

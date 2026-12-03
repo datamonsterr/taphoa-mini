@@ -52,7 +52,7 @@ export type VoiceRecorder = {
   elapsedMs: number;
   maxMs: number;
   /** Resolves true once recording runs. */
-  start: () => Promise<boolean>;
+  start: (options?: { requestPermission?: boolean }) => Promise<boolean>;
   /** Ends the recording and delivers the clip (also through `onFinished`). */
   stop: () => Promise<VoiceClip | null>;
   /** Throws the recording away; `onFinished` is not called. */
@@ -84,6 +84,8 @@ export function useVoiceRecorder({
   });
 
   const live = useRef(false);
+  const starting = useRef(false);
+  const pendingOp = useRef<Promise<unknown> | null>(null);
   const token = useRef(0);
   /** Bumped by cancel and unmount: a clip that finishes after either is dropped. */
   const dropped = useRef(0);
@@ -110,6 +112,7 @@ export function useVoiceRecorder({
       if (!live.current) return null;
       live.current = false;
       clearTimers();
+      const session = token.current;
       const mine = dropped.current;
       const durationMs = Date.now() - startedAt.current;
       let clip: VoiceClip | null = null;
@@ -117,7 +120,9 @@ export function useVoiceRecorder({
         clip = fixtureClip(fixture);
       } else {
         try {
-          await recorder.stop();
+          const stopping = recorder.stop();
+          pendingOp.current = stopping;
+          await stopping;
           const uri = recorder.uri;
           if (uri)
             clip = { uri, name: baseName(uri), type: 'audio/mp4', durationMs };
@@ -125,7 +130,7 @@ export function useVoiceRecorder({
           clip = null;
         }
       }
-      setStatus('idle');
+      if (session === token.current) setStatus('idle');
       if (
         !deliver ||
         mine !== dropped.current ||
@@ -162,41 +167,82 @@ export function useVoiceRecorder({
     }, TICK_MS);
   }, [fixture, maxSeconds, silenceMs]);
 
-  const start = useCallback(async () => {
-    if (live.current || status === 'starting') return false;
-    if (fixture) {
-      begin();
-      return true;
-    }
-    const mine = ++token.current;
-    setStatus('starting');
-    try {
-      let { granted } = await getRecordingPermissionsAsync();
-      if (!granted) ({ granted } = await requestRecordingPermissionsAsync());
-      if (mine !== token.current) return false;
-      if (!granted) {
-        setStatus('denied');
-        return false;
+  const start = useCallback(
+    async ({ requestPermission = true } = {}) => {
+      if (live.current || starting.current) return false;
+      if (fixture) {
+        begin();
+        return true;
       }
-      await setAudioModeAsync({
-        allowsRecording: true,
-        playsInSilentMode: true,
-      });
-      await recorder.prepareToRecordAsync();
-      if (mine !== token.current) return false;
-      recorder.record({ forDuration: maxSeconds });
-      begin();
-      return true;
-    } catch {
-      if (mine === token.current) setStatus('error');
-      return false;
-    }
-  }, [begin, fixture, maxSeconds, recorder, status]);
+      const mine = ++token.current;
+      starting.current = true;
+      setStatus('starting');
+      try {
+        let { granted } = await getRecordingPermissionsAsync();
+        if (mine !== token.current) return false;
+        if (!granted && requestPermission)
+          ({ granted } = await requestRecordingPermissionsAsync());
+        if (mine !== token.current) return false;
+        if (!granted) {
+          setStatus('denied');
+          return false;
+        }
+        await pendingOp.current?.catch(() => undefined);
+        if (mine !== token.current) return false;
+        const preparing = (async () => {
+          let prepareStarted = false;
+          let recording = false;
+          try {
+            await setAudioModeAsync({
+              allowsRecording: true,
+              playsInSilentMode: true,
+            });
+            if (mine !== token.current) return false;
+            prepareStarted = true;
+            await recorder.prepareToRecordAsync();
+            if (mine !== token.current) return false;
+            recorder.record({ forDuration: maxSeconds });
+            recording = true;
+            begin();
+            return true;
+          } finally {
+            if (!recording) {
+              if (prepareStarted) {
+                try {
+                  await recorder.stop();
+                } catch {
+                  // Teardown must continue if stop rejects before recording.
+                }
+              }
+              // iOS stop is a no-op while the recorder is only prepared.
+              try {
+                await setAudioModeAsync({
+                  allowsRecording: false,
+                  playsInSilentMode: true,
+                });
+              } catch {
+                // Cancellation still drops this attempt if the reset fails.
+              }
+            }
+          }
+        })();
+        pendingOp.current = preparing;
+        return await preparing;
+      } catch {
+        if (mine === token.current) setStatus('error');
+        return false;
+      } finally {
+        if (mine === token.current) starting.current = false;
+      }
+    },
+    [begin, fixture, maxSeconds, recorder],
+  );
 
   const stop = useCallback(() => finish(true), [finish]);
 
   const cancel = useCallback(async () => {
     token.current++;
+    starting.current = false;
     dropped.current++;
     if (live.current) await finish(false);
     else setStatus('idle');
@@ -222,6 +268,7 @@ export function useVoiceRecorder({
   useEffect(
     () => () => {
       token.current++;
+      starting.current = false;
       dropped.current++;
       clearTimeout(timers.current.cap);
       clearInterval(timers.current.tick);

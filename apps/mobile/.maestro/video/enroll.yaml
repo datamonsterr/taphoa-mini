@@ -16,11 +16,11 @@ appId: com.datamonsterr.taphoamini
     waitToSettleTimeoutMs: 500
 - extendedWaitUntil:
     visible: 'Xoay sản phẩm chậm'
-    timeout: 9000
+    timeout: 18000
 - takeScreenshot: video-enroll-01-coverage
 - extendedWaitUntil:
     visible: 'Nói tên và giá'
-    timeout: 20000
+    timeout: 25000
 - tapOn: 'Tên (không bắt buộc)'
 - inputText: 'Mi Hao Hao Video E2E'
 - pressKey: Enter

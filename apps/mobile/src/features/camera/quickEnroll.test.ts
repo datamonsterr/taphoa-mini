@@ -1,3 +1,4 @@
+import * as capture from './capture';
 import {
   initialQuickEnroll,
   MAX_POINTS,
@@ -733,7 +734,7 @@ describe('quickEnroll state machine', () => {
 });
 
 describe('auto (one-trip shots)', () => {
-  const auto = (id: string): QuickEnrollAction => ({
+  const auto = (id: string, videoKeyframe = false): QuickEnrollAction => ({
     type: 'auto',
     shot: {
       id,
@@ -745,8 +746,36 @@ describe('auto (one-trip shots)', () => {
       mask: { width: 1024, height: 768, pngBase64: 'AA==' },
       bbox: [10, 20, 300, 400],
       cutoutImageId: `cut-${id}`,
+      ...(videoKeyframe && { videoKeyframe: true }),
     },
   });
+
+  it.each(['discard', 'toggle'] as const)(
+    'deletes video previews on removal and one-trip previews on %s',
+    (type) => {
+      const discard = jest.spyOn(capture, 'discardProbePhoto');
+      try {
+        const { dispatch } = useQuickEnrollStore.getState();
+        dispatch({ type: 'toggle' });
+        dispatch(auto('video', true));
+        dispatch(auto('remaining-video', true));
+        dispatch(auto('still'));
+        dispatch({ type: 'captured', ...samplePhoto });
+        expect(discard).not.toHaveBeenCalled();
+
+        dispatch({ type: 'remove', id: 'video' });
+        expect(discard.mock.calls).toEqual([['file:///video.jpg']]);
+        dispatch({ type });
+        expect(discard.mock.calls).toEqual([
+          ['file:///video.jpg'],
+          ['file:///remaining-video.jpg'],
+          ['file:///still.jpg'],
+        ]);
+      } finally {
+        discard.mockRestore();
+      }
+    },
+  );
 
   it('appends an accepted shot without touching the current one', () => {
     const state = run([{ type: 'toggle' }, auto('a'), auto('b'), auto('c')]);

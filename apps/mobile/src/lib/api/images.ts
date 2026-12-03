@@ -83,10 +83,14 @@ function postScan(
 export async function uploadImage(
   file: UploadFile,
   purpose?: ImagePurpose,
+  signal?: AbortSignal,
 ): Promise<Image> {
   const upload = await resolveUpload(file);
+  if (signal?.aborted)
+    throw signal.reason ?? new Error('Image upload cancelled');
   return unwrap(
     getApiClient().raw.POST('/v1/images', {
+      signal,
       body: { image: '', purpose },
       bodySerializer: () => {
         const form = new FormData();
@@ -101,5 +105,6 @@ export async function uploadImage(
 /** POST /v1/segment/points (point-prompted MobileSAM segmentation). */
 export const segmentPoints = (
   body: SegmentPointsRequest,
+  signal?: AbortSignal,
 ): Promise<SegmentPointsResponse> =>
-  unwrap(getApiClient().raw.POST('/v1/segment/points', { body }));
+  unwrap(getApiClient().raw.POST('/v1/segment/points', { body, signal }));

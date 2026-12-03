@@ -63,6 +63,7 @@ export function QuickEnrollLayer({
             }
           >
             <QuickEnrollSheet
+              active={sheetOpen && !addingAngle}
               onClose={onCloseSheet}
               onAddPhoto={onAddPhoto}
               onCreated={onCreated}
