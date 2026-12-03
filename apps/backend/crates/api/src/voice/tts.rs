@@ -15,6 +15,7 @@ use std::{
     sync::{LazyLock, Mutex},
     time::{Duration, Instant},
 };
+use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 const CACHE_ENTRIES: usize = 256;
@@ -40,6 +41,8 @@ pub struct SynthesizeRequest {
 pub enum TtsError {
     #[error("TTS upstream error: {0}")]
     Http(#[from] reqwest::Error),
+    #[error("invalid ElevenLabs API key header")]
+    InvalidApiKey(#[from] header::InvalidHeaderValue),
     #[error("TTS upstream returned {0}")]
     Status(StatusCode),
     #[error("TTS upstream returned empty audio")]
@@ -75,21 +78,20 @@ impl ElevenLabsTts {
         self.base_url = base_url;
         self
     }
-}
 
-#[async_trait]
-impl TtsProvider for ElevenLabsTts {
-    async fn synthesize(&self, req: &SynthesizeRequest) -> Result<Vec<u8>, TtsError> {
+    fn build_request(&self, req: &SynthesizeRequest) -> Result<reqwest::Request, TtsError> {
         let url = format!(
             "{}/v1/text-to-speech/{}",
             self.base_url.trim_end_matches('/'),
             req.voice_id
         );
-        let response = self
+        let mut api_key = HeaderValue::from_str(&self.api_key)?;
+        api_key.set_sensitive(true);
+        Ok(self
             .client
             .post(url)
             .query(&[("output_format", req.output_format.as_str())])
-            .header("xi-api-key", &self.api_key)
+            .header("xi-api-key", api_key)
             .header(header::ACCEPT, "audio/mpeg")
             .json(&serde_json::json!({
                 "text": req.text,
@@ -97,8 +99,14 @@ impl TtsProvider for ElevenLabsTts {
                 "language_code": req.language,
                 "voice_settings": {"stability": 0.5, "similarity_boost": 0.75},
             }))
-            .send()
-            .await?;
+            .build()?)
+    }
+}
+
+#[async_trait]
+impl TtsProvider for ElevenLabsTts {
+    async fn synthesize(&self, req: &SynthesizeRequest) -> Result<Vec<u8>, TtsError> {
+        let response = self.client.execute(self.build_request(req)?).await?;
         if response.status() != StatusCode::OK {
             return Err(TtsError::Status(response.status()));
         }
@@ -268,23 +276,49 @@ async fn reserve_chars(
     Ok(true)
 }
 
-async fn refund_chars(redis: Option<&ConnectionManager>, key: &str, chars: u32) {
-    if let Some(redis) = redis {
-        if let Err(error) = redis::Script::new(
-            r#"
+struct QuotaRefundGuard {
+    redis: Option<ConnectionManager>,
+    key: Option<String>,
+    chars: u32,
+}
+
+impl QuotaRefundGuard {
+    fn commit(mut self) {
+        self.key = None;
+    }
+
+    fn start_refund(&mut self) -> Option<JoinHandle<()>> {
+        let key = self.key.take()?;
+        let chars = self.chars;
+        if let Some(redis) = self.redis.take() {
+            return Some(tokio::spawn(refund_chars(redis, key, chars)));
+        }
+        if let Some(used) = LOCAL_QUOTA.lock().unwrap().get_mut(&key) {
+            used.chars = used.chars.saturating_sub(chars);
+        }
+        None
+    }
+}
+
+impl Drop for QuotaRefundGuard {
+    fn drop(&mut self) {
+        drop(self.start_refund());
+    }
+}
+
+async fn refund_chars(mut redis: ConnectionManager, key: String, chars: u32) {
+    if let Err(error) = redis::Script::new(
+        r#"
             local used = tonumber(redis.call('GET', KEYS[1]) or '0')
             if used > 0 then redis.call('DECRBY', KEYS[1], math.min(used, tonumber(ARGV[1]))) end
-            "#,
-        )
-        .key(key)
-        .arg(chars)
-        .invoke_async::<()>(&mut redis.clone())
-        .await
-        {
-            tracing::warn!(%error, "TTS quota refund failed");
-        }
-    } else if let Some(used) = LOCAL_QUOTA.lock().unwrap().get_mut(key) {
-        used.chars = used.chars.saturating_sub(chars);
+        "#,
+    )
+    .key(key)
+    .arg(chars)
+    .invoke_async::<()>(&mut redis)
+    .await
+    {
+        tracing::warn!(%error, "TTS quota refund failed");
     }
 }
 
@@ -302,6 +336,19 @@ fn content_type(format: &str) -> Option<&'static str> {
         "pcm_16000" | "pcm_22050" | "pcm_24000" | "pcm_44100" => Some("audio/pcm"),
         _ => None,
     }
+}
+
+fn cache_key(provider: &str, request: &SynthesizeRequest) -> String {
+    let digest = Sha256::digest(format!(
+        "{}|{}|{}|{}|{}|{}",
+        provider,
+        request.model_id,
+        request.voice_id,
+        request.language,
+        request.output_format,
+        request.text
+    ));
+    format!("voice:tts:v1:{}", hex::encode(digest))
 }
 
 fn fallback(error: ApiError) -> Response {
@@ -372,20 +419,16 @@ async fn synthesize(state: &AppState, store_id: Uuid, request: TtsRequest) -> Re
         language,
         output_format,
     };
-    let digest = Sha256::digest(format!(
-        "{}|{}|{}|{}|{}",
-        request.model_id, request.voice_id, request.language, request.output_format, request.text
-    ));
-    let cache_key = format!("voice:tts:v1:{}", hex::encode(digest));
+    let Some(provider) = state.voice.tts.as_ref() else {
+        return unavailable();
+    };
+    let provider_name = provider.provider_name();
+    let cache_key = cache_key(provider_name, &request);
     let redis = state.redis.as_ref();
     let cache = &state.voice.tts_cache;
     if let Some(audio) = cache.get(redis, &cache_key).await {
         return audio_response(audio, media_type, "hit", "cache");
     }
-    let Some(provider) = state.voice.tts.as_ref() else {
-        return unavailable();
-    };
-
     let now = state.clock.now();
     let quota_key = format!("voice:tts:quota:{store_id}:{}", business_date(now));
     let chars = request.text.chars().count() as u32;
@@ -406,18 +449,26 @@ async fn synthesize(state: &AppState, store_id: Uuid, request: TtsRequest) -> Re
             return unavailable();
         }
     }
+    let mut reservation = QuotaRefundGuard {
+        redis: redis.cloned(),
+        key: Some(quota_key),
+        chars,
+    };
 
     match provider.synthesize(&request).await {
         Ok(audio) => {
+            reservation.commit();
             let audio = Bytes::from(audio);
             cache
                 .put(redis, cache_key, audio.clone(), config.cache_ttl_secs)
                 .await;
-            audio_response(audio, media_type, "miss", provider.provider_name())
+            audio_response(audio, media_type, "miss", provider_name)
         }
         Err(error) => {
-            tracing::warn!(%error, provider = provider.provider_name(), "TTS synthesis failed");
-            refund_chars(redis, &quota_key, chars).await;
+            tracing::warn!(%error, provider = provider_name, "TTS synthesis failed");
+            if let Some(refund) = reservation.start_refund() {
+                let _ = refund.await;
+            }
             unavailable()
         }
     }
@@ -426,6 +477,7 @@ async fn synthesize(state: &AppState, store_id: Uuid, request: TtsRequest) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::Role;
     use axum::{
         Json, Router,
         body::{Body, to_bytes},
@@ -439,6 +491,8 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
     };
     use tower::ServiceExt;
+
+    const TEST_API_KEY: &str = "test-api-key";
 
     struct CountingTts {
         calls: AtomicUsize,
@@ -476,8 +530,16 @@ mod tests {
                 post(
                     |State(state): State<AppState>,
                      Extension(store): Extension<Uuid>,
-                     ValidJson(req)| async move {
-                        synthesize(&state, store, req).await
+                     request: ValidJson<TtsRequest>| async move {
+                        let actor = Actor {
+                            clerk_user_id: String::new(),
+                            member_id: Uuid::nil(),
+                            store_id: store,
+                            clerk_session_id: String::new(),
+                            role: Role::Lead,
+                            can_enroll: false,
+                        };
+                        create_tts(State(state), actor, request).await
                     },
                 ),
             )
@@ -576,6 +638,35 @@ mod tests {
         assert_eq!(provider.calls.load(Ordering::Relaxed), 2);
     }
 
+    #[test]
+    fn cache_keys_differ_by_provider() {
+        let req = request();
+        assert_ne!(
+            cache_key(ScriptedTts.provider_name(), &req),
+            cache_key(elevenlabs().provider_name(), &req),
+        );
+    }
+
+    #[tokio::test]
+    async fn in_memory_cache_expires_entries_at_their_ttl() {
+        let cache = TtsCache::default();
+        let audio = Bytes::from_static(b"audio");
+        let key = "tts-key";
+        let ttl_secs = 60;
+        cache.put(None, key.into(), audio.clone(), ttl_secs).await;
+        assert_eq!(cache.get(None, key).await, Some(audio));
+
+        cache
+            .entries
+            .lock()
+            .unwrap()
+            .get_mut(key)
+            .unwrap()
+            .inserted_at -= Duration::from_secs(ttl_secs);
+        assert!(cache.get(None, key).await.is_none());
+        assert!(!cache.entries.lock().unwrap().contains_key(key));
+    }
+
     #[tokio::test]
     async fn quota_is_per_store_and_exposes_device_fallback_and_reset() {
         let app = router(16, 3, Some(Arc::new(ScriptedTts)));
@@ -618,6 +709,50 @@ mod tests {
         assert_eq!(retry.status(), StatusCode::OK);
         assert_eq!(retry.headers()["x-tts-cache"], "miss");
         assert_eq!(provider.calls.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test]
+    async fn cancelled_synthesis_refunds_budget() {
+        #[derive(Default)]
+        struct PendingTts(tokio::sync::Notify);
+
+        #[async_trait]
+        impl TtsProvider for PendingTts {
+            async fn synthesize(&self, req: &SynthesizeRequest) -> Result<Vec<u8>, TtsError> {
+                if req.text == "một" {
+                    self.0.notify_one();
+                    return std::future::pending().await;
+                }
+                ScriptedTts.synthesize(req).await
+            }
+
+            fn provider_name(&self) -> &'static str {
+                "scripted"
+            }
+        }
+
+        let provider = Arc::new(PendingTts::default());
+        let app = router(16, 3, Some(provider.clone()));
+        let store = Uuid::new_v4();
+        let pending = tokio::spawn({
+            let app = app.clone();
+            async move { send(&app, store, json!({"text":"một"})).await }
+        });
+        tokio::time::timeout(Duration::from_secs(5), provider.0.notified())
+            .await
+            .expect("synthesis must start after quota is reserved");
+        assert_error(
+            send(&app, store, json!({"text":"hai"})).await,
+            StatusCode::TOO_MANY_REQUESTS,
+            "tts_quota",
+        )
+        .await;
+
+        pending.abort();
+        assert!(pending.await.unwrap_err().is_cancelled());
+        let retry = send(&app, store, json!({"text":"hai"})).await;
+        assert_eq!(retry.status(), StatusCode::OK);
+        assert_eq!(retry.headers()["x-tts-cache"], "miss");
     }
 
     #[tokio::test]
@@ -681,9 +816,56 @@ mod tests {
         }
     }
 
+    fn elevenlabs() -> ElevenLabsTts {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        ElevenLabsTts::new(TEST_API_KEY.into(), Duration::from_secs(1)).unwrap()
+    }
+
+    async fn mock_elevenlabs(remote: Router) -> (ElevenLabsTts, JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, remote).await.unwrap() });
+        (elevenlabs().with_base_url(base_url), server)
+    }
+
+    #[test]
+    fn elevenlabs_request_debug_redacts_api_key() {
+        let request = elevenlabs().build_request(&request()).unwrap();
+        assert_eq!(request.headers()["xi-api-key"], TEST_API_KEY);
+        assert!(request.headers()["xi-api-key"].is_sensitive());
+        assert!(!format!("{request:?}").contains(TEST_API_KEY));
+    }
+
+    #[tokio::test]
+    async fn elevenlabs_http_error_exposes_device_fallback_and_refunds_budget() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let remote = Router::new().route(
+            "/v1/text-to-speech/{voice_id}",
+            post({
+                let calls = calls.clone();
+                move || async move {
+                    if calls.fetch_add(1, Ordering::Relaxed) == 0 {
+                        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                    }
+                    [0xff, 0xf3, 0x40, 0x00].into_response()
+                }
+            }),
+        );
+        let (provider, server) = mock_elevenlabs(remote).await;
+        let app = router(16, 3, Some(Arc::new(provider)));
+        let store = Uuid::new_v4();
+        let response = send(&app, store, json!({"text":"một"})).await;
+        assert_error(response, StatusCode::SERVICE_UNAVAILABLE, "tts_unavailable").await;
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        let retry = send(&app, store, json!({"text":"một"})).await;
+        assert_eq!(retry.status(), StatusCode::OK);
+        assert_eq!(retry.headers()["x-tts-cache"], "miss");
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        server.abort();
+    }
+
     #[tokio::test]
     async fn elevenlabs_sends_flash_vietnamese_request_and_returns_raw_audio() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
         let remote = Router::new().route(
             "/v1/text-to-speech/voice_1",
             post(
@@ -692,7 +874,7 @@ mod tests {
                         uri.to_string(),
                         "/v1/text-to-speech/voice_1?output_format=mp3_22050_32"
                     );
-                    assert_eq!(headers["xi-api-key"], "test-api-key");
+                    assert_eq!(headers["xi-api-key"], TEST_API_KEY);
                     assert_eq!(headers[header::CONTENT_TYPE], "application/json");
                     assert_eq!(headers[header::ACCEPT], "audio/mpeg");
                     assert_eq!(
@@ -709,12 +891,7 @@ mod tests {
                 },
             ),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base_url = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, remote).await.unwrap() });
-        let provider = ElevenLabsTts::new("test-api-key".into(), Duration::from_secs(1))
-            .unwrap()
-            .with_base_url(base_url);
+        let (provider, server) = mock_elevenlabs(remote).await;
         assert_eq!(
             provider.synthesize(&request()).await.unwrap(),
             [0xff, 0xf3, 0x40, 0x00]
