@@ -603,7 +603,7 @@ async fn create_scan(
         request.purpose,
         config,
     );
-    let ordered = pipeline::arrange_display_order(rated);
+    let (ordered, suppressed) = pipeline::arrange_display_order(rated);
     // Crop thumbnails reach the bucket once; only object keys are persisted.
     // A bucket round trip costs ~0.85 s on Railway, a third of the 3 s budget, and the phone
     // only needs the thumbnails after it has rendered the lines. They upload concurrently in
@@ -676,6 +676,7 @@ async fn create_scan(
             policy_id,
         },
         &detections_persist,
+        &suppressed,
     )
     .await
     {

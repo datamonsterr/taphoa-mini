@@ -4,6 +4,8 @@
 //! deterministic; the store, member, product rows and object storage are real.
 
 mod common;
+#[path = "recognition_scan_policy/mod.rs"]
+mod scan_policy;
 
 use axum::{
     Router,
@@ -525,6 +527,7 @@ async fn scan_orders_classes_candidates_and_persists() {
         assert_eq!(row["detection_id"], detection["id"]);
         assert_ne!(row["proposal_id"], detection["id"]);
         assert_eq!(row["presentation"], presentation);
+        assert!(row["rendered_at"].is_string());
         assert_eq!(row["propensity"], 1.0);
         let bandit = &row["presentation_metadata"];
         assert_eq!(bandit["executed_action"], presentation);
@@ -553,6 +556,26 @@ async fn scan_orders_classes_candidates_and_persists() {
             detection["candidates"][0]["product_id"]
         );
     }
+    let suppressed: Value = sqlx::query_scalar(
+        "SELECT to_jsonb(o) - 'embedding' FROM recognition_observations o
+         WHERE store_id = $1 AND scan_id::text = $2 AND presentation = 'suppressed'",
+    )
+    .bind(store_id)
+    .bind(&scan_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(suppressed["detection_id"].is_null());
+    assert!(suppressed["rendered_at"].is_null());
+    assert!(suppressed["propensity"].is_null());
+    let bbox: [f32; 4] = serde_json::from_value(suppressed["bbox"].clone()).unwrap();
+    assert_eq!(bbox, [14.0, 14.0, 40.0, 40.0]);
+    assert_eq!(
+        suppressed["candidate_features"][0]["product_id"],
+        red.to_string()
+    );
+    assert_eq!(suppressed["policy_id"], policy_id);
+    assert_eq!(suppressed["gallery_epoch"], 7);
     // A later gallery publication and exposure purge cannot change a scan's identifiers.
     sqlx::query(
         "UPDATE recognition_store_state SET epoch = 8, policy_id = NULL WHERE store_id = $1",

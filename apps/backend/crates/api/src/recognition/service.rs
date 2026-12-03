@@ -2,7 +2,7 @@
 //! persistence and response rendering. Handlers stay thin; nothing here may
 //! block the async runtime or add per-detection database round trips.
 use super::{
-    bandit::{BanditContext, BanditDecision, BanditPolicy, PresentationAction},
+    bandit::{BanditContext, BanditDecision, BanditMode, BanditPolicy, PresentationAction},
     gallery_cache::partial_view_boost,
     reranker::{self, CandidateFeatures, RerankerWeights, score_candidate},
 };
@@ -16,7 +16,7 @@ use crate::{
 };
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
-use image::{RgbImage, imageops::FilterType};
+use image::{GrayImage, RgbImage, imageops::FilterType};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::PgPool;
@@ -24,9 +24,7 @@ use std::{
     collections::HashMap,
     time::{Duration, Instant},
 };
-use taphoa_recognition::{
-    Embedder, Segment, Segmenter, crop::crop_with_padding, work::WorkControl,
-};
+use taphoa_recognition::{Embedder, Segmenter, crop::crop_with_padding, work::WorkControl};
 use uuid::Uuid;
 
 /// Public segmenter id recorded on scans while phase one runs MobileSAM.
@@ -34,6 +32,7 @@ pub(crate) const SCAN_SEGMENTER: &str = "mobilesam-onnx@1";
 /// Remaining fraction of every crop edge grown before embedding (architecture 5.3).
 pub(crate) const CROP_PADDING: f32 = 0.08;
 pub(crate) const MAX_EXTRA_VIEWS_PER_SCAN: usize = 4;
+const PERSIST_RESERVE_MS: u64 = 250;
 const THUMBNAIL_QUALITY: u8 = 80;
 const THUMBNAIL_MAX_SIDE: u32 = 256;
 
@@ -97,6 +96,7 @@ pub(crate) struct BlockedDetection {
     pub area: u32,
     pub embedding: Vec<f32>,
     pub thumbnail: Vec<u8>,
+    mask: Option<GrayImage>,
 }
 
 pub(crate) struct BlockingResult {
@@ -118,44 +118,50 @@ pub(crate) fn block_pipeline(
 ) -> Result<BlockingResult, StageError> {
     let started = std::time::Instant::now();
     let decoded = decode_rgb(image_bytes)?;
-    let segments =
-        crate::inference::segment(segmenter, image_bytes).map_err(|error| match error {
-            taphoa_recognition::SegmentError::InvalidImage(_) => {
-                StageError::InvalidImage(error.to_string())
-            }
-            taphoa_recognition::SegmentError::Remote(error) => StageError::Remote(error),
-            taphoa_recognition::SegmentError::Cancelled(_) => {
-                StageError::Remote(taphoa_recognition::wire::RemoteError {
-                    status: 503,
-                    message: "request deadline exceeded".into(),
-                })
-            }
-            other => StageError::Inference(other.to_string()),
-        })?;
+    let segments = match mode {
+        ScanMode::Multi => {
+            segmenter.segment_with_masks(image_bytes, taphoa_recognition::work::current().as_ref())
+        }
+        ScanMode::Single => crate::inference::segment(segmenter, image_bytes).map(|segments| {
+            let (width, height) = decoded.dimensions();
+            vec![(
+                classify::pick_single(&segments, width, height)
+                    .unwrap_or_else(|| classify::whole_image_box(width, height)),
+                None,
+            )]
+        }),
+    }
+    .map_err(|error| match error {
+        taphoa_recognition::SegmentError::InvalidImage(_) => {
+            StageError::InvalidImage(error.to_string())
+        }
+        taphoa_recognition::SegmentError::Remote(error) => StageError::Remote(error),
+        taphoa_recognition::SegmentError::Cancelled(_) => {
+            StageError::Remote(taphoa_recognition::wire::RemoteError {
+                status: 503,
+                message: "request deadline exceeded".into(),
+            })
+        }
+        other => StageError::Inference(other.to_string()),
+    })?;
     let segment_ms = started.elapsed().as_secs_f64() * 1000.0;
     let chosen = match mode {
         ScanMode::Multi => {
             let mut segments = segments;
             // Keep the strongest boxes when the segmenter reports more than we accept.
-            segments.sort_by(|a, b| b.score.total_cmp(&a.score));
+            segments.sort_by(|(a, _), (b, _)| b.score.total_cmp(&a.score));
             segments.truncate(max_detections);
             segments
         }
-        ScanMode::Single => {
-            let (width, height) = (decoded.width(), decoded.height());
-            vec![
-                classify::pick_single(&segments, width, height)
-                    .unwrap_or_else(|| classify::whole_image_box(width, height)),
-            ]
-        }
+        ScanMode::Single => segments,
     };
     let started_embed = std::time::Instant::now();
     let mut picks = Vec::with_capacity(chosen.len());
-    for segment in chosen {
+    for (segment, mask) in chosen {
         let Some(crop) = crop_with_padding(&decoded, segment.bbox, CROP_PADDING) else {
             continue;
         };
-        picks.push((segment, crop));
+        picks.push(((segment, mask), crop));
     }
     let thumbnails: Result<Vec<Vec<u8>>, StageError> = picks
         .iter()
@@ -163,7 +169,7 @@ pub(crate) fn block_pipeline(
         .collect();
     let thumbnails = thumbnails?;
     // One embedding call for all crops; ownership moves instead of copying.
-    let (segments, crops): (Vec<Segment>, Vec<RgbImage>) = picks.into_iter().unzip();
+    let (segments, crops): (Vec<_>, Vec<_>) = picks.into_iter().unzip();
     let vectors: Vec<Vec<f32>> =
         crate::inference::embed_crops(embedder, &crops).map_err(|error| match error {
             taphoa_recognition::EmbedError::Remote(error) => StageError::Remote(error),
@@ -183,13 +189,16 @@ pub(crate) fn block_pipeline(
     Ok(BlockingResult {
         image: decoded,
         detections: std::iter::zip(segments, std::iter::zip(vectors, thumbnails))
-            .map(|(segment, (embedding, thumbnail))| BlockedDetection {
-                bbox: segment.bbox,
-                score: segment.score,
-                area: segment.area,
-                embedding,
-                thumbnail,
-            })
+            .map(
+                |((segment, mask), (embedding, thumbnail))| BlockedDetection {
+                    bbox: segment.bbox,
+                    score: segment.score,
+                    area: segment.area,
+                    embedding,
+                    thumbnail,
+                    mask,
+                },
+            )
             .collect(),
         segment_ms,
         embed_ms,
@@ -207,6 +216,18 @@ fn is_truncated(detection: &BlockedDetection, image: &RgbImage) -> bool {
         || width.min(height) <= 0.25 * width.max(height)
 }
 
+fn partial_view_deadline(
+    now: Instant,
+    budget: Duration,
+    request: Option<Instant>,
+) -> Option<Instant> {
+    let mut deadline = now.checked_add(budget)?;
+    if let Some(request) = request {
+        deadline = deadline.min(request.checked_sub(Duration::from_millis(PERSIST_RESERVE_MS))?);
+    }
+    (deadline > now).then_some(deadline)
+}
+
 /// Optional checkout refinement. Only SKUs supported by the padded view can gain score.
 pub(crate) async fn refine_partial_views(
     image: RgbImage,
@@ -219,14 +240,11 @@ pub(crate) async fn refine_partial_views(
 ) {
     let config = state.recognition;
     let budget = Duration::from_millis(config.second_pass_budget_ms);
-    let Some(deadline) = Instant::now().checked_add(budget) else {
+    let Some(deadline) =
+        partial_view_deadline(Instant::now(), budget, crate::inference::current_deadline())
+    else {
         return;
     };
-    let deadline =
-        crate::inference::current_deadline().map_or(deadline, |request| deadline.min(request));
-    if Instant::now() >= deadline {
-        return;
-    }
     let mut selected: Vec<_> = detections
         .iter()
         .zip(hits.iter())
@@ -375,7 +393,7 @@ pub(crate) struct CandidateDisplay {
     pub thumbnail_key: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct RatedDetection {
     pub bbox: [f32; 4],
     pub score: f32,
@@ -385,6 +403,7 @@ pub(crate) struct RatedDetection {
     pub class: MatchClass,
     pub candidates: Vec<CandidateDisplay>,
     pub observation: ProposalObservation,
+    mask: Option<GrayImage>,
 }
 
 #[derive(Deserialize, sqlx::FromRow)]
@@ -456,6 +475,7 @@ pub(crate) struct ScanCatalog {
     #[sqlx(json(nullable))]
     weights: Option<RerankerWeights>,
     gates: Option<serde_json::Value>,
+    bandit_config: Option<serde_json::Value>,
     #[sqlx(json)]
     products: Vec<ScanProduct>,
     #[sqlx(json)]
@@ -484,7 +504,7 @@ pub(crate) fn scan_catalog_sql(hits_query: &str) -> sqlx::AssertSqlSafe<String> 
         r#"WITH hits AS MATERIALIZED ({hits_query}), product_info AS (
             {PRODUCT_INFO_SQL} AND p.id IN (SELECT product_id FROM hits)
         )
-        SELECT COALESCE(s.epoch, 0) AS epoch, p.id AS policy_id, p.weights, p.gates,
+        SELECT COALESCE(s.epoch, 0) AS epoch, p.id AS policy_id, p.weights, p.gates, p.bandit_config,
             COALESCE((SELECT jsonb_agg(to_jsonb(product_info)) FROM product_info), '[]') AS products,
             COALESCE((SELECT jsonb_agg(to_jsonb(hits) ORDER BY ordinality, similarity DESC, product_id)
                       FROM hits WHERE ordinality IS NOT NULL), '[]') AS hits
@@ -630,7 +650,12 @@ pub(crate) fn rate_detections(
                 .then_some((position, detection.bbox, top.product_id, top.similarity))
         })
         .collect();
-    let policy = BanditPolicy::shadow_default();
+    let policy = search
+        .catalog
+        .bandit_config
+        .take()
+        .and_then(|config| serde_json::from_value::<BanditMode>(config).ok())
+        .map_or_else(BanditPolicy::shadow_default, |mode| BanditPolicy { mode });
 
     detections
         .into_iter()
@@ -751,6 +776,7 @@ pub(crate) fn rate_detections(
                 area: detection.area,
                 embedding: detection.embedding,
                 thumbnail: detection.thumbnail,
+                mask: detection.mask,
                 class,
                 candidates: candidate_displays(&display_hits, &products),
                 observation: ProposalObservation {
@@ -773,19 +799,37 @@ pub(crate) fn timings_value(
     json!({"segment": ms(segment_ms), "embed": ms(embed_ms), "search": ms(search_ms), "total": ms(total_ms)})
 }
 
-/// Drops duplicate proposals for the same item and reorders for display.
-pub(crate) fn arrange_display_order(mut rated: Vec<RatedDetection>) -> Vec<RatedDetection> {
-    rated = classify::dedupe(rated, |detection| DedupeKey {
-        score: detection.score,
-        bbox: detection.bbox,
-        top_product: detection.candidates.first().map(|c| c.snapshot.product_id),
-        class: detection.class,
+/// Deduplicates against the baseline so exploration changes only the presentation.
+pub(crate) fn arrange_display_order(
+    rated: Vec<RatedDetection>,
+) -> (Vec<RatedDetection>, Vec<RatedDetection>) {
+    let kept = classify::dedupe_with_masks(rated.iter().enumerate().collect(), |(_, d)| {
+        (
+            DedupeKey {
+                score: d.score,
+                bbox: d.bbox,
+                top_product: d.candidates.first().map(|c| c.snapshot.product_id),
+                class: d.class,
+            },
+            d.mask.as_ref().map(classify::DedupeMask::from_gray),
+        )
     });
-    let boxes: Vec<[f32; 4]> = rated.iter().map(|d| d.bbox).collect();
-    classify::order_row_major(&boxes)
+    let boxes: Vec<_> = kept.iter().map(|(_, detection)| detection.bbox).collect();
+    let kept: Vec<_> = kept.into_iter().map(|(index, _)| index).collect();
+    let mut rated: Vec<_> = rated.into_iter().map(Some).collect();
+    let displayed = classify::order_row_major(&boxes)
         .into_iter()
-        .map(|index| rated[index].clone())
-        .collect()
+        .map(|index| {
+            let mut detection = rated[kept[index]].take().unwrap();
+            detection.class = match detection.observation.presentation.decision.executed_action {
+                PresentationAction::Accept => MatchClass::Matched,
+                PresentationAction::Ask => MatchClass::Ambiguous,
+                PresentationAction::Unknown => MatchClass::Unknown,
+            };
+            detection
+        })
+        .collect();
+    (displayed, rated.into_iter().flatten().collect())
 }
 
 /// Everything a rendered scan response needs.
@@ -1030,6 +1074,7 @@ pub(crate) async fn persist_scan(
     actor: &Actor,
     draft: ScanDraft,
     detections: &[PersistDetection],
+    suppressed: &[RatedDetection],
 ) -> Result<PersistedScan, sqlx::Error> {
     let ScanDraft {
         image_id,
@@ -1105,6 +1150,18 @@ pub(crate) async fn persist_scan(
         .iter()
         .map(|d| d.observation.presentation.decision.propensity)
         .collect();
+    let suppressed: Vec<_> = suppressed
+        .iter()
+        .map(|d| {
+            json!({
+                "proposal_id": Uuid::new_v4(),
+                "bbox": d.bbox,
+                "features": d.observation.candidates,
+                "metadata": { "context": d.observation.presentation.context },
+                "embedding": matches!(d.embedding.len(), 384 | 768).then_some(&d.embedding),
+            })
+        })
+        .collect();
     // `$10` is the envelope; `id` and `occurred_at` are filled in by the database.
     let sql = format!(
         "WITH {}, \
@@ -1127,12 +1184,17 @@ pub(crate) async fn persist_scan(
              RETURNING id, position, proposal_id, bbox, COALESCE(embedding, embedding_768) AS embedding), \
          observed AS ( \
              INSERT INTO recognition_observations \
-                 (store_id, proposal_id, scan_id, detection_id, bbox, model_key, gallery_epoch, policy_id, feature_version, candidate_features, presentation_metadata, presentation, propensity, embedding) \
+                 (store_id, proposal_id, scan_id, detection_id, bbox, model_key, gallery_epoch, policy_id, feature_version, candidate_features, presentation_metadata, presentation, propensity, embedding, rendered_at) \
              SELECT $1, detected.proposal_id, scan.id, detected.id, detected.bbox, $8, scan.gallery_epoch, scan.policy_id, \
-                    $33, audit.features, audit.metadata, audit.presentation, audit.propensity, detected.embedding \
+                    $33::integer, audit.features, audit.metadata, audit.presentation, audit.propensity, detected.embedding, scan.created_at \
              FROM detected CROSS JOIN scan \
              JOIN UNNEST($15::smallint[], $29::jsonb[], $30::jsonb[], $31::text[], $32::real[]) \
-               AS audit(position, features, metadata, presentation, propensity) USING (position)) \
+               AS audit(position, features, metadata, presentation, propensity) USING (position) \
+             UNION ALL \
+             SELECT $1, suppressed.proposal_id, scan.id, NULL, suppressed.bbox, $8, scan.gallery_epoch, scan.policy_id, \
+                    $33, suppressed.features, suppressed.metadata, 'suppressed', NULL, suppressed.embedding::vector, NULL \
+             FROM scan CROSS JOIN jsonb_to_recordset($34::jsonb) \
+               AS suppressed(proposal_id uuid, bbox real[], features jsonb, metadata jsonb, embedding real[])) \
          SELECT scan.* \
          FROM scan, (SELECT count(pg_notify('outbox', event.id::text)) FROM event) AS notified",
         crate::events::outbox_ctes("$1", "'scan.completed'", "$10")
@@ -1171,6 +1233,7 @@ pub(crate) async fn persist_scan(
         .bind(presentations)
         .bind(propensities)
         .bind(reranker::FEATURE_SCHEMA_VERSION)
+        .bind(json!(suppressed))
         .fetch_one(pool)
         .await
 }
@@ -1379,6 +1442,7 @@ mod tests {
                 area: 20 * (20 + i),
                 embedding: vec![0.70, 0.7141428],
                 thumbnail: vec![],
+                mask: None,
             })
             .collect();
         let mut hits = vec![
@@ -1431,6 +1495,7 @@ mod tests {
             area: 900,
             embedding: vec![0.70, 0.7141428],
             thumbnail: vec![],
+            mask: None,
         }];
         let original = vec![vec![VectorHit {
             product_id,
@@ -1456,6 +1521,84 @@ mod tests {
             0,
             "running inference keeps admission after fallback"
         );
+    }
+
+    #[test]
+    fn partial_view_deadline_leaves_250_ms_for_completion() {
+        let now = Instant::now();
+        let second_pass = Duration::from_millis(350);
+        let request_deadline = |ms| Some(now + Duration::from_millis(ms));
+        assert_eq!(
+            partial_view_deadline(now, second_pass, request_deadline(250)),
+            None
+        );
+        assert_eq!(
+            partial_view_deadline(now, second_pass, request_deadline(400)),
+            request_deadline(150)
+        );
+        assert_eq!(
+            partial_view_deadline(now, second_pass, request_deadline(700)),
+            request_deadline(350)
+        );
+        assert_eq!(
+            partial_view_deadline(now, second_pass, None),
+            request_deadline(350)
+        );
+    }
+
+    #[test]
+    fn display_uses_executed_action_without_changing_baseline_deduplication() {
+        let context = BanditContext {
+            top_score: 0.7,
+            margin: 0.01,
+            visibility: 1.0,
+            proposal_quality: 0.9,
+            basket_confidence: 0.0,
+        };
+        let product_id = Uuid::new_v4();
+        let detection = |score, executed_action, propensity| RatedDetection {
+            bbox: [4., 4., 50., 50.],
+            score,
+            area: 2500,
+            embedding: vec![],
+            thumbnail: vec![],
+            class: MatchClass::Ambiguous,
+            candidates: vec![CandidateDisplay {
+                snapshot: CandidateSnapshot {
+                    product_id,
+                    similarity: 0.7,
+                    name: None,
+                    price: 0,
+                    default_unit_id: None,
+                },
+                thumbnail_key: None,
+            }],
+            observation: ProposalObservation {
+                candidates: vec![],
+                presentation: PresentationMetadata {
+                    context,
+                    decision: BanditDecision {
+                        executed_action,
+                        shadow_action: PresentationAction::Ask,
+                        propensity,
+                        feasible_actions: &[PresentationAction::Ask, PresentationAction::Unknown],
+                    },
+                },
+            },
+            mask: None,
+        };
+        let (displayed, suppressed) = arrange_display_order(vec![
+            detection(0.9, PresentationAction::Unknown, 0.01),
+            detection(0.8, PresentationAction::Ask, 0.99),
+        ]);
+        assert_eq!(displayed.len(), 1);
+        assert_eq!(displayed[0].class, MatchClass::Unknown);
+        assert_eq!(
+            displayed[0].observation.presentation.decision.propensity,
+            0.01
+        );
+        assert_eq!(suppressed.len(), 1);
+        assert_eq!(suppressed[0].score, 0.8);
     }
 
     #[tokio::test]
@@ -1525,6 +1668,7 @@ mod tests {
                     }
                 },
             }),
+            &[],
         )
         .await
         .unwrap();
