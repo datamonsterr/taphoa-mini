@@ -1556,8 +1556,8 @@ mod tests {
             basket_confidence: 0.0,
         };
         let product_id = Uuid::new_v4();
-        let detection = |score, executed_action, propensity| RatedDetection {
-            bbox: [4., 4., 50., 50.],
+        let detection = |bbox, mask, score, executed_action, propensity| RatedDetection {
+            bbox,
             score,
             area: 2500,
             embedding: vec![],
@@ -1585,20 +1585,42 @@ mod tests {
                     },
                 },
             },
-            mask: None,
+            mask,
         };
-        let (displayed, suppressed) = arrange_display_order(vec![
-            detection(0.9, PresentationAction::Unknown, 0.01),
-            detection(0.8, PresentationAction::Ask, 0.99),
-        ]);
-        assert_eq!(displayed.len(), 1);
-        assert_eq!(displayed[0].class, MatchClass::Unknown);
-        assert_eq!(
-            displayed[0].observation.presentation.decision.propensity,
-            0.01
-        );
-        assert_eq!(suppressed.len(), 1);
-        assert_eq!(suppressed[0].score, 0.8);
+        let mask = |foreground: fn(u32, u32) -> bool| {
+            Some(GrayImage::from_fn(13, 10, |x, y| {
+                image::Luma([u8::from(foreground(x, y))])
+            }))
+        };
+        let outer = [0., 0., 10., 10.];
+        for (scenario, second, first_mask, second_mask) in [
+            ("box-only overlap", outer, None, None),
+            (
+                "containment with disjoint masks",
+                [2., 2., 2., 2.],
+                mask(|x, y| x < 10 && (x == 0 || x == 9 || y == 0 || y == 9)),
+                mask(|x, y| (2..4).contains(&x) && (2..4).contains(&y)),
+            ),
+            (
+                "mask overlap alone",
+                [7., 0., 6., 10.],
+                mask(|x, y| (7..10).contains(&x) || (x == 0 && y == 0)),
+                mask(|x, y| (7..10).contains(&x) || (x == 12 && y == 0)),
+            ),
+        ] {
+            let (displayed, suppressed) = arrange_display_order(vec![
+                detection(outer, first_mask, 0.9, PresentationAction::Unknown, 0.01),
+                detection(second, second_mask, 0.8, PresentationAction::Ask, 0.99),
+            ]);
+            assert_eq!(displayed.len(), 1, "{scenario}");
+            assert_eq!(displayed[0].class, MatchClass::Unknown, "{scenario}");
+            assert_eq!(
+                displayed[0].observation.presentation.decision.propensity, 0.01,
+                "{scenario}"
+            );
+            assert_eq!(suppressed.len(), 1, "{scenario}");
+            assert_eq!(suppressed[0].bbox, second, "{scenario}");
+        }
     }
 
     #[tokio::test]

@@ -1,7 +1,5 @@
 use super::*;
-use taphoa_api::recognition::reranker::{
-    PolicyEvaluation, RerankerWeights, evaluate_replay_gate, publish_policy, rollback_store_policy,
-};
+use taphoa_api::recognition::reranker::rollback_store_policy;
 use taphoa_recognition::{MaskedSegment, SegmentError, Segmenter, work::WorkControl};
 
 struct MaskSegmenter(Vec<MaskedSegment>);
@@ -74,39 +72,24 @@ async fn scan_records_active_canary_action_and_rollback_restores_shadow() {
     let pool = state.postgres.unwrap();
     let (store_id, member_id, token) = create_store(&app).await;
     seed_products(&pool, store_id, member_id, &index).await;
-    let mut tx = pool.begin().await.unwrap();
-    let eligible = PolicyEvaluation {
-        replay_gate: evaluate_replay_gate(0.9, 0.9, 0, 0.0),
-        shadow_only: false,
-    };
-    let weights = RerankerWeights::global_prior();
-    let baseline = publish_policy(
-        &mut tx,
-        store_id,
-        "colour@1",
-        None,
-        &weights,
-        &json!({}),
-        &json!({}),
-        None,
-        &eligible,
+    let (baseline, canary): (i64, i64) = sqlx::query_as(
+        "WITH baseline AS (
+             INSERT INTO recognition_policies (store_id, model_key, gates, bandit_config)
+             VALUES ($1, 'colour@1', '{}', '{}') RETURNING id
+         ), canary AS (
+             INSERT INTO recognition_policies (store_id, model_key, parent_policy_id, gates, bandit_config)
+             SELECT $1, 'colour@1', id, '{}', $2 FROM baseline RETURNING id
+         ), active AS (
+             INSERT INTO recognition_store_state (store_id, model_key, policy_id)
+             SELECT $1, 'colour@1', id FROM canary RETURNING policy_id
+         )
+         SELECT baseline.id, active.policy_id FROM baseline CROSS JOIN active",
     )
+    .bind(store_id)
+    .bind(json!({"mode": "canary", "max_explore_rate": 0.01}))
+    .fetch_one(&pool)
     .await
     .unwrap();
-    let canary = publish_policy(
-        &mut tx,
-        store_id,
-        "colour@1",
-        Some(baseline),
-        &weights,
-        &json!({}),
-        &json!({"mode": "canary", "max_explore_rate": 0.01}),
-        None,
-        &eligible,
-    )
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
 
     let photo = draw_photo();
     let (status, scan, _) = post_scan(&app, &token, Some(&photo), &[]).await;
