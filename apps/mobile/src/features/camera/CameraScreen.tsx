@@ -78,6 +78,9 @@ export function CameraScreen({
   onFeedbackEdit,
 }: Pick<LiveCameraScreenProps, 'onFeedbackEdit'> & { live?: string } = {}) {
   const params = useLocalSearchParams<SearchParams>();
+  if (params.entry === 'receipt' || params.mode === 'receipt') {
+    return <LegacyCameraScreen searchParams={params} />;
+  }
   if (liveCameraEnabled(live ?? params.live)) {
     return (
       <LiveCameraScreen

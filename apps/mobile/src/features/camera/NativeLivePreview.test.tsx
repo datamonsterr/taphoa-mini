@@ -19,6 +19,7 @@ const mockFrame = {
   height: 96,
   orientation: 'left',
   isMirrored: false,
+  isPlanar: false,
 };
 let mockOnFrame: (frame: typeof mockFrame) => void;
 const mockScan = jest.fn(() => ({
@@ -151,17 +152,75 @@ test('object detection is opt-in, throttles on frame time and yields to code mod
       { trackingId: null, box: { x: 0.5, y: 0.25, width: 0.25, height: 0.25 } },
     ],
     1_000,
+    undefined,
     { width: 96, height: 128 },
   );
-  expect(onObjects).toHaveBeenNthCalledWith(2, expect.any(Array), 1_250, {
-    width: 96,
-    height: 128,
-  });
+  expect(onObjects).toHaveBeenNthCalledWith(
+    2,
+    expect.any(Array),
+    1_250,
+    undefined,
+    { width: 96, height: 128 },
+  );
 
   await rerender(<Harness codeMode objectDetection onObjects={onObjects} />);
   mockOnFrame({ ...mockFrame, timestamp: 1_500 * timestampPerMs });
   expect(detectObjects).toHaveBeenCalledTimes(2);
   expect(dispose).toHaveBeenCalledTimes(1);
+});
+
+test('forwards sharpness from the Y plane before releasing the frame', async () => {
+  jest.mocked(createObjectDetector).mockReturnValueOnce({
+    detectObjects: () => [
+      { trackingId: 7, x: 0, y: 0, width: 128, height: 96 },
+    ],
+    dispose: jest.fn(),
+    name: 'ObjectDetector',
+    equals: jest.fn(),
+    toString: () => 'ObjectDetector',
+  });
+  const bytesPerRow = 132;
+  const pixels = new Uint8Array(bytesPerRow * 96).fill(82);
+  const dispose = jest.fn();
+  const onObjects = jest.fn(() => {
+    expect(dispose).toHaveBeenCalledTimes(onObjects.mock.calls.length - 1);
+  });
+  await render(
+    <Harness codeMode={false} objectDetection onObjects={onObjects} />,
+  );
+  const frame = {
+    ...mockFrame,
+    dispose,
+    isPlanar: true,
+    getPlanes: () => [
+      {
+        isValid: true,
+        width: 128,
+        height: 96,
+        bytesPerRow,
+        getPixelBuffer: () => pixels.buffer,
+      },
+    ],
+  };
+  mockOnFrame(frame);
+  for (let i = 1; i < pixels.length; i += 2) pixels[i] = 220;
+  mockOnFrame({ ...frame, timestamp: 1_125 * timestampPerMs });
+  const size = { width: 96, height: 128 };
+  expect(onObjects).toHaveBeenNthCalledWith(
+    1,
+    expect.any(Array),
+    1000,
+    0,
+    size,
+  );
+  expect(onObjects).toHaveBeenNthCalledWith(
+    2,
+    expect.any(Array),
+    1125,
+    1,
+    size,
+  );
+  expect(dispose).toHaveBeenCalledTimes(2);
 });
 
 test('video worklet delivers Y thumbnails and upright size before releasing the frame', async () => {

@@ -12,9 +12,17 @@ import type { DraftProduct } from '../voice/draft';
 import type { ClientFeedbackEvent } from './liveMode';
 
 export type SegmentedCartItem = CartLine;
+export type PendingCartDetection = {
+  id: string;
+  scanId: string;
+  cropUri?: string;
+  alternatives: DraftProduct[];
+};
 
 type Props = {
   items: SegmentedCartItem[];
+  pending?: PendingCartDetection[];
+  onConfirm?: (detection: PendingCartDetection, product: DraftProduct) => void;
   listening?: boolean;
   onSwap: (item: SegmentedCartItem, product: DraftProduct) => void;
   onRequestSwap?: (item: SegmentedCartItem) => void;
@@ -25,6 +33,8 @@ type Props = {
 
 export const SegmentedCartList = memo(function SegmentedCartList({
   items,
+  pending,
+  onConfirm,
   listening,
   onSwap,
   onRequestSwap,
@@ -40,6 +50,35 @@ export const SegmentedCartList = memo(function SegmentedCartList({
       data={items}
       keyExtractor={cartLineKey}
       keyboardShouldPersistTaps="handled"
+      ListHeaderComponent={
+        pending?.length ? (
+          <>
+            {pending.map((detection) => (
+              <View key={detection.id} style={styles.item}>
+                <View style={styles.info}>
+                  <LineThumb uri={detection.cropUri} dimension={40} />
+                  <Text style={styles.name}>Chọn sản phẩm để thêm</Text>
+                </View>
+                <View style={styles.alternatives}>
+                  {detection.alternatives.map((product) => (
+                    <Pressable
+                      key={product.id}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Thêm ${product.name}, ${formatVnd(product.price)}`}
+                      style={styles.chip}
+                      onPress={() => onConfirm?.(detection, product)}
+                    >
+                      <Text style={styles.chipLabel}>
+                        {product.name} · {formatVnd(product.price)}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+            ))}
+          </>
+        ) : undefined
+      }
       ListEmptyComponent={
         <Text style={styles.empty}>
           {listening ? 'Đang chờ sản phẩm…' : 'Giỏ hàng trống'}
@@ -129,7 +168,8 @@ export const SegmentedCartList = memo(function SegmentedCartList({
                 onPress={() => {
                   if (openKey === key) setOpenKey(undefined);
                   onRemove(item);
-                  emit({ type: 'remove_fp' });
+                  if (item.scanId && item.detectionId)
+                    emit({ type: 'remove_fp' });
                 }}
               >
                 <Icon icon={Trash2} size={17} color={colors.danger} />

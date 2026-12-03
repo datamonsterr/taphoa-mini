@@ -14,8 +14,10 @@ export type AutoCaptureFrame = {
 type Options = {
   enabled: boolean;
   onCapture: () => void | false | Promise<void | false>;
+  onSceneCleared?: () => void;
   stabilityMs?: number;
   minStableFrames?: number;
+  minAbsentFrames?: number;
   cooldownMs?: number;
   sharpnessFloor?: number;
   motionThreshold?: number;
@@ -28,6 +30,7 @@ type Progress = { status: Status; stableProgress: number };
 export const AUTO_CAPTURE_DEFAULTS = {
   stabilityMs: 650,
   minStableFrames: 3,
+  minAbsentFrames: 3,
   cooldownMs: 2500,
   sharpnessFloor: 0.15,
   motionThreshold: 0.045,
@@ -157,6 +160,7 @@ export function useAutoCapture(options: Options) {
   const mounted = useRef(true);
   const window = useRef<StableWindow | null>(null);
   const captured = useRef<DetectedObject[] | null>(null);
+  const absentFrames = useRef(0);
   const pending = useRef(false);
   const sceneGeneration = useRef(0);
   const cooldownUntil = useRef(0);
@@ -176,6 +180,7 @@ export function useAutoCapture(options: Options) {
     config.current = options;
     if (!options.enabled) {
       window.current = null;
+      absentFrames.current = 0;
       if (!pending.current && Date.now() >= cooldownUntil.current)
         publish('idle', 0);
     }
@@ -192,6 +197,7 @@ export function useAutoCapture(options: Options) {
     sceneGeneration.current += 1;
     captured.current = null;
     window.current = null;
+    absentFrames.current = 0;
     if (!pending.current && Date.now() >= cooldownUntil.current)
       publish('idle', 0);
   }, [publish]);
@@ -199,29 +205,42 @@ export function useAutoCapture(options: Options) {
   const onFrame = useCallback(
     (frame: AutoCaptureFrame) => {
       const active = config.current;
-      if (!active.enabled || pending.current) return;
+      if (!active.enabled) return;
       const {
         stabilityMs = AUTO_CAPTURE_DEFAULTS.stabilityMs,
         minStableFrames = AUTO_CAPTURE_DEFAULTS.minStableFrames,
+        minAbsentFrames = AUTO_CAPTURE_DEFAULTS.minAbsentFrames,
         cooldownMs = AUTO_CAPTURE_DEFAULTS.cooldownMs,
         sharpnessFloor = AUTO_CAPTURE_DEFAULTS.sharpnessFloor,
         motionThreshold = AUTO_CAPTURE_DEFAULTS.motionThreshold,
         sceneChangeThreshold = AUTO_CAPTURE_DEFAULTS.sceneChangeThreshold,
       } = active;
       const cooling = Date.now() < cooldownUntil.current;
+      if (!frame.objects.length && Number.isFinite(frame.timestampMs)) {
+        window.current = null;
+        absentFrames.current += 1;
+        if (absentFrames.current === minAbsentFrames) {
+          sceneGeneration.current += 1;
+          captured.current = null;
+          active.onSceneCleared?.();
+        }
+        if (!pending.current) publish(cooling ? 'cooldown' : 'idle', 0);
+        return;
+      }
+      absentFrames.current = 0;
+      if (pending.current) return;
       if (!reliable(frame, sharpnessFloor)) {
         window.current = null;
         publish(cooling ? 'cooldown' : 'idle', 0);
         return;
       }
-      if (captured.current) {
-        if (
-          !sceneChanged(captured.current, frame.objects, sceneChangeThreshold)
-        ) {
-          publish(cooling ? 'cooldown' : 'idle', 0);
-          return;
-        }
-        captured.current = null;
+      if (
+        captured.current &&
+        !sceneChanged(captured.current, frame.objects, sceneChangeThreshold)
+      ) {
+        window.current = null;
+        publish(cooling ? 'cooldown' : 'idle', 0);
+        return;
       }
 
       const stable = advanceStability(

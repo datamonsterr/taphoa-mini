@@ -1,6 +1,7 @@
 import { waitFor } from '@testing-library/react-native';
 import { onlineManager } from '@tanstack/react-query';
 import { createAudioPlayer } from 'expo-audio';
+import { File } from 'expo-file-system';
 import * as Speech from 'expo-speech';
 import { Platform } from 'react-native';
 
@@ -10,13 +11,27 @@ import { speakVietnamese, stopSpeech } from './speech';
 
 const mockWrite = jest.fn().mockResolvedValue(undefined);
 const mockDelete = jest.fn();
+const mockDeleteDirectory = jest.fn();
+const mockCreateDirectory = jest.fn();
+const mockList = jest.fn().mockReturnValue([]);
 jest.mock('expo-file-system', () => ({
-  Paths: { cache: 'file:///cache' },
+  Paths: { cache: { uri: 'file:///cache', list: () => mockList() } },
+  Directory: class {
+    readonly exists = true;
+    readonly uri: string;
+    constructor(parent: { uri: string }, name: string) {
+      this.uri = `${parent.uri}/${name}`;
+    }
+    create = mockCreateDirectory;
+    delete = mockDeleteDirectory;
+  },
   File: class {
     readonly exists = true;
     readonly uri: string;
-    constructor(parent: string, name: string) {
-      this.uri = `${parent}/${name}`;
+    readonly name: string;
+    constructor(parent: string | { uri: string }, name: string) {
+      this.name = name;
+      this.uri = `${typeof parent === 'string' ? parent : parent.uri}/${name}`;
     }
     write = mockWrite;
     delete = mockDelete;
@@ -59,7 +74,16 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-test('requests authenticated Vietnamese MP3 and immediately reuses cached native audio', async () => {
+test('prunes leftover native audio once, then stores and reuses MP3s in the dedicated cache', async () => {
+  const legacy = new File(
+    'file:///cache',
+    'tts-019ae71c-b900-7d54-9584-0ff423bd7bee.mp3',
+  );
+  const unrelated = new File('file:///cache', 'receipt.jpg');
+  mockList.mockReturnValueOnce([legacy, unrelated]);
+  mockDelete.mockImplementationOnce(() => {
+    throw new Error('already evicted');
+  });
   const phrase = 'Tổng cộng mười hai nghìn đồng';
   speakVietnamese(phrase);
   await waitFor(() => expect(player()?.play).toHaveBeenCalledTimes(1));
@@ -69,9 +93,16 @@ test('requests authenticated Vietnamese MP3 and immediately reuses cached native
   expect(request.headers.get('Authorization')).toBe('Bearer tts-test-token');
   expect(request.headers.get('X-Store-Id')).toBe('store-tts');
   expect(await request.json()).toMatchObject({ text: phrase, language: 'vi' });
+  expect(mockDeleteDirectory).toHaveBeenCalledTimes(1);
+  expect(mockCreateDirectory).toHaveBeenCalledWith({ idempotent: true });
+  expect(mockDelete).toHaveBeenCalledTimes(1);
+  expect(mockDelete.mock.contexts[0]).toBe(legacy);
+  expect(mockDeleteDirectory.mock.invocationCallOrder[0]).toBeLessThan(
+    mockWrite.mock.invocationCallOrder[0]!,
+  );
   expect(mockWrite).toHaveBeenCalledTimes(1);
   expect(mockedPlayer).toHaveBeenCalledWith(
-    expect.stringMatching(/^file:\/\/\/cache\/.+\.mp3$/),
+    expect.stringMatching(/^file:\/\/\/cache\/tts-cache\/.+\.mp3$/),
   );
   const first = player();
 
@@ -79,6 +110,8 @@ test('requests authenticated Vietnamese MP3 and immediately reuses cached native
   expect(player()?.play).toHaveBeenCalledTimes(1);
   expect(player()).not.toBe(first);
   expect(mockedPlayer.mock.calls[1]).toEqual(mockedPlayer.mock.calls[0]);
+  expect(mockDeleteDirectory).toHaveBeenCalledTimes(1);
+  expect(mockList).toHaveBeenCalledTimes(1);
   expect(transport).toHaveBeenCalledTimes(1);
   expect(Speech.speak).not.toHaveBeenCalled();
   expect(first?.pause).toHaveBeenCalled();
@@ -100,7 +133,7 @@ test.each(['offline', 'feature flag', 'unconfigured'] as const)(
   },
 );
 
-test('429 uses device speech and suppresses fresh requests until Retry-After has elapsed', async () => {
+test('429 only suppresses requests at least as long as the rejected phrase until Retry-After', async () => {
   const now = jest.spyOn(Date, 'now').mockReturnValue(1000000);
   transport.mockResolvedValueOnce(
     new Response(null, {
@@ -114,16 +147,48 @@ test('429 uses device speech and suppresses fresh requests until Retry-After has
       language: 'vi-VN',
     }),
   );
+  speakVietnamese('Năm đồng');
+  await waitFor(() => expect(player()?.play).toHaveBeenCalled());
+  expect(transport).toHaveBeenCalledTimes(2);
   now.mockReturnValue(1001999);
+  speakVietnamese('Đã đủ hạn mức');
+  expect(Speech.speak).toHaveBeenCalledTimes(2);
   speakVietnamese('Trong thời gian đợi');
   expect(Speech.speak).toHaveBeenLastCalledWith('Trong thời gian đợi', {
     language: 'vi-VN',
   });
-  expect(transport).toHaveBeenCalledTimes(1);
-  now.mockReturnValue(1002000);
-  speakVietnamese('Có thể thử lại');
-  await waitFor(() => expect(player()?.play).toHaveBeenCalled());
   expect(transport).toHaveBeenCalledTimes(2);
+  now.mockReturnValue(1002000);
+  speakVietnamese('Trong thời gian đợi');
+  await waitFor(() => expect(mockedPlayer).toHaveBeenCalledTimes(2));
+  expect(transport).toHaveBeenCalledTimes(3);
+});
+
+test('a shorter cooldown leaves a longer phrase blocked until its own expiry', async () => {
+  const long = 'Đã đủ hạn mức';
+  const short = 'Năm nghìn';
+  const now = jest.spyOn(Date, 'now').mockReturnValue(2000000);
+  for (const seconds of ['10', '2']) {
+    transport.mockResolvedValueOnce(
+      new Response(null, { status: 429, headers: { 'Retry-After': seconds } }),
+    );
+  }
+  speakVietnamese(long);
+  await waitFor(() => expect(Speech.speak).toHaveBeenCalledTimes(1));
+  speakVietnamese(short);
+  await waitFor(() => expect(Speech.speak).toHaveBeenCalledTimes(2));
+
+  now.mockReturnValue(2002000);
+  speakVietnamese(short);
+  await waitFor(() => expect(mockedPlayer).toHaveBeenCalledTimes(1));
+  speakVietnamese(long);
+  expect(Speech.speak).toHaveBeenCalledTimes(3);
+  expect(transport).toHaveBeenCalledTimes(3);
+
+  now.mockReturnValue(2010000);
+  speakVietnamese(long);
+  await waitFor(() => expect(mockedPlayer).toHaveBeenCalledTimes(2));
+  expect(transport).toHaveBeenCalledTimes(4);
 });
 
 test.each([503, 200])(

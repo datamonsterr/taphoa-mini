@@ -27,6 +27,7 @@ import {
   useObjectDetector,
   type DetectedObject,
 } from './vision/objectDetection';
+import { frameSharpness } from './vision/frameSharpness';
 import { addDetectionLuma } from './videoEnroll/yPlane';
 import type { CameraVideoFrame } from './videoEnroll/useVideoKeyframes';
 
@@ -38,6 +39,7 @@ export type ObjectDetectionProps = {
   onObjects?: (
     objects: DetectedObject[],
     timestampMs: number,
+    sharpness: number | undefined,
     size: Size,
   ) => void;
   /** Warm the detector while the seller lines up the product before pressing the shutter. */
@@ -100,9 +102,14 @@ export function NativeLivePreview({
     onVideoFrameRef.current = onVideoFrame;
   }, [onObjects, onVideoFrame]);
   const deliverObjects = useCallback(
-    (objects: DetectedObject[], timestampMs: number, size: Size) => {
+    (
+      objects: DetectedObject[],
+      timestampMs: number,
+      sharpness: number | undefined,
+      size: Size,
+    ) => {
       if (objectsEnabled.getBlocking()) {
-        onObjectsRef.current?.(objects, timestampMs, size);
+        onObjectsRef.current?.(objects, timestampMs, sharpness, size);
       }
     },
     [objectsEnabled],
@@ -143,7 +150,16 @@ export function NativeLivePreview({
               });
             }
             if (reportObjects) {
-              scheduleOnRN(deliverObjects, objects, timestampMs, size);
+              const sharpness = objects.length
+                ? frameSharpness(frame)
+                : undefined;
+              scheduleOnRN(
+                deliverObjects,
+                objects,
+                timestampMs,
+                sharpness,
+                size,
+              );
             }
           } catch (error) {
             console.warn('Camera object detection failed', error);

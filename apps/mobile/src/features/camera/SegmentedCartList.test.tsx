@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react-native';
 
-import { SegmentedCartList } from './SegmentedCartList';
+import { SegmentedCartList, type SegmentedCartItem } from './SegmentedCartList';
 import { liveCameraEnabled } from './liveMode';
 
 const tea = {
@@ -22,7 +22,7 @@ const item = {
   alternatives: [tea],
 };
 
-async function setup(items = [item]) {
+async function setup(items: SegmentedCartItem[] = [item]) {
   const edits = {
     onSwap: jest.fn(),
     onSetQty: jest.fn(),
@@ -43,6 +43,21 @@ test('shows the segmented crop, product, quantity and line price', async () => {
   expect(screen.getByText('2')).toBeOnTheScreen();
   expect(screen.getByText('24.000đ')).toBeOnTheScreen();
 });
+
+test.each([
+  { scanId: undefined, detectionId: undefined },
+  { scanId: 'scan', detectionId: undefined },
+  { scanId: undefined, detectionId: 'finding' },
+])(
+  'removes items without full scan context without emitting remove_fp',
+  async (context) => {
+    const manual = { ...item, ...context, manual: true };
+    const { onRemove, onFeedbackEdit } = await setup([manual]);
+    await fireEvent.press(screen.getByRole('button', { name: 'Xóa Coca' }));
+    expect(onRemove).toHaveBeenCalledWith(manual);
+    expect(onFeedbackEdit).not.toHaveBeenCalled();
+  },
+);
 
 test('opens inline alternatives and emits scan context when an alternative is chosen', async () => {
   const { onSwap, onFeedbackEdit, onRequestSwap } = await setup();

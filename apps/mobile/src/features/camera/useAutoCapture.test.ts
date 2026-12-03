@@ -61,6 +61,8 @@ test('requires three nonempty stable frames spanning 650 ms while enabled', asyn
 
 test('movement and low sharpness each restart the stable window', async () => {
   const { send, onCapture } = await setup();
+  await send(frame(0, 0.2, 0), frame(325, 0.2, 0.01), frame(650, 0.2, 0.1));
+  expect(onCapture).not.toHaveBeenCalled();
   await send(frame(0), frame(350), frame(650, 0.4), frame(800, 0.4, 0.1));
   await send(frame(900, 0.4, 0.15), frame(1200, 0.4, 0.3), frame(1549, 0.4));
   expect(onCapture).not.toHaveBeenCalled();
@@ -107,15 +109,36 @@ test('same scene and slight drift stay blocked, displacement or reset re-arms ca
   expect(onCapture).toHaveBeenCalledTimes(3);
 });
 
-test('removed objects re-arm the same scene and failed captures can be retried', async () => {
+test('failed captures can be retried', async () => {
   const onCapture = jest.fn().mockRejectedValueOnce(new Error('scan failed'));
   const { send } = await setup(onCapture);
   await send(frame(0), frame(325), frame(650));
   await act(async () => jest.advanceTimersByTime(2500));
   await send(frame(3150), frame(3475), frame(3800));
   expect(onCapture).toHaveBeenCalledTimes(2);
+});
+
+test('only sustained absence re-arms the same scene after cooldown', async () => {
+  const { send, onCapture } = await setup();
+  await send(frame(0), frame(325), frame(650));
   await send({ objects: [], timestampMs: 4000 });
   await act(async () => jest.advanceTimersByTime(2500));
   await send(frame(6300), frame(6625), frame(6950));
-  expect(onCapture).toHaveBeenCalledTimes(3);
+  expect(onCapture).toHaveBeenCalledTimes(1);
+
+  await send(
+    { objects: [], timestampMs: 7000 },
+    { objects: [], timestampMs: 7150 },
+    { objects: [], timestampMs: 7300 },
+  );
+  await send(frame(7500), frame(7825), frame(8150));
+  expect(onCapture).toHaveBeenCalledTimes(2);
+});
+
+test('a transient different scene leaves the accepted scene blocked', async () => {
+  const { send, onCapture } = await setup();
+  await send(frame(0), frame(325), frame(650));
+  await act(async () => jest.advanceTimersByTime(2500));
+  await send(frame(3150, 0.55), frame(3300), frame(3625), frame(3950));
+  expect(onCapture).toHaveBeenCalledTimes(1);
 });

@@ -13,6 +13,8 @@ export type UseVoiceInputOptions = {
   language: Language;
   /** Called with the running transcript (finished segments plus the current partial). */
   onPartial?: (text: string) => void;
+  /** Called for each finalized utterance while recognition is still running. */
+  onUtterance?: (text: string) => void;
   /** Called once per hold with the final transcript, only when it is not empty. */
   onFinal: (text: string) => void;
 };
@@ -88,6 +90,7 @@ function useSpeechEvent<K extends keyof SpeechEvents>(
 export function useVoiceInput({
   language,
   onPartial,
+  onUtterance,
   onFinal,
 }: UseVoiceInputOptions): VoiceInput {
   const speech = getSpeechModule();
@@ -96,9 +99,9 @@ export function useVoiceInput({
   const [partial, setPartial] = useState('');
   const [error, setError] = useState<VoiceError | null>(null);
 
-  const callbacks = useRef({ onPartial, onFinal });
+  const callbacks = useRef({ onPartial, onUtterance, onFinal });
   useEffect(() => {
-    callbacks.current = { onPartial, onFinal };
+    callbacks.current = { onPartial, onUtterance, onFinal };
   });
 
   /** True from `start()` until the hold ends; lets a quick release beat the permission prompt. */
@@ -107,6 +110,9 @@ export function useVoiceInput({
   const starting = useRef(false);
   /** True while a recognition session is live (between `module.start` and `end`). */
   const active = useRef(false);
+  const aborting = useRef<{ ended: Promise<void>; finish: () => void } | null>(
+    null,
+  );
   const permitted = useRef(false);
   const locale = useRef<VoiceLocale>('vi-VN');
   const startedAt = useRef(0);
@@ -162,6 +168,8 @@ export function useVoiceInput({
     if (event.isFinal) {
       committed.current = join(committed.current, text);
       current.current = '';
+      if (text && failure.current === null)
+        callbacks.current.onUtterance?.(text);
     } else {
       current.current = text;
     }
@@ -188,6 +196,11 @@ export function useVoiceInput({
   });
 
   useSpeechEvent(speech, 'end', () => {
+    if (aborting.current) {
+      aborting.current.finish();
+      aborting.current = null;
+      return;
+    }
     if (!active.current) return;
     if (retryNetwork.current) {
       retryNetwork.current = false;
@@ -218,6 +231,9 @@ export function useVoiceInput({
     if (starting.current) return;
     starting.current = true;
     try {
+      // Native events have no session ID. Drain the canceled session before starting another.
+      if (aborting.current) await aborting.current.ended;
+      if (!holding.current) return;
       setError(null);
       if (!permitted.current) {
         let granted = false;
@@ -260,11 +276,25 @@ export function useVoiceInput({
   const cancel = useCallback(() => {
     const wasActive = active.current;
     reset();
-    if (wasActive) speech?.abort();
+    if (wasActive && speech) {
+      let finish!: () => void;
+      const ended = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      aborting.current = { ended, finish };
+      try {
+        speech.abort();
+      } catch {
+        aborting.current = null;
+        finish();
+      }
+    }
   }, [reset, speech]);
 
   useEffect(
     () => () => {
+      holding.current = false;
+      aborting.current?.finish();
       if (active.current) speech?.abort();
     },
     [speech],

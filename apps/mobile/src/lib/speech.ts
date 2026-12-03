@@ -1,6 +1,6 @@
 import { onlineManager } from '@tanstack/react-query';
 import { createAudioPlayer } from 'expo-audio';
-import { File, Paths } from 'expo-file-system';
+import { Directory, File, Paths } from 'expo-file-system';
 import * as Speech from 'expo-speech';
 import { Platform } from 'react-native';
 
@@ -11,8 +11,10 @@ import { newUuid } from './uuid';
 
 const CACHE_LIMIT = 24;
 type CachedAudio = { uri: string; file?: File };
+type Cooldown = { until: number; minBlockedLength: number };
 const cache = new Map<string, CachedAudio>();
-const cooldowns = new Map<string, number>();
+const cooldowns = new Map<string, Cooldown[]>();
+let nativeCache: Directory | undefined;
 let generation = 0;
 let pending: AbortController | undefined;
 let releasePlayer: (() => void) | undefined;
@@ -55,6 +57,31 @@ export function stopSpeech(): void {
   void Speech.stop().catch(() => {});
 }
 
+function nativeCacheDirectory() {
+  if (!nativeCache) {
+    const root = Paths.cache;
+    nativeCache = new Directory(root, 'tts-cache');
+    try {
+      if (nativeCache.exists) nativeCache.delete();
+    } catch {
+      // Cleanup must not prevent writing new audio to an accessible cache.
+    }
+    try {
+      for (const entry of root.list()) {
+        if (
+          entry instanceof File &&
+          /^tts-[\da-f-]{36}\.mp3$/i.test(entry.name)
+        )
+          discard({ uri: entry.uri, file: entry });
+      }
+    } catch {
+      // Older versions stored temporary audio directly in Paths.cache.
+    }
+  }
+  nativeCache.create({ idempotent: true });
+  return nativeCache;
+}
+
 async function cacheAudio(response: Response): Promise<CachedAudio> {
   if (Platform.OS === 'web') {
     const blob = await response.blob();
@@ -64,7 +91,7 @@ async function cacheAudio(response: Response): Promise<CachedAudio> {
 
   const bytes = await response.arrayBuffer();
   if (!bytes.byteLength) throw new Error('Empty speech audio');
-  const file = new File(Paths.cache, `tts-${newUuid()}.mp3`);
+  const file = new File(nativeCacheDirectory(), `tts-${newUuid()}.mp3`);
   const audio = { uri: file.uri, file };
   try {
     await file.write(bytes);
@@ -173,12 +200,19 @@ export function speakVietnamese(text: string): void {
     dropCached(key);
   }
 
-  const cooldownUntil = cooldowns.get(storeId);
-  if (cooldownUntil && cooldownUntil > Date.now()) {
+  const length = [...text].length;
+  const now = Date.now();
+  const activeCooldowns = (cooldowns.get(storeId) ?? []).filter(
+    ({ until }) => until > now,
+  );
+  if (activeCooldowns.length) cooldowns.set(storeId, activeCooldowns);
+  else cooldowns.delete(storeId);
+  if (
+    activeCooldowns.some(({ minBlockedLength }) => length >= minBlockedLength)
+  ) {
     device();
     return;
   }
-  cooldowns.delete(storeId);
 
   const controller = new AbortController();
   pending = controller;
@@ -188,10 +222,15 @@ export function speakVietnamese(text: string): void {
       if (mine !== generation) return;
       if (response.status === 429) {
         const header = response.headers.get('Retry-After');
-        const until = retryAfterMs(response);
-        const date = header ? Date.parse(header) : NaN;
-        if (until !== undefined) cooldowns.set(storeId, Date.now() + until);
-        else if (Number.isFinite(date)) cooldowns.set(storeId, date);
+        const delay = retryAfterMs(response);
+        const until =
+          delay === undefined ? Date.parse(header ?? '') : Date.now() + delay;
+        if (until > Date.now()) {
+          cooldowns.set(storeId, [
+            ...activeCooldowns.filter((cooldown) => cooldown.until > until),
+            { until, minBlockedLength: length },
+          ]);
+        }
       }
       if (
         !response.ok ||

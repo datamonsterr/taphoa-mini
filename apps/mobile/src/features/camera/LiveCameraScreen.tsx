@@ -11,6 +11,7 @@ import { useCanEnroll } from '@/features/auth/useMembership';
 import { useWarmRecognition } from '@/features/recognition/useWarmRecognition';
 import { useUploadImage } from '@/lib/api';
 import { createScan } from '@/lib/api/images';
+import type { Detection } from '@/lib/api/types';
 import { mapBox, type Size } from '@/lib/bbox';
 import { useT } from '@/lib/i18n';
 import { cartLineKey, useCartStore, type CartLine } from '@/stores/cart';
@@ -37,7 +38,10 @@ import { parseNamePrice } from './oneTrip';
 import { PermissionPrompt } from './PermissionPrompt';
 import { selectCurrent, useQuickEnrollStore } from './quickEnroll';
 import { QuickEnrollLayer } from './QuickEnrollLayer';
-import { SegmentedCartList } from './SegmentedCartList';
+import {
+  SegmentedCartList,
+  type PendingCartDetection,
+} from './SegmentedCartList';
 import { strings } from './strings';
 import { useAutoCapture } from './useAutoCapture';
 import { useOneTripCapture } from './useOneTripCapture';
@@ -54,6 +58,14 @@ export type LiveCameraScreenProps = {
 
 type Search = { query: string; item?: CartLine };
 const noop = () => {};
+
+const liveAlternatives = ({ candidates }: Detection, unnamed: string) =>
+  candidates.map((candidate) => ({
+    id: candidate.product_id,
+    name: candidate.name ?? unnamed,
+    price: candidate.price,
+    imageUrl: candidate.thumbnail_url,
+  }));
 
 function swapProduct(item: CartLine, product: DraftProduct) {
   useCartStore.setState((state) => {
@@ -120,6 +132,17 @@ export function LiveCameraScreen({
   }>();
   const [notice, setNotice] = useState('');
   const generation = useRef(0);
+  const sceneCounts = useRef(new Map<string, number>());
+  const pendingRef = useRef<PendingCartDetection[]>([]);
+  const [pending, setPending] = useState<PendingCartDetection[]>([]);
+  const updatePending = useCallback((detections: PendingCartDetection[]) => {
+    pendingRef.current = detections;
+    setPending(detections);
+  }, []);
+  const clearScene = useCallback(() => {
+    sceneCounts.current = new Map();
+    updatePending([]);
+  }, [updatePending]);
 
   const nativeCamera = useNativeCameraEnabled();
   const canDetect = nativeCamera && isNativeObjectDetectorAvailable();
@@ -163,7 +186,11 @@ export function LiveCameraScreen({
   const [search, setSearch] = useState<Search>();
   const language = useSettingsStore((state) => state.language);
   const lines = useCartStore((state) => state.lines);
-  const voicePurpose = useRef<'catalog' | 'enroll'>('catalog');
+  const voicePurpose = useRef<'live' | 'catalog' | 'enroll' | undefined>(
+    undefined,
+  );
+  const searchCatalog = (text: string) =>
+    setSearch((current) => (current?.item ? current : { query: text }));
   const {
     available: voiceAvailable,
     start: startVoice,
@@ -173,12 +200,14 @@ export function LiveCameraScreen({
     listening,
   } = useVoiceInput({
     language,
+    onUtterance: (text) => {
+      if (voicePurpose.current === 'live') searchCatalog(text);
+    },
     onFinal: (text) => {
       if (voicePurpose.current === 'enroll') {
         const values = parseNamePrice(text);
         if (values.name || values.price) setSpoken(values);
-      } else
-        setSearch((current) => (current?.item ? current : { query: text }));
+      } else if (voicePurpose.current === 'catalog') searchCatalog(text);
     },
   });
 
@@ -190,20 +219,6 @@ export function LiveCameraScreen({
     },
     [autoEnabled],
   );
-  useEffect(() => {
-    if (!focused) {
-      cancelVoice();
-      // Do not reopen the microphone or resume capture on return to this route.
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setRequested(false);
-      setHolding(false);
-      setEnrolling(false);
-      setSheetOpen(false);
-      setAddingAngle(false);
-      setFrame(undefined);
-      setSearch(undefined);
-    }
-  }, [focused, cancelVoice]);
   useEffect(() => () => cancelVoice(), [cancelVoice]);
   useEffect(
     () => () => {
@@ -215,6 +230,7 @@ export function LiveCameraScreen({
 
   const capture = useCallback(async () => {
     const mine = generation.current;
+    const previous = sceneCounts.current;
     let uri: string | undefined;
     setNotice('');
     try {
@@ -233,24 +249,39 @@ export function LiveCameraScreen({
       });
       if (mine !== generation.current) return false as const;
       const selected = Object.fromEntries(
-        scan.detections.map(({ id }) => [id, true]),
+        scan.detections.map(({ id, match }) => [id, match === 'matched']),
       );
       const byId = new Map(
         scan.detections.map((detection) => [detection.id, detection]),
       );
       const { add } = useCartStore.getState();
+      const counts = new Map<string, number>();
       for (const line of toCartLines(scan, selected, {}, unnamed)) {
-        const detection = byId.get(line.detectionId!);
+        const count = (counts.get(line.productId) ?? 0) + 1;
+        counts.set(line.productId, count);
+        if (count <= (previous.get(line.productId) ?? 0)) continue;
+        const detection = byId.get(line.detectionId!)!;
         add({
           ...line,
-          cropUri: detection?.crop_url ?? undefined,
-          alternatives: detection?.candidates.map((candidate) => ({
-            id: candidate.product_id,
-            name: candidate.name ?? unnamed,
-            price: candidate.price,
-            imageUrl: candidate.thumbnail_url,
-          })),
+          cropUri: detection.crop_url ?? undefined,
+          alternatives: liveAlternatives(detection, unnamed),
         });
+      }
+      if (sceneCounts.current === previous) {
+        sceneCounts.current = counts;
+        updatePending(
+          scan.detections
+            .filter(
+              ({ match, candidates }) =>
+                match === 'ambiguous' && candidates.length,
+            )
+            .map((detection) => ({
+              id: detection.id,
+              scanId: scan.id,
+              cropUri: detection.crop_url ?? undefined,
+              alternatives: liveAlternatives(detection, unnamed),
+            })),
+        );
       }
     } catch (error) {
       if (mine === generation.current) {
@@ -264,21 +295,45 @@ export function LiveCameraScreen({
     } finally {
       if (uri) discardProbePhoto(uri);
     }
-  }, [unnamed]);
-  const { onFrame, status, stableProgress } = useAutoCapture({
+  }, [unnamed, updatePending]);
+  const { onFrame, status, stableProgress, resetScene } = useAutoCapture({
     enabled: autoEnabled,
     onCapture: capture,
+    onSceneCleared: clearScene,
   });
+  useEffect(() => {
+    if (!focused) {
+      voicePurpose.current = undefined;
+      cancelVoice();
+      // Do not reopen the microphone or resume capture on return to this route.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setRequested(false);
+      setHolding(false);
+      setEnrolling(false);
+      setSheetOpen(false);
+      setAddingAngle(false);
+      setFrame(undefined);
+      setSearch(undefined);
+      resetScene();
+      clearScene();
+    }
+  }, [focused, cancelVoice, resetScene, clearScene]);
   const onObjects = useCallback(
-    (objects: DetectedObject[], timestampMs: number, size: Size) => {
+    (
+      objects: DetectedObject[],
+      timestampMs: number,
+      sharpness: number | undefined,
+      size: Size,
+    ) => {
       setFrame({ objects, size });
-      onFrame({ objects, timestampMs });
+      onFrame({ objects, timestampMs, sharpness });
     },
     [onFrame],
   );
 
   const finishLive = () => {
     generation.current += 1;
+    resetScene();
     setRequested(false);
     setFrame(undefined);
     setNotice('');
@@ -286,10 +341,13 @@ export function LiveCameraScreen({
   const toggleLive = () => {
     if (liveActive) {
       finishLive();
+      voicePurpose.current = undefined;
       stopVoice();
     } else {
+      clearScene();
       setSearch(undefined);
-      voicePurpose.current = 'catalog';
+      cancelVoice();
+      voicePurpose.current = 'live';
       setRequested(true);
       if (voiceAvailable) void startVoice();
     }
@@ -297,8 +355,11 @@ export function LiveCameraScreen({
   const startHold = () => {
     setHolding(true);
     generation.current += 1;
-    voicePurpose.current = canEnroll ? 'enroll' : 'catalog';
-    if (voiceAvailable) void startVoice();
+    if (canEnroll || !liveActive) {
+      cancelVoice();
+      voicePurpose.current = canEnroll ? 'enroll' : 'catalog';
+      if (voiceAvailable) void startVoice();
+    }
     if (!canEnroll) {
       if (!voiceAvailable) setSearch({ query: '' });
       return;
@@ -314,11 +375,12 @@ export function LiveCameraScreen({
   };
   const endHold = () => {
     setHolding(false);
-    stopVoice();
+    if (voicePurpose.current !== 'live') stopVoice();
   };
   const closeEnrollment = () => {
     stopOneTrip();
     cancelCapture();
+    voicePurpose.current = undefined;
     cancelVoice();
     setEnrolling(false);
     setSheetOpen(false);
@@ -327,6 +389,7 @@ export function LiveCameraScreen({
   };
   const pay = () => {
     finishLive();
+    voicePurpose.current = undefined;
     cancelVoice();
     router.push('/pay');
   };
@@ -364,6 +427,40 @@ export function LiveCameraScreen({
   const requestSwap = useCallback((item: CartLine) => {
     setSearch({ query: '', item });
   }, []);
+  const confirmDetection = (
+    detection: PendingCartDetection,
+    product: DraftProduct,
+  ) => {
+    if (!pendingRef.current.includes(detection)) return;
+    updatePending(pendingRef.current.filter((item) => item !== detection));
+    const { scanId, id: detectionId, cropUri, alternatives } = detection;
+    const suggestedProductId = alternatives[0]!.id;
+    sceneCounts.current.set(
+      product.id,
+      (sceneCounts.current.get(product.id) ?? 0) + 1,
+    );
+    useCartStore.getState().add({
+      productId: product.id,
+      name: product.name,
+      price: product.price,
+      imageUrl: product.imageUrl,
+      scanId,
+      detectionId,
+      suggestedProductId,
+      cropUri,
+      alternatives,
+      source: 'multi_photo',
+    });
+    onFeedbackEdit?.({
+      type: 'tap_add',
+      scanId,
+      detectionId,
+      originalProductId: suggestedProductId,
+      selectedProductId: product.id,
+      quantity: 1,
+      source: 'ui_list',
+    });
+  };
 
   const statusText =
     notice ||
@@ -498,6 +595,8 @@ export function LiveCameraScreen({
         ) : (
           <SegmentedCartList
             items={lines}
+            pending={pending}
+            onConfirm={confirmDetection}
             listening={liveActive}
             onSwap={swapProduct}
             onRequestSwap={requestSwap}
