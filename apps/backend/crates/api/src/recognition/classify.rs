@@ -245,7 +245,20 @@ pub fn dedupe_with_masks<T: Clone>(
 ) -> Vec<T> {
     let entries: Vec<(DedupeKey, Option<DedupeMask<'_>>)> = items.iter().map(&key).collect();
     let mut order: Vec<usize> = (0..items.len()).collect();
-    order.sort_by(|&a, &b| entries[b].0.score.total_cmp(&entries[a].0.score));
+    let by_score = |&a: &usize, &b: &usize| {
+        entries[b]
+            .0
+            .score
+            .total_cmp(&entries[a].0.score)
+            .then_with(|| a.cmp(&b))
+    };
+    // Give a baseline match first claim on an overlapping proposal for the same product.
+    let is_matched = |index: usize| entries[index].0.class == MatchClass::Matched;
+    order.sort_unstable_by(|&a, &b| {
+        is_matched(b)
+            .cmp(&is_matched(a))
+            .then_with(|| by_score(&a, &b))
+    });
     let mut kept: Vec<usize> = Vec::new();
     for index in order {
         let (entry, mask) = entries[index];
@@ -269,6 +282,7 @@ pub fn dedupe_with_masks<T: Clone>(
             kept.push(index);
         }
     }
+    kept.sort_unstable_by(by_score);
     kept.into_iter().map(|index| items[index].clone()).collect()
 }
 
