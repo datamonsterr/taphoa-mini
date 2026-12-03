@@ -98,6 +98,11 @@ pub struct VectorHit {
     pub product_id: Uuid,
     pub similarity: f32,
 }
+pub struct ScanSearch {
+    pub(crate) hits: Vec<Vec<VectorHit>>,
+    pub(crate) catalog: crate::recognition::service::ScanCatalog,
+}
+
 #[async_trait]
 pub trait VectorIndex: Send + Sync {
     async fn upsert(
@@ -130,6 +135,23 @@ pub trait VectorIndex: Send + Sync {
             hits.push(self.search(store_id, model, embedding, limit).await?);
         }
         Ok(hits)
+    }
+    /// Postgres can retrieve the candidates, their metadata and the policy snapshot together.
+    async fn search_for_scan(
+        &self,
+        pool: &sqlx::PgPool,
+        store_id: Uuid,
+        model: &str,
+        embeddings: &[&[f32]],
+        limit: usize,
+    ) -> anyhow::Result<ScanSearch> {
+        let hits = self
+            .search_batch(store_id, model, embeddings, limit)
+            .await?;
+        let product_ids = hits.iter().flatten().map(|hit| hit.product_id).collect();
+        let catalog =
+            crate::recognition::service::scan_catalog(pool, store_id, model, product_ids).await?;
+        Ok(ScanSearch { hits, catalog })
     }
     async fn remove_product(&self, store_id: Uuid, product_id: Uuid) -> anyhow::Result<()>;
 }

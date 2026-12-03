@@ -1,14 +1,18 @@
 //! Scan pipeline: blocking segmentation/embedding work, candidate lookups,
 //! persistence and response rendering. Handlers stay thin; nothing here may
 //! block the async runtime or add per-detection database round trips.
-use super::gallery_cache::partial_view_boost;
+use super::{
+    bandit::{BanditContext, BanditDecision, BanditPolicy, PresentationAction},
+    gallery_cache::partial_view_boost,
+    reranker::{self, CandidateFeatures, RerankerWeights, score_candidate},
+};
 use crate::{
     ApiError, AppState,
     auth::Actor,
     images::ImageRow,
     model_holder::ModelLease,
     recognition::classify::{self, DedupeKey, MatchClass},
-    vector::{VectorHit, VectorIndex},
+    vector::{ScanSearch, VectorHit, VectorIndex},
 };
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
@@ -380,8 +384,10 @@ pub(crate) struct RatedDetection {
     pub thumbnail: Vec<u8>,
     pub class: MatchClass,
     pub candidates: Vec<CandidateDisplay>,
+    pub observation: ProposalObservation,
 }
 
+#[derive(Deserialize, sqlx::FromRow)]
 pub(crate) struct ProductInfo {
     pub name: Option<String>,
     pub price: i64,
@@ -389,8 +395,17 @@ pub(crate) struct ProductInfo {
     pub thumbnail_key: Option<String>,
 }
 
-/// One query for every candidate product: name, price, smallest sellable unit
-/// and the primary image object key (data-model 3.3).
+// Both metadata paths use the same archived-product and store boundaries.
+const PRODUCT_INFO_SQL: &str =
+    "SELECT p.id, p.name, p.price, u.unit_id, i.object_key AS thumbnail_key
+     FROM products p
+     LEFT JOIN LATERAL (SELECT pu.id AS unit_id FROM product_units pu
+         WHERE pu.product_id = p.id ORDER BY pu.quantity_in_base LIMIT 1) u ON true
+     LEFT JOIN LATERAL (SELECT pi.image_id FROM product_images pi
+         WHERE pi.product_id = p.id ORDER BY pi.position LIMIT 1) primary_image ON true
+     LEFT JOIN images i ON i.id = primary_image.image_id
+     WHERE p.store_id = $1 AND NOT p.archived";
+
 pub(crate) async fn product_metadata(
     pool: &PgPool,
     store_id: Uuid,
@@ -399,42 +414,104 @@ pub(crate) async fn product_metadata(
     if product_ids.is_empty() {
         return Ok(HashMap::new());
     }
-    type ProductRow = (
-        Uuid,
-        Option<String>,
-        i64,
-        Option<Uuid>,
-        Option<Uuid>,
-        Option<String>,
-    );
-    let rows: Vec<ProductRow> = sqlx::query_as(
-        "SELECT p.id, p.name, p.price, u.unit_id, primary_image.image_id, i.object_key \
-         FROM products p \
-         LEFT JOIN LATERAL (SELECT pu.id AS unit_id FROM product_units pu \
-             WHERE pu.product_id = p.id ORDER BY pu.quantity_in_base LIMIT 1) u ON true \
-         LEFT JOIN LATERAL (SELECT pi.image_id FROM product_images pi \
-             WHERE pi.product_id = p.id ORDER BY pi.position LIMIT 1) primary_image ON true \
-         LEFT JOIN images i ON i.id = primary_image.image_id \
-         WHERE p.store_id = $1 AND NOT p.archived AND p.id = ANY($2)",
-    )
+    let sql = sqlx::AssertSqlSafe(format!("{PRODUCT_INFO_SQL} AND p.id = ANY($2)"));
+    let rows: Vec<ScanProduct> = sqlx::query_as(sql)
+        .bind(store_id)
+        .bind(product_ids)
+        .fetch_all(pool)
+        .await?;
+    Ok(rows.into_iter().map(|row| (row.id, row.info)).collect())
+}
+
+#[derive(Deserialize, sqlx::FromRow)]
+struct ScanProduct {
+    id: Uuid,
+    #[serde(flatten)]
+    #[sqlx(flatten)]
+    info: ProductInfo,
+}
+
+#[derive(Deserialize)]
+struct ScanHit {
+    ordinality: usize,
+    product_id: Uuid,
+    similarity: f32,
+}
+
+#[derive(Default, Deserialize)]
+struct StoreCooccurrence {
+    store_cooccurrence: Vec<CooccurrencePair>,
+}
+
+#[derive(Deserialize)]
+struct CooccurrencePair {
+    products: [Uuid; 2],
+    signal: f32,
+}
+
+#[derive(sqlx::FromRow)]
+pub(crate) struct ScanCatalog {
+    pub epoch: i64,
+    pub policy_id: Option<i64>,
+    #[sqlx(json(nullable))]
+    weights: Option<RerankerWeights>,
+    gates: Option<serde_json::Value>,
+    #[sqlx(json)]
+    products: Vec<ScanProduct>,
+    #[sqlx(json)]
+    hits: Vec<ScanHit>,
+}
+
+impl ScanCatalog {
+    pub(crate) fn into_search(mut self, query_count: usize) -> ScanSearch {
+        let mut batch = vec![Vec::new(); query_count];
+        for hit in self.hits.drain(..) {
+            batch[hit.ordinality - 1].push(VectorHit {
+                product_id: hit.product_id,
+                similarity: hit.similarity,
+            });
+        }
+        ScanSearch {
+            hits: batch,
+            catalog: self,
+        }
+    }
+}
+
+pub(crate) fn scan_catalog_sql(hits_query: &str) -> sqlx::AssertSqlSafe<String> {
+    let feature_version = reranker::FEATURE_SCHEMA_VERSION;
+    sqlx::AssertSqlSafe(format!(
+        r#"WITH hits AS MATERIALIZED ({hits_query}), product_info AS (
+            {PRODUCT_INFO_SQL} AND p.id IN (SELECT product_id FROM hits)
+        )
+        SELECT COALESCE(s.epoch, 0) AS epoch, p.id AS policy_id, p.weights, p.gates,
+            COALESCE((SELECT jsonb_agg(to_jsonb(product_info)) FROM product_info), '[]') AS products,
+            COALESCE((SELECT jsonb_agg(to_jsonb(hits) ORDER BY ordinality, similarity DESC, product_id)
+                      FROM hits WHERE ordinality IS NOT NULL), '[]') AS hits
+        FROM (VALUES (1)) AS anchor
+        LEFT JOIN recognition_store_state s ON s.store_id = $1 AND s.model_key = $2
+        LEFT JOIN recognition_policies p
+          ON (p.store_id, p.model_key, p.id) = (s.store_id, s.model_key, s.policy_id)
+         AND p.feature_schema_version BETWEEN 1 AND {feature_version}
+         AND NOT p.eval_metrics @> '{{"shadow_only":true}}'::jsonb"#
+    ))
+}
+
+pub(crate) async fn scan_catalog(
+    pool: &PgPool,
+    store_id: Uuid,
+    model: &str,
+    product_ids: Vec<Uuid>,
+) -> Result<ScanCatalog, sqlx::Error> {
+    sqlx::query_as(scan_catalog_sql(
+        "SELECT ids.product_id, NULL::bigint AS ordinality, NULL::real AS similarity
+         FROM unnest($3::uuid[]) AS ids(product_id)",
+    ))
     .bind(store_id)
+    .bind(model)
     .bind(product_ids)
-    .fetch_all(pool)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(id, name, price, unit_id, _, thumbnail_key)| {
-            (
-                id,
-                ProductInfo {
-                    name,
-                    price,
-                    unit_id,
-                    thumbnail_key,
-                },
-            )
-        })
-        .collect())
+    .fetch_one(pool)
+    .await
 }
 
 pub(crate) fn candidate_displays(
@@ -454,6 +531,233 @@ pub(crate) fn candidate_displays(
                 },
                 thumbnail_key: info.thumbnail_key.clone(),
             })
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ObservedCandidate {
+    product_id: Uuid,
+    similarity: f32,
+    #[serde(flatten)]
+    features: CandidateFeatures,
+    rerank_score: Option<f32>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct PresentationMetadata {
+    context: BanditContext,
+    #[serde(flatten)]
+    decision: BanditDecision,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ProposalObservation {
+    candidates: Vec<ObservedCandidate>,
+    presentation: PresentationMetadata,
+}
+
+pub(crate) fn crop_geometry(detection: &BlockedDetection, image: &RgbImage) -> f32 {
+    let [_, _, width, height] = detection.bbox;
+    if is_truncated(detection, image) {
+        0.0
+    } else {
+        width.min(height) / width.max(height)
+    }
+}
+
+pub(crate) fn rate_detections(
+    detections: Vec<BlockedDetection>,
+    crop_geometry: Vec<f32>,
+    mut search: ScanSearch,
+    refined: Option<Vec<Vec<VectorHit>>>,
+    display_limit: usize,
+    purpose: ScanPurpose,
+    config: classify::RecognitionConfig,
+) -> Vec<RatedDetection> {
+    let checkout = purpose == ScanPurpose::Checkout;
+    let threshold = if checkout {
+        config.match_threshold
+    } else {
+        config.duplicate_threshold
+    };
+    let weights = search
+        .catalog
+        .weights
+        .filter(|_| checkout)
+        .unwrap_or_default();
+    let cooccurrence: StoreCooccurrence = search
+        .catalog
+        .gates
+        .take()
+        .filter(|_| checkout)
+        .and_then(|gates| serde_json::from_value(gates).ok())
+        .unwrap_or_default();
+    let mut signals = HashMap::<_, f32>::new();
+    for pair in cooccurrence.store_cooccurrence {
+        if pair.signal.is_finite() && pair.products[0] != pair.products[1] {
+            let mut key = pair.products;
+            key.sort_unstable();
+            let signal = signals.entry(key).or_default();
+            if pair.signal.abs() > signal.abs() {
+                *signal = pair.signal;
+            }
+        }
+    }
+    let products: HashMap<_, _> = search
+        .catalog
+        .products
+        .into_iter()
+        .map(|entry| (entry.id, entry.info))
+        .collect();
+
+    // Fix basket evidence before applying any residual. Overlapping boxes may be duplicate proposals.
+    let anchors: Vec<_> = search
+        .hits
+        .iter()
+        .zip(&detections)
+        .enumerate()
+        .filter_map(|(position, (hits, detection))| {
+            let top = hits.first()?;
+            let class = classify::classify(
+                Some(top.similarity),
+                hits.get(1).map(|hit| hit.similarity),
+                threshold,
+                config.match_margin,
+                config.match_floor,
+            );
+            (checkout && class == MatchClass::Matched && top.similarity >= config.match_floor)
+                .then_some((position, detection.bbox, top.product_id, top.similarity))
+        })
+        .collect();
+    let policy = BanditPolicy::shadow_default();
+
+    detections
+        .into_iter()
+        .zip(crop_geometry)
+        .zip(search.hits)
+        .enumerate()
+        .map(|(position, ((detection, crop_geometry), raw_hits))| {
+            let refined = refined.as_ref().map_or(&raw_hits, |batch| &batch[position]);
+            let other_anchors: Vec<_> = anchors
+                .iter()
+                .filter(|&&(anchor_position, bbox, _, _)| {
+                    anchor_position != position
+                        && taphoa_recognition::bbox_iou(bbox, detection.bbox) < 0.5
+                })
+                .collect();
+            let [_, _, width, height] = detection.bbox;
+            let visibility = (detection.area as f32 / (width * height).max(1.0)).clamp(0.0, 1.0);
+            let features: Vec<_> = raw_hits
+                .iter()
+                .enumerate()
+                .map(|(candidate, hit)| {
+                    let view_agreement = refined
+                        .iter()
+                        .find(|view| view.product_id == hit.product_id)
+                        .map_or(0.0, |view| view.similarity - hit.similarity);
+                    let competing = raw_hits.get(usize::from(candidate == 0));
+                    let store_cooccurrence = other_anchors
+                        .iter()
+                        .filter_map(|&&(_, _, other, _)| {
+                            let mut key = [hit.product_id, other];
+                            key.sort_unstable();
+                            signals.get(&key).copied()
+                        })
+                        .max_by(|a, b| a.abs().total_cmp(&b.abs()))
+                        .unwrap_or_default();
+                    CandidateFeatures {
+                        visual_similarity: hit.similarity,
+                        visual_margin: competing
+                            .map_or(1.0, |other| hit.similarity - other.similarity),
+                        view_agreement,
+                        proposal_quality: detection.score,
+                        visible_area: visibility,
+                        crop_geometry,
+                        barcode_text_signal: 0.0,
+                        store_cooccurrence,
+                    }
+                })
+                .collect();
+            let order = reranker::rerank_candidates(&weights, &features, config.match_floor);
+            let score = |index| score_candidate(&weights, &features[index], config.match_floor);
+            let top = order
+                .first()
+                .map(|&index| score(index))
+                .filter(|score| score.is_finite());
+            let runner = order.get(1).map(|&index| {
+                let rank_score = score(index);
+                if rank_score.is_finite() {
+                    rank_score
+                } else {
+                    features[index].visual_similarity
+                }
+            });
+            let class = classify::classify(
+                top,
+                runner,
+                threshold,
+                config.match_margin,
+                config.match_floor,
+            );
+            let context = BanditContext {
+                top_score: top
+                    .or_else(|| {
+                        order
+                            .first()
+                            .map(|&index| features[index].visual_similarity)
+                    })
+                    .unwrap_or_default(),
+                margin: top.zip(runner).map_or(1.0, |(top, runner)| top - runner),
+                visibility,
+                proposal_quality: detection.score,
+                basket_confidence: other_anchors
+                    .iter()
+                    .map(|anchor| anchor.3)
+                    .fold(0.0, f32::max)
+                    .clamp(0.0, 1.0),
+            };
+            let baseline = match class {
+                MatchClass::Matched => PresentationAction::Accept,
+                MatchClass::Ambiguous => PresentationAction::Ask,
+                MatchClass::Unknown => PresentationAction::Unknown,
+            };
+            let decision = policy.decide(context, baseline);
+            let observed: Vec<_> = order
+                .into_iter()
+                .filter(|&index| products.contains_key(&raw_hits[index].product_id))
+                .map(|index| {
+                    let features = features[index];
+                    let rank_score = score(index);
+                    ObservedCandidate {
+                        product_id: raw_hits[index].product_id,
+                        similarity: features.visual_similarity + features.view_agreement,
+                        features,
+                        rerank_score: rank_score.is_finite().then_some(rank_score),
+                    }
+                })
+                .collect();
+            let display_hits: Vec<_> = observed
+                .iter()
+                .take(display_limit)
+                .map(|candidate| VectorHit {
+                    product_id: candidate.product_id,
+                    similarity: candidate.similarity,
+                })
+                .collect();
+            RatedDetection {
+                bbox: detection.bbox,
+                score: detection.score,
+                area: detection.area,
+                embedding: detection.embedding,
+                thumbnail: detection.thumbnail,
+                class,
+                candidates: candidate_displays(&display_hits, &products),
+                observation: ProposalObservation {
+                    candidates: observed,
+                    presentation: PresentationMetadata { context, decision },
+                },
+            }
         })
         .collect()
 }
@@ -691,6 +995,7 @@ pub(crate) struct PersistDetection {
     pub embedding: Vec<f32>,
     pub class: MatchClass,
     pub candidates: Vec<CandidateSnapshot>,
+    pub observation: ProposalObservation,
 }
 
 /// Scan insert payload (identity fields and scan timing snapshot).
@@ -701,6 +1006,8 @@ pub(crate) struct ScanDraft {
     pub embedder_model: String,
     pub wall_time_ms: u64,
     pub timings_ms: serde_json::Value,
+    pub gallery_epoch: i64,
+    pub policy_id: Option<i64>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -731,6 +1038,8 @@ pub(crate) async fn persist_scan(
         embedder_model,
         wall_time_ms,
         timings_ms,
+        gallery_epoch,
+        policy_id,
     } = draft;
     let scan_id = Uuid::new_v4();
     let match_class = detections.first().map_or(MatchClass::Unknown, |d| d.class);
@@ -780,6 +1089,22 @@ pub(crate) async fn persist_scan(
         .iter()
         .map(|d| serde_json::to_value(&d.candidates).unwrap_or_else(|_| json!([])))
         .collect();
+    let feature_snapshots: Vec<_> = detections
+        .iter()
+        .map(|d| json!(d.observation.candidates))
+        .collect();
+    let presentation_metadata: Vec<_> = detections
+        .iter()
+        .map(|d| json!(d.observation.presentation))
+        .collect();
+    let presentations: Vec<_> = detections
+        .iter()
+        .map(|d| d.observation.presentation.decision.executed_action.as_str())
+        .collect();
+    let propensities: Vec<_> = detections
+        .iter()
+        .map(|d| d.observation.presentation.decision.propensity)
+        .collect();
     // `$10` is the envelope; `id` and `occurred_at` are filled in by the database.
     let sql = format!(
         "WITH {}, \
@@ -787,13 +1112,11 @@ pub(crate) async fn persist_scan(
              INSERT INTO images (id, store_id, object_key, content_type, byte_size, purpose, uploaded_by) \
              SELECT id, $1, object_key, 'image/jpeg', byte_size, 'crop', $3 \
              FROM UNNEST($11::uuid[], $12::text[], $13::bigint[]) AS crops(id, object_key, byte_size)), \
-         store_state AS ( \
-             SELECT epoch, policy_id FROM recognition_store_state WHERE store_id = $1 AND model_key = $8), \
          scan AS ( \
              INSERT INTO scans (id, store_id, image_id, member_id, mode, purpose, segmenter, embedder, catalog_version, timings, gallery_epoch, policy_id) \
              VALUES ($2, $1, $4, $3, $5, $6, $7, $8, \
                  (SELECT COALESCE(max(seq), 0) FROM change_log WHERE store_id = $1), $9, \
-                 COALESCE((SELECT epoch FROM store_state), 0), (SELECT policy_id FROM store_state)) \
+                 $27, $28) \
              RETURNING id, created_at, catalog_version, gallery_epoch, policy_id), \
          detected AS ( \
              INSERT INTO detections (id, store_id, scan_id, position, bbox, score, area, crop_image_id, embedding, embedding_768, match, candidates, proposal_id) \
@@ -801,14 +1124,15 @@ pub(crate) async fn persist_scan(
              FROM UNNEST($14::uuid[], $15::smallint[], $16::real[], $17::real[], $18::real[], $19::real[], \
                          $20::real[], $21::integer[], $11::uuid[], $22::vector[], $23::vector[], $24::text[], $25::jsonb[], $26::uuid[]) \
              AS batch(id, position, x, y, width, height, score, area, crop_id, embedding, embedding_768, match, candidates, proposal_id) \
-             RETURNING id, proposal_id, bbox, match, candidates, COALESCE(embedding, embedding_768) AS embedding), \
+             RETURNING id, position, proposal_id, bbox, COALESCE(embedding, embedding_768) AS embedding), \
          observed AS ( \
              INSERT INTO recognition_observations \
-                 (store_id, proposal_id, scan_id, detection_id, bbox, model_key, gallery_epoch, policy_id, candidate_features, presentation, embedding) \
+                 (store_id, proposal_id, scan_id, detection_id, bbox, model_key, gallery_epoch, policy_id, feature_version, candidate_features, presentation_metadata, presentation, propensity, embedding) \
              SELECT $1, detected.proposal_id, scan.id, detected.id, detected.bbox, $8, scan.gallery_epoch, scan.policy_id, \
-                    detected.candidates, CASE detected.match WHEN 'matched' THEN 'accept' WHEN 'ambiguous' THEN 'ask' ELSE 'unknown' END, \
-                    detected.embedding \
-             FROM detected CROSS JOIN scan) \
+                    $33, audit.features, audit.metadata, audit.presentation, audit.propensity, detected.embedding \
+             FROM detected CROSS JOIN scan \
+             JOIN UNNEST($15::smallint[], $29::jsonb[], $30::jsonb[], $31::text[], $32::real[]) \
+               AS audit(position, features, metadata, presentation, propensity) USING (position)) \
          SELECT scan.* \
          FROM scan, (SELECT count(pg_notify('outbox', event.id::text)) FROM event) AS notified",
         crate::events::outbox_ctes("$1", "'scan.completed'", "$10")
@@ -840,6 +1164,13 @@ pub(crate) async fn persist_scan(
         .bind(&classes)
         .bind(&candidates)
         .bind(&proposal_ids)
+        .bind(gallery_epoch)
+        .bind(policy_id)
+        .bind(feature_snapshots)
+        .bind(presentation_metadata)
+        .bind(presentations)
+        .bind(propensities)
+        .bind(reranker::FEATURE_SCHEMA_VERSION)
         .fetch_one(pool)
         .await
 }
@@ -1162,6 +1493,8 @@ mod tests {
                 embedder_model: "test".into(),
                 wall_time_ms: 10,
                 timings_ms: json!({}),
+                gallery_epoch: 0,
+                policy_id: None,
             },
             &[384, 768, 3].map(|dim| PersistDetection {
                 id: Uuid::new_v4(),
@@ -1174,6 +1507,23 @@ mod tests {
                 embedding: vec![0.25; dim],
                 class: MatchClass::Unknown,
                 candidates: vec![],
+                observation: {
+                    let context = BanditContext {
+                        top_score: 0.0,
+                        margin: 0.0,
+                        visibility: 1.0,
+                        proposal_quality: 0.9,
+                        basket_confidence: 0.0,
+                    };
+                    ProposalObservation {
+                        candidates: vec![],
+                        presentation: PresentationMetadata {
+                            context,
+                            decision: BanditPolicy::shadow_default()
+                                .decide(context, PresentationAction::Unknown),
+                        },
+                    }
+                },
             }),
         )
         .await

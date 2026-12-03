@@ -8,9 +8,8 @@ use crate::{
     error::ValidJson,
     images::{ImageRow, MAX_IMAGE_REQUEST_BYTES},
     multipart_error, no_model,
-    recognition::{classify, feedback, service as pipeline, service::CandidateDisplay},
+    recognition::{feedback, service as pipeline, service::CandidateDisplay},
     storage::ObjectStore,
-    vector::VectorHit,
 };
 use axum::{
     Json, Router,
@@ -558,15 +557,27 @@ async fn create_scan(
         .iter()
         .map(|detection| detection.embedding.as_slice())
         .collect();
-    let mut hits: Vec<Vec<VectorHit>> = vector_index
-        .search_batch(actor.store_id, embedder.model(), &embeddings, lookup_limit)
+    let search = vector_index
+        .search_for_scan(
+            &pool,
+            actor.store_id,
+            embedder.model(),
+            &embeddings,
+            lookup_limit,
+        )
         .await
         .map_err(|error| {
             crate::error::log_anyhow_error!(error, &error, "vector search failed");
             ApiError::internal()
         })?;
     let search_ms = search_wall.elapsed().as_secs_f64() * 1000.0;
-    if multi_checkout {
+    let crop_geometry = work
+        .detections
+        .iter()
+        .map(|detection| pipeline::crop_geometry(detection, &work.image))
+        .collect();
+    let refined = if multi_checkout {
+        let mut hits = search.hits.clone();
         pipeline::refine_partial_views(
             work.image,
             &work.detections,
@@ -577,44 +588,21 @@ async fn create_scan(
             &state,
         )
         .await;
+        Some(hits)
     } else {
-        drop(work.image);
-    }
-    let mut product_ids: Vec<Uuid> = hits
-        .iter()
-        .flat_map(|detection| detection.iter().take(display_limit))
-        .map(|hit| hit.product_id)
-        .collect::<Vec<_>>();
-    product_ids.sort_unstable();
-    product_ids.dedup();
-    let products = pipeline::product_metadata(&pool, actor.store_id, product_ids)
-        .await
-        .map_err(pipeline::database_failure)?;
-    // Enrollment runs the plain classification with the duplicate threshold (C2).
-    let threshold = match request.purpose {
-        pipeline::ScanPurpose::Enrollment => config.duplicate_threshold,
-        pipeline::ScanPurpose::Checkout => config.match_threshold,
+        None
     };
-    let rated: Vec<pipeline::RatedDetection> = std::iter::zip(&work.detections, hits)
-        .map(|(detection, hits)| pipeline::RatedDetection {
-            bbox: detection.bbox,
-            score: detection.score,
-            area: detection.area,
-            embedding: detection.embedding.clone(),
-            thumbnail: detection.thumbnail.clone(),
-            class: classify::classify(
-                hits.first().map(|hit| hit.similarity),
-                hits.get(1).map(|hit| hit.similarity),
-                threshold,
-                config.match_margin,
-                config.match_floor,
-            ),
-            candidates: pipeline::candidate_displays(
-                &hits[..hits.len().min(display_limit)],
-                &products,
-            ),
-        })
-        .collect();
+    let gallery_epoch = search.catalog.epoch;
+    let policy_id = search.catalog.policy_id;
+    let rated = pipeline::rate_detections(
+        work.detections,
+        crop_geometry,
+        search,
+        refined,
+        display_limit,
+        request.purpose,
+        config,
+    );
     let ordered = pipeline::arrange_display_order(rated);
     // Crop thumbnails reach the bucket once; only object keys are persisted.
     // A bucket round trip costs ~0.85 s on Railway, a third of the 3 s budget, and the phone
@@ -661,6 +649,7 @@ async fn create_scan(
                 .iter()
                 .map(|c| c.snapshot.clone())
                 .collect(),
+            observation: detection.observation.clone(),
         })
         .collect();
     let mut timings_ms = pipeline::timings_value(
@@ -683,6 +672,8 @@ async fn create_scan(
             embedder_model: embedder.model().to_owned(),
             wall_time_ms: wall.elapsed().as_millis().try_into().unwrap_or(u64::MAX),
             timings_ms: timings_ms.clone(),
+            gallery_epoch,
+            policy_id,
         },
         &detections_persist,
     )

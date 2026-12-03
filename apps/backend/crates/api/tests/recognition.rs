@@ -525,12 +525,27 @@ async fn scan_orders_classes_candidates_and_persists() {
         assert_eq!(row["detection_id"], detection["id"]);
         assert_ne!(row["proposal_id"], detection["id"]);
         assert_eq!(row["presentation"], presentation);
+        assert_eq!(row["propensity"], 1.0);
+        let bandit = &row["presentation_metadata"];
+        assert_eq!(bandit["executed_action"], presentation);
+        assert!(bandit["shadow_action"].is_string());
+        assert!(
+            bandit["feasible_actions"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(presentation))
+        );
+        assert!(bandit["context"]["proposal_quality"].is_number());
         assert_eq!(row["model_key"], "colour@1");
         let observed_bbox: [f32; 4] = serde_json::from_value(row["bbox"].clone()).unwrap();
         let response_bbox: [f32; 4] = serde_json::from_value(detection["bbox"].clone()).unwrap();
         assert_eq!(observed_bbox, response_bbox);
         assert_eq!(row["gallery_epoch"], 7);
         assert_eq!(row["policy_id"], policy_id);
+        assert_eq!(
+            row["feature_version"],
+            taphoa_api::recognition::reranker::FEATURE_SCHEMA_VERSION
+        );
         assert_eq!(dimensions, 384);
         assert!(ttl);
         assert_eq!(
@@ -570,6 +585,98 @@ async fn scan_orders_classes_candidates_and_persists() {
             .unwrap();
     assert_eq!(catalog_version, latest);
     let _ = blue;
+}
+
+#[tokio::test]
+#[ignore = "real services required; DATABASE_URL, REDIS_URL and all AWS_* storage variables"]
+async fn active_policy_reranks_with_one_basket_signal_and_preserves_the_visual_floor() {
+    use taphoa_api::recognition::reranker::{
+        PolicyEvaluation, RerankerWeights, evaluate_replay_gate, publish_policy,
+        rollback_store_policy,
+    };
+
+    let mut segments = scan_segments();
+    segments.push(segment([4., 4., 20., 20.], 0.91));
+    let Some((app, state, index)) = build_state(segments).await else {
+        return;
+    };
+    let pool = state.postgres.unwrap();
+    let (store_id, member_id, token) = create_store(&app).await;
+    let (red, blue) = seed_products(&pool, store_id, member_id, &index).await;
+    let evaluate = PolicyEvaluation {
+        replay_gate: evaluate_replay_gate(0.9, 0.9, 0, 0.0),
+        shadow_only: false,
+    };
+    let mut tx = pool.begin().await.unwrap();
+    let policy_id = publish_policy(
+        &mut tx,
+        store_id,
+        "colour@1",
+        None,
+        &RerankerWeights {
+            store_cooccurrence: 1.0,
+            ..RerankerWeights::global_prior()
+        },
+        &json!({"store_cooccurrence": [{"products": [red, blue], "signal": 1.0}]}),
+        &json!({"mode": "canary", "max_explore_rate": 1.0}),
+        None,
+        &evaluate,
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    let (status, body, _) = post_scan(&app, &token, Some(&draw_photo()), &[]).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["policy_id"], policy_id);
+    let detections = body["detections"].as_array().unwrap();
+    let purple = detections
+        .iter()
+        .find(|d| d["match"] == "ambiguous")
+        .unwrap();
+    assert_eq!(purple["candidates"][0]["product_id"], blue.to_string());
+    let grey = detections.iter().find(|d| d["match"] == "unknown").unwrap();
+    for (detection, action) in [(purple, "ask"), (grey, "unknown")] {
+        let proposal_id: Uuid = serde_json::from_value(detection["proposal_id"].clone()).unwrap();
+        let (features, presentation, propensity): (Value, String, f32) = sqlx::query_as(
+            "SELECT candidate_features, presentation, propensity FROM recognition_observations
+             WHERE store_id = $1 AND proposal_id = $2",
+        )
+        .bind(store_id)
+        .bind(proposal_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(presentation, action);
+        assert_eq!(propensity, 1.0);
+        let blue = features
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|candidate| candidate["product_id"] == blue.to_string())
+            .unwrap();
+        assert_eq!(blue["store_cooccurrence"], 1.0);
+        let delta = blue["rerank_score"]
+            .as_f64()
+            .zip(blue["visual_similarity"].as_f64())
+            .map(|(score, visual)| score - visual);
+        if action == "ask" {
+            assert!((delta.unwrap() - 0.02).abs() < 1e-6);
+        } else {
+            assert_eq!(delta, None);
+        }
+    }
+    let mut tx = pool.begin().await.unwrap();
+    assert_eq!(
+        rollback_store_policy(&mut tx, store_id, "colour@1", None)
+            .await
+            .unwrap(),
+        None
+    );
+    tx.commit().await.unwrap();
+    let (status, body, _) = post_scan(&app, &token, Some(&draw_photo()), &[]).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert!(body["policy_id"].is_null());
 }
 
 #[tokio::test]
@@ -1624,10 +1731,46 @@ async fn counted_scan(detections: usize) -> Vec<String> {
     use taphoa_api::{images::PgImageRepository, recognition::pgvector::PgVectorIndex};
 
     let segments = (0..detections)
-        .map(|i| segment([(i % 6) as f32 * 64., (i / 6) as f32 * 64., 32., 32.], 0.9))
+        .map(|i| {
+            segment(
+                [
+                    8. + (i % 6) as f32 * 64.,
+                    8. + (i / 6) as f32 * 64.,
+                    32.,
+                    32.,
+                ],
+                0.9,
+            )
+        })
         .collect();
-    let (app, mut state, _) = build_state(segments).await.expect("real services required");
-    let (store_id, _, token) = create_store(&app).await;
+    let (app, mut state, index) = build_state(segments).await.expect("real services required");
+    let (store_id, member_id, token) = create_store(&app).await;
+    let setup = state.postgres.as_ref().unwrap();
+    let (red, _) = seed_products(setup, store_id, member_id, &index).await;
+    sqlx::query(
+        "INSERT INTO product_prototypes (store_id, product_id, model, embedding, reference_count)
+         VALUES ($1, $2, 'colour@1', $3, 1)",
+    )
+    .bind(store_id)
+    .bind(red)
+    .bind(pgvector::Vector::from(
+        TestEmbedder.colour_vector(255., 0., 0.),
+    ))
+    .execute(setup)
+    .await
+    .unwrap();
+    let policy_id: i64 = sqlx::query_scalar(
+        "WITH revision AS (
+             INSERT INTO recognition_policies (store_id, model_key) VALUES ($1, 'colour@1')
+             RETURNING id
+         )
+         INSERT INTO recognition_store_state (store_id, model_key, policy_id)
+         SELECT $1, 'colour@1', id FROM revision RETURNING policy_id",
+    )
+    .bind(store_id)
+    .fetch_one(setup)
+    .await
+    .unwrap();
     let (counter, options) =
         common::pg_counter::PgCounter::start(&std::env::var("DATABASE_URL").unwrap()).await;
     let pool = PgPoolOptions::new()
@@ -1648,7 +1791,14 @@ async fn counted_scan(detections: usize) -> Vec<String> {
     counter.reset();
     let (status, body, _) = post_scan(&app, &token, Some(&photo), &[("mode", "multi")]).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    assert_eq!(body["detections"].as_array().unwrap().len(), detections);
+    assert_eq!(body["policy_id"], policy_id);
+    let displayed = body["detections"].as_array().unwrap();
+    assert_eq!(displayed.len(), detections);
+    assert!(
+        displayed
+            .iter()
+            .all(|detection| detection["candidates"][0]["name"] == "Nước mắm Phú Quốc")
+    );
     let exchanges = counter.exchanges();
     eprintln!(
         "{detections} detections: {} exchanges\n{}",
