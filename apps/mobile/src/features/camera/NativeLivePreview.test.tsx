@@ -151,8 +151,12 @@ test('object detection is opt-in, throttles on frame time and yields to code mod
       { trackingId: null, box: { x: 0.5, y: 0.25, width: 0.25, height: 0.25 } },
     ],
     1_000,
+    { width: 96, height: 128 },
   );
-  expect(onObjects).toHaveBeenNthCalledWith(2, expect.any(Array), 1_250);
+  expect(onObjects).toHaveBeenNthCalledWith(2, expect.any(Array), 1_250, {
+    width: 96,
+    height: 128,
+  });
 
   await rerender(<Harness codeMode objectDetection onObjects={onObjects} />);
   mockOnFrame({ ...mockFrame, timestamp: 1_500 * timestampPerMs });

@@ -27,7 +27,13 @@ type Props = {
   onAddPhoto: () => void;
   onCreated: (product: Product) => void;
   /** One-trip enrollment: spoken name and price, and the C1 timing on save. */
-  oneTrip?: { fixture?: string; preparing?: boolean };
+  oneTrip?: OneTripOptions;
+};
+
+export type OneTripOptions = {
+  fixture?: string;
+  preparing?: boolean;
+  spoken?: { name: string; price?: number };
 };
 
 export function QuickEnrollSheet({
@@ -44,7 +50,8 @@ export function QuickEnrollSheet({
   const [saving, setSaving] = useState(false);
   const productId = useRef<string | null>(null);
   const pending = useRef(false);
-  const [spoken, setSpoken] = useState<{ name: string; price?: number }>();
+  const [sheetSpeech, setSheetSpeech] = useState<OneTripOptions['spoken']>();
+  const spoken = sheetSpeech ?? oneTrip?.spoken;
   const accepted = shots.filter((s) => s.status === 'accepted');
 
   async function save(values: ProductValues, forceNew = false) {
@@ -112,9 +119,9 @@ export function QuickEnrollSheet({
             fixture={oneTrip.fixture}
             autoStart={!oneTrip.fixture && !spoken}
             onResult={({ name, price }) =>
-              setSpoken((prev) => ({
-                name: name || prev?.name || '',
-                price: price ?? prev?.price,
+              setSheetSpeech((prev) => ({
+                name: name || prev?.name || oneTrip.spoken?.name || '',
+                price: price ?? prev?.price ?? oneTrip.spoken?.price,
               }))
             }
           />

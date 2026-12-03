@@ -59,9 +59,38 @@ import { useScanSession } from './useScanSession';
 import { ViewfinderContent } from './ViewfinderContent';
 import { isVideoEnrollEnabled } from './videoEnroll/flags';
 import { VideoEnrollOverlay } from './videoEnroll/VideoEnrollOverlay';
+import {
+  LiveCameraScreen,
+  type LiveCameraScreenProps,
+} from './LiveCameraScreen';
+import { liveCameraEnabled } from './liveMode';
+
+type SearchParams = {
+  entry?: string;
+  mode?: string;
+  one_trip?: string;
+  fixture?: string;
+  live?: string;
+};
+
+export function CameraScreen({
+  live,
+  onFeedbackEdit,
+}: Pick<LiveCameraScreenProps, 'onFeedbackEdit'> & { live?: string } = {}) {
+  const params = useLocalSearchParams<SearchParams>();
+  if (liveCameraEnabled(live ?? params.live)) {
+    return (
+      <LiveCameraScreen
+        fixture={fixtureName(params.fixture)}
+        onFeedbackEdit={onFeedbackEdit}
+      />
+    );
+  }
+  return <LegacyCameraScreen searchParams={params} />;
+}
 
 /** Screens 01–04: live camera, then frozen photo with boxes, prices and the `+` batch. */
-export function CameraScreen() {
+function LegacyCameraScreen({ searchParams }: { searchParams: SearchParams }) {
   const t = useT(strings);
   const router = useRouter();
   const focused = useIsFocused();
@@ -93,12 +122,6 @@ export function CameraScreen() {
   const [addingAngle, setAddingAngle] = useState(false);
   const [created, setCreated] = useState<Product[]>([]);
   const canEnroll = useCanEnroll();
-  const searchParams = useLocalSearchParams<{
-    entry?: string;
-    mode?: string;
-    one_trip?: string;
-    fixture?: string;
-  }>();
   const oneTrip = oneTripEnabled(searchParams.one_trip);
   const videoAvailable =
     isVideoEnrollEnabled() &&

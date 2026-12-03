@@ -5,7 +5,7 @@ import type { Product } from '@/lib/api';
 
 import { styles } from './cameraStyles';
 import type { QuickPoint, Shot } from './quickEnroll';
-import { QuickEnrollSheet } from './QuickEnrollSheet';
+import { QuickEnrollSheet, type OneTripOptions } from './QuickEnrollSheet';
 
 type Props = {
   currentShot: Shot | undefined;
@@ -19,7 +19,7 @@ type Props = {
   onCloseSheet: () => void;
   onAddPhoto: () => void;
   onCreated: (product: Product) => void;
-  oneTrip?: { fixture?: string; preparing?: boolean };
+  oneTrip?: OneTripOptions;
 };
 
 /** Quick-enroll overlays on top of the board: the point prompt and the "new product" sheet. */

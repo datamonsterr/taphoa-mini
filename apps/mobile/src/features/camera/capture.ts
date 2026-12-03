@@ -22,9 +22,12 @@ export type PictureTaker = {
 };
 
 /** Captures a JPEG at quality 0.6 (small upload, enough for the matcher). */
-export async function takePhoto(camera: PictureTaker | null): Promise<Photo> {
+export async function takePhoto(
+  camera: PictureTaker | null,
+  options?: { shutterSound: boolean },
+): Promise<Photo> {
   if (!camera) throw new Error('camera not ready');
-  const picture = await captureStill(camera, { quality: 0.6 });
+  const picture = await captureStill(camera, { quality: 0.6, ...options });
   if (!picture) throw new Error('no photo');
   return { uri: picture.uri, width: picture.width, height: picture.height };
 }

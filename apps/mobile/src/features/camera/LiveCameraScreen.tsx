@@ -1,0 +1,561 @@
+import { onlineManager } from '@tanstack/react-query';
+import { useCameraPermissions } from 'expo-camera';
+import { useIsFocused, useRouter } from 'expo-router';
+import { StatusBar } from 'expo-status-bar';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Linking, Pressable, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { useVoiceInput } from '@/features/assistant/voice/useVoiceInput';
+import { useCanEnroll } from '@/features/auth/useMembership';
+import { useWarmRecognition } from '@/features/recognition/useWarmRecognition';
+import { useUploadImage } from '@/lib/api';
+import { createScan } from '@/lib/api/images';
+import { mapBox, type Size } from '@/lib/bbox';
+import { useT } from '@/lib/i18n';
+import { cartLineKey, useCartStore, type CartLine } from '@/stores/cart';
+import { useSettingsStore } from '@/stores/settings';
+
+import { CatalogSearch } from '../voice/CatalogSearch';
+import type { DraftProduct } from '../voice/draft';
+import { LiveCameraControls } from './CameraControls';
+import {
+  discardProbePhoto,
+  takePhoto,
+  toUploadFile,
+  type PictureTaker,
+} from './capture';
+import { styles } from './cameraStyles';
+import { toCartLines } from './detections';
+import {
+  isNativeObjectDetectorAvailable,
+  LivePreview,
+  useNativeCameraEnabled,
+} from './LivePreview';
+import type { ClientFeedbackEvent } from './liveMode';
+import { parseNamePrice } from './oneTrip';
+import { PermissionPrompt } from './PermissionPrompt';
+import { selectCurrent, useQuickEnrollStore } from './quickEnroll';
+import { QuickEnrollLayer } from './QuickEnrollLayer';
+import { SegmentedCartList } from './SegmentedCartList';
+import { strings } from './strings';
+import { useAutoCapture } from './useAutoCapture';
+import { useOneTripCapture } from './useOneTripCapture';
+import { useQuickCapture } from './useQuickCapture';
+import { SCAN_FAILED_MESSAGE, SCAN_OFFLINE_MESSAGE } from './useScanSession';
+import { isVideoEnrollEnabled } from './videoEnroll/flags';
+import { VideoEnrollOverlay } from './videoEnroll/VideoEnrollOverlay';
+import type { DetectedObject } from './vision/objectDetectionGeometry';
+
+export type LiveCameraScreenProps = {
+  fixture?: string;
+  onFeedbackEdit?: (event: ClientFeedbackEvent) => void;
+};
+
+type Search = { query: string; item?: CartLine };
+const noop = () => {};
+
+function swapProduct(item: CartLine, product: DraftProduct) {
+  useCartStore.setState((state) => {
+    const current = state.lines.find(
+      (line) => cartLineKey(line) === cartLineKey(item),
+    );
+    if (!current || current.productId === product.id) return state;
+    const changed: CartLine = {
+      ...current,
+      productId: product.id,
+      name: product.name,
+      price: product.price,
+      imageUrl: product.imageUrl,
+      unitId: undefined,
+      unitName: undefined,
+      manual: false,
+    };
+    const existing = state.lines.find(
+      (line) => cartLineKey(line) === cartLineKey(changed),
+    );
+    return {
+      lines: state.lines.flatMap((line) =>
+        line === current
+          ? [{ ...changed, qty: changed.qty + (existing?.qty ?? 0) }]
+          : line === existing
+            ? []
+            : [line],
+      ),
+    };
+  });
+}
+
+const setQuantity = (item: CartLine, qty: number) => {
+  useCartStore.setState((state) => ({
+    lines: state.lines.map((line) =>
+      cartLineKey(line) === cartLineKey(item) ? { ...line, qty } : line,
+    ),
+  }));
+};
+
+const removeProduct = (item: CartLine) =>
+  useCartStore.getState().remove(cartLineKey(item));
+
+export function LiveCameraScreen({
+  fixture,
+  onFeedbackEdit,
+}: LiveCameraScreenProps) {
+  const t = useT(strings);
+  const unnamed = t('unnamed');
+  const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const focused = useIsFocused();
+  useWarmRecognition(focused);
+  const [permission, requestPermission] = useCameraPermissions();
+  const cameraRef = useRef<PictureTaker>(null);
+  const scanningRef = useRef(false);
+  const [ready, setReady] = useState(false);
+  const [requested, setRequested] = useState(false);
+  const [holding, setHolding] = useState(false);
+  const [viewSize, setViewSize] = useState({ width: 0, height: 0 });
+  const [frame, setFrame] = useState<{
+    objects: DetectedObject[];
+    size: Size;
+  }>();
+  const [notice, setNotice] = useState('');
+  const generation = useRef(0);
+
+  const nativeCamera = useNativeCameraEnabled();
+  const canDetect = nativeCamera && isNativeObjectDetectorAvailable();
+  const canEnroll = useCanEnroll();
+  const [enrolling, setEnrolling] = useState(false);
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [addingAngle, setAddingAngle] = useState(false);
+  const [spoken, setSpoken] = useState<{ name: string; price?: number }>();
+  const currentShot = useQuickEnrollStore(selectCurrent);
+  const acceptedCount = useQuickEnrollStore(
+    (state) => state.shots.filter((shot) => shot.status === 'accepted').length,
+  );
+  const dispatch = useQuickEnrollStore((state) => state.dispatch);
+  const { mutateAsync: uploadImage } = useUploadImage();
+  const videoAvailable = canDetect && isVideoEnrollEnabled();
+  const {
+    startOneTrip,
+    stopOneTrip,
+    oneTripCapturing,
+    preparingVideo,
+    video,
+    onVideoFrame,
+    onVideoTap,
+  } = useOneTripCapture({
+    cameraRef,
+    canEnroll,
+    cameraReady: ready,
+    focused,
+    videoAvailable,
+    onCaptured: () => setSheetOpen(true),
+  });
+  const { captureQuickPhoto, cancelCapture, segmentCurrent } = useQuickCapture({
+    cameraRef,
+    canEnroll,
+    cameraReady: ready,
+    focused,
+    reset: noop,
+    uploadImage,
+  });
+
+  const [search, setSearch] = useState<Search>();
+  const language = useSettingsStore((state) => state.language);
+  const lines = useCartStore((state) => state.lines);
+  const voicePurpose = useRef<'catalog' | 'enroll'>('catalog');
+  const {
+    available: voiceAvailable,
+    start: startVoice,
+    stop: stopVoice,
+    cancel: cancelVoice,
+    partial,
+    listening,
+  } = useVoiceInput({
+    language,
+    onFinal: (text) => {
+      if (voicePurpose.current === 'enroll') {
+        const values = parseNamePrice(text);
+        if (values.name || values.price) setSpoken(values);
+      } else
+        setSearch((current) => (current?.item ? current : { query: text }));
+    },
+  });
+
+  const liveActive = focused && requested && !enrolling;
+  const autoEnabled = liveActive && ready && !holding;
+  useEffect(
+    () => () => {
+      generation.current += 1;
+    },
+    [autoEnabled],
+  );
+  useEffect(() => {
+    if (!focused) {
+      cancelVoice();
+      // Do not reopen the microphone or resume capture on return to this route.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setRequested(false);
+      setHolding(false);
+      setEnrolling(false);
+      setSheetOpen(false);
+      setAddingAngle(false);
+      setFrame(undefined);
+      setSearch(undefined);
+    }
+  }, [focused, cancelVoice]);
+  useEffect(() => () => cancelVoice(), [cancelVoice]);
+  useEffect(
+    () => () => {
+      if (useQuickEnrollStore.getState().active && enrolling)
+        dispatch({ type: 'toggle' });
+    },
+    [dispatch, enrolling],
+  );
+
+  const capture = useCallback(async () => {
+    const mine = generation.current;
+    let uri: string | undefined;
+    setNotice('');
+    try {
+      if (
+        !onlineManager.isOnline() ||
+        (typeof navigator !== 'undefined' && navigator.onLine === false)
+      ) {
+        throw new Error(SCAN_OFFLINE_MESSAGE);
+      }
+      const photo = await takePhoto(cameraRef.current, { shutterSound: false });
+      uri = photo.uri;
+      if (mine !== generation.current) return false as const;
+      const scan = await createScan({
+        image: toUploadFile(photo),
+        mode: 'multi',
+      });
+      if (mine !== generation.current) return false as const;
+      const selected = Object.fromEntries(
+        scan.detections.map(({ id }) => [id, true]),
+      );
+      const byId = new Map(
+        scan.detections.map((detection) => [detection.id, detection]),
+      );
+      const { add } = useCartStore.getState();
+      for (const line of toCartLines(scan, selected, {}, unnamed)) {
+        const detection = byId.get(line.detectionId!);
+        add({
+          ...line,
+          cropUri: detection?.crop_url ?? undefined,
+          alternatives: detection?.candidates.map((candidate) => ({
+            id: candidate.product_id,
+            name: candidate.name ?? unnamed,
+            price: candidate.price,
+            imageUrl: candidate.thumbnail_url,
+          })),
+        });
+      }
+    } catch (error) {
+      if (mine === generation.current) {
+        setNotice(
+          error instanceof Error && error.message === SCAN_OFFLINE_MESSAGE
+            ? SCAN_OFFLINE_MESSAGE
+            : SCAN_FAILED_MESSAGE,
+        );
+      }
+      throw error;
+    } finally {
+      if (uri) discardProbePhoto(uri);
+    }
+  }, [unnamed]);
+  const { onFrame, status, stableProgress } = useAutoCapture({
+    enabled: autoEnabled,
+    onCapture: capture,
+  });
+  const onObjects = useCallback(
+    (objects: DetectedObject[], timestampMs: number, size: Size) => {
+      setFrame({ objects, size });
+      onFrame({ objects, timestampMs });
+    },
+    [onFrame],
+  );
+
+  const finishLive = () => {
+    generation.current += 1;
+    setRequested(false);
+    setFrame(undefined);
+    setNotice('');
+  };
+  const toggleLive = () => {
+    if (liveActive) {
+      finishLive();
+      stopVoice();
+    } else {
+      setSearch(undefined);
+      voicePurpose.current = 'catalog';
+      setRequested(true);
+      if (voiceAvailable) void startVoice();
+    }
+  };
+  const startHold = () => {
+    setHolding(true);
+    generation.current += 1;
+    voicePurpose.current = canEnroll ? 'enroll' : 'catalog';
+    if (voiceAvailable) void startVoice();
+    if (!canEnroll) {
+      if (!voiceAvailable) setSearch({ query: '' });
+      return;
+    }
+    finishLive();
+    setSearch(undefined);
+    setSpoken(undefined);
+    setEnrolling(true);
+    if (!useQuickEnrollStore.getState().active) dispatch({ type: 'toggle' });
+    void startOneTrip().then((completed) => {
+      if (!completed) closeEnrollment();
+    });
+  };
+  const endHold = () => {
+    setHolding(false);
+    stopVoice();
+  };
+  const closeEnrollment = () => {
+    stopOneTrip();
+    cancelCapture();
+    cancelVoice();
+    setEnrolling(false);
+    setSheetOpen(false);
+    setAddingAngle(false);
+    if (useQuickEnrollStore.getState().active) dispatch({ type: 'toggle' });
+  };
+  const pay = () => {
+    finishLive();
+    cancelVoice();
+    router.push('/pay');
+  };
+
+  const pick = (product: DraftProduct) => {
+    if (search?.item) {
+      const item = search.item;
+      swapProduct(item, product);
+      if (item.productId !== product.id)
+        onFeedbackEdit?.({
+          type: 'swap',
+          scanId: item.scanId,
+          detectionId: item.detectionId,
+          originalProductId: item.productId,
+          selectedProductId: product.id,
+          source: 'ui_list',
+        });
+    } else {
+      useCartStore.getState().add({
+        productId: product.id,
+        name: product.name,
+        price: product.price,
+        imageUrl: product.imageUrl,
+        source: 'voice',
+      });
+      onFeedbackEdit?.({
+        type: 'tap_add',
+        selectedProductId: product.id,
+        quantity: 1,
+        source: 'ui_list',
+      });
+    }
+    setSearch(undefined);
+  };
+  const requestSwap = useCallback((item: CartLine) => {
+    setSearch({ query: '', item });
+  }, []);
+
+  const statusText =
+    notice ||
+    (enrolling && oneTripCapturing
+      ? 'Đang ghi hình sản phẩm…'
+      : liveActive && status === 'capturing'
+        ? 'Đang nhận diện…'
+        : liveActive && !canDetect
+          ? 'Thiết bị chưa hỗ trợ quét tự động'
+          : holding || (liveActive && listening)
+            ? partial || 'Đang nghe…'
+            : liveActive && status === 'stabilizing'
+              ? 'Giữ máy ổn định'
+              : '');
+
+  return (
+    <View
+      testID="live-camera-screen"
+      style={[
+        styles.screen,
+        { paddingTop: insets.top, paddingBottom: insets.bottom },
+      ]}
+    >
+      {focused ? <StatusBar style="light" /> : null}
+      <View
+        testID="live-camera-finder"
+        style={styles.liveFinder}
+        onLayout={({
+          nativeEvent: {
+            layout: { width, height },
+          },
+        }) => setViewSize({ width, height })}
+      >
+        {focused && permission?.granted ? (
+          <LivePreview
+            cameraRef={cameraRef}
+            onReadyChange={setReady}
+            onBarcodeScanned={noop}
+            scanningRef={scanningRef}
+            dropHandler
+            objectDetection={liveActive}
+            onObjects={onObjects}
+            prepareVideoDetection={enrolling && videoAvailable && !sheetOpen}
+            onVideoFrame={video ? onVideoFrame : undefined}
+          />
+        ) : null}
+        {permission && !permission.granted ? (
+          <PermissionPrompt
+            title={t('permissionTitle')}
+            actionLabel={t(
+              permission.canAskAgain ? 'permissionAsk' : 'permissionSettings',
+            )}
+            onPress={() =>
+              void (permission.canAskAgain
+                ? requestPermission()
+                : Linking.openSettings())
+            }
+          />
+        ) : null}
+        <View pointerEvents="none" style={styles.liveDetectionLayer}>
+          {liveActive
+            ? frame?.objects.map(({ trackingId, box }, index) => {
+                const size = frame.size;
+                const { x, y, width, height } = mapBox(
+                  [
+                    box.x * size.width,
+                    box.y * size.height,
+                    box.width * size.width,
+                    box.height * size.height,
+                  ],
+                  size,
+                  viewSize,
+                  'cover',
+                );
+                return width && height ? (
+                  <View
+                    key={trackingId ?? `object-${index}`}
+                    testID="live-object-box"
+                    style={[styles.liveBox, { left: x, top: y, width, height }]}
+                  />
+                ) : null;
+              })
+            : null}
+          {statusText ? (
+            <View style={styles.liveStatus}>
+              <Text numberOfLines={2} style={styles.liveStatusText}>
+                {statusText}
+              </Text>
+              {liveActive && status === 'stabilizing' ? (
+                <View style={styles.liveProgressTrack}>
+                  <View
+                    style={[
+                      styles.liveProgressBar,
+                      { width: `${stableProgress * 100}%` },
+                    ]}
+                  />
+                </View>
+              ) : null}
+            </View>
+          ) : null}
+        </View>
+        {video ? (
+          <VideoEnrollOverlay
+            state={video.state}
+            frameSize={video.frameSize}
+            previewSize={viewSize}
+            onTap={onVideoTap}
+          />
+        ) : null}
+      </View>
+      <View testID="live-camera-cart" style={styles.liveDock}>
+        {search ? (
+          <>
+            <View style={styles.liveSearchHeader}>
+              <Text numberOfLines={1} style={styles.liveSearchTitle}>
+                {search.item ? `Đổi ${search.item.name}` : 'Thêm vào giỏ'}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                style={styles.liveCancel}
+                onPress={() => setSearch(undefined)}
+              >
+                <Text style={styles.liveCancelText}>Hủy</Text>
+              </Pressable>
+            </View>
+            <CatalogSearch
+              key={search.query}
+              initialQuery={search.query}
+              onPick={pick}
+            />
+          </>
+        ) : (
+          <SegmentedCartList
+            items={lines}
+            listening={liveActive}
+            onSwap={swapProduct}
+            onRequestSwap={requestSwap}
+            onSetQty={setQuantity}
+            onRemove={removeProduct}
+            onFeedbackEdit={onFeedbackEdit}
+          />
+        )}
+      </View>
+      <LiveCameraControls
+        liveActive={liveActive}
+        disabled={!ready}
+        busy={enrolling && !holding}
+        onToggleLive={toggleLive}
+        onHoldStart={startHold}
+        onHoldEnd={endHold}
+        onPay={pay}
+      />
+      {enrolling ? (
+        <QuickEnrollLayer
+          currentShot={currentShot}
+          acceptedCount={acceptedCount}
+          sheetOpen={sheetOpen}
+          addingAngle={addingAngle}
+          onTap={(point) => {
+            if (!selectCurrent(useQuickEnrollStore.getState())?.imageId) return;
+            dispatch({ type: 'addPoint', point });
+            void segmentCurrent();
+          }}
+          onUndo={() => {
+            dispatch({ type: 'undoPoint' });
+            void segmentCurrent();
+          }}
+          onRetake={() => {
+            cancelCapture();
+            dispatch({ type: 'retake' });
+            void captureQuickPhoto();
+          }}
+          onNext={() => {
+            dispatch({ type: 'accept' });
+            if (!selectCurrent(useQuickEnrollStore.getState()))
+              setAddingAngle(false);
+          }}
+          onCloseSheet={closeEnrollment}
+          onAddPhoto={() => {
+            setAddingAngle(true);
+            void captureQuickPhoto().then(() => {
+              if (!selectCurrent(useQuickEnrollStore.getState()))
+                setAddingAngle(false);
+            });
+          }}
+          oneTrip={{ fixture, preparing: preparingVideo, spoken }}
+          onCreated={(product) => {
+            closeEnrollment();
+            setNotice(`Đã thêm ${product.name ?? unnamed}`);
+          }}
+        />
+      ) : null}
+    </View>
+  );
+}
