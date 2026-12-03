@@ -154,7 +154,8 @@ pub async fn record_feedback_event(
            AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM products WHERE store_id = $1 AND id = $3))
            AND ($4::uuid IS NULL OR EXISTS (SELECT 1 FROM products WHERE store_id = $1 AND id = $4))
            AND ($5::uuid IS NULL OR EXISTS (
-               SELECT 1 FROM recognition_observations WHERE store_id = $1 AND scan_id = $2 AND proposal_id = $5))",
+               SELECT 1 FROM recognition_observations
+               WHERE store_id = $1 AND scan_id = $2 AND proposal_id = $5 AND expires_at > now()))",
     )
     .bind(store_id)
     .bind(input.scan_id)
@@ -170,7 +171,7 @@ pub async fn record_feedback_event(
         let same_cart: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM recognition_feedback_events
              WHERE store_id = $1 AND event_id = $2 AND scan_id = $3
-               AND cart_id IS NOT DISTINCT FROM $4)",
+               AND cart_id IS NOT DISTINCT FROM $4 AND expires_at > now())",
         )
         .bind(store_id)
         .bind(target)

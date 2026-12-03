@@ -176,9 +176,11 @@ async fn cart_changed(conn: &mut PgConnection, actor: &Actor, edit: &CartEdit) -
             WHERE d.store_id = $1 AND d.scan_id = $2
          ) OR ($3::uuid IS NOT NULL AND (
             EXISTS (SELECT 1 FROM recognition_feedback_events
-                    WHERE store_id = $1 AND cart_id = $3 AND cart_revision > $4 AND expires_at > now())
+                    WHERE store_id = $1 AND scan_id = $2 AND cart_id = $3
+                      AND cart_revision > $4 AND expires_at > now())
             OR EXISTS (SELECT 1 FROM assistant_actions
                        WHERE store_id = $1 AND kind = 'cart_edit' AND status = 'done'
+                         AND payload->>'scan_id' = $2::uuid::text
                          AND payload->>'cart_id' = $3::uuid::text
                          AND (payload->>'cart_revision')::int >= $4)
          ))",
@@ -380,7 +382,10 @@ async fn owned(conn: &mut PgConnection, actor: &Actor, row: &ActionRow) -> ApiRe
             if let Some(cart_id) = edit.cart_id {
                 // Serialize confirmations of different actions that use the same cart revision.
                 sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-                    .bind(format!("assistant-cart:{}:{cart_id}", actor.store_id))
+                    .bind(format!(
+                        "assistant-cart:{}:{}:{cart_id}",
+                        actor.store_id, edit.scan_id
+                    ))
                     .execute(&mut *conn)
                     .await?;
             }
@@ -422,7 +427,7 @@ async fn owned(conn: &mut PgConnection, actor: &Actor, row: &ActionRow) -> ApiRe
             };
             result["source"] = json!(FeedbackSource::VoiceGlm);
             result["applied_edit"] = json!({
-                "cart_revision": revision,
+                "next_cart_revision": revision,
                 "operation": edit.operation,
                 "proposal_id": edit.proposal_id,
                 "from_product_id": edit.from_product_id,
