@@ -20,6 +20,59 @@ impl Segmenter for MaskSegmenter {
 
 #[tokio::test]
 #[ignore = "real services required; DATABASE_URL, REDIS_URL and all AWS_* storage variables"]
+async fn multi_checkout_keeps_matched_proposal_over_ambiguous_duplicate() {
+    let frame = segment([0., 0., 160., 120.], 1.01354);
+    let pack = segment([50., 14., 61., 91.], 0.99740);
+    let logo = segment([57., 46., 44., 30.], 1.01624);
+    let (app, state, index) = build_state(vec![frame.clone(), pack.clone(), logo.clone()])
+        .await
+        .expect("real services required");
+    let pool = state.postgres.unwrap();
+    let (store_id, member_id, token) = create_store(&app).await;
+    let (red, _) = seed_products(&pool, store_id, member_id, &index).await;
+
+    // Reproduce the fake camera proposals. The contained logo has the highest SAM
+    // score, but its crop yields only an ambiguous match for the same SKU.
+    let photo = encode_png(image::RgbImage::from_fn(160, 120, |x, y| {
+        let colour = if (53..105).contains(&x) && (43..79).contains(&y) {
+            [210, 0, 200]
+        } else {
+            RED
+        };
+        image::Rgb(colour)
+    }));
+    let (status, scan, _) = post_scan(
+        &app,
+        &token,
+        Some(&photo),
+        &[("mode", "multi"), ("purpose", "checkout")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{scan}");
+    let detections = scan["detections"].as_array().unwrap();
+    assert_eq!(detections.len(), 1, "{scan}");
+    assert_eq!(detections[0]["match"], "matched", "{scan}");
+    assert_eq!(
+        detections[0]["candidates"][0]["product_id"],
+        red.to_string()
+    );
+    assert_eq!(detections[0]["bbox"], json!(frame.bbox));
+
+    let suppressed: Vec<Vec<f32>> = sqlx::query_scalar(
+        "SELECT bbox FROM recognition_observations
+         WHERE store_id = $1 AND scan_id = $2 AND presentation = 'suppressed'
+         ORDER BY bbox",
+    )
+    .bind(store_id)
+    .bind(serde_json::from_value::<Uuid>(scan["id"].clone()).unwrap())
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(suppressed, [pack.bbox, logo.bbox]);
+}
+
+#[tokio::test]
+#[ignore = "real services required; DATABASE_URL, REDIS_URL and all AWS_* storage variables"]
 async fn scan_suppresses_duplicate_when_only_masks_overlap_enough() {
     let (app, mut state, index) = build_state(Vec::new())
         .await
