@@ -2,7 +2,9 @@
 //! `GET /v1/recognition/scans/{scanId}`; `/v1/segment` lives in `lib.rs`.
 pub mod classify;
 pub mod encoding_cache;
+pub mod gallery_cache;
 pub mod handlers;
+pub mod imports;
 pub mod pgvector;
 pub mod segment_points;
 pub(crate) mod service;

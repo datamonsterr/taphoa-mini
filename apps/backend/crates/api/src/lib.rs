@@ -90,6 +90,7 @@ pub struct AppState {
     pub decisions: Option<Arc<dyn decisions::DecisionClient>>,
     pub push: Option<Arc<dyn push::PushApi>>,
     pub segment_cache: Arc<recognition::EncodingCache>,
+    pub gallery_cache: Arc<recognition::gallery_cache::GalleryCache>,
     /// Catalog enrollment embeds reference photos. None -> 503 on enroll.
     pub embedder: Option<Arc<dyn Embedder>>,
     /// Duplicate-check search port. None -> catalog queries product_embeddings in SQL.
@@ -168,6 +169,7 @@ impl Default for AppState {
             decisions: None,
             push: None,
             segment_cache: Arc::new(recognition::EncodingCache::default()),
+            gallery_cache: Arc::default(),
             embedder: None,
             vector_index: None,
             recognition: RecognitionConfig::default(),
@@ -298,6 +300,7 @@ pub fn router(state: AppState) -> Router {
         .merge(events::router())
         .merge(catalog::router())
         .merge(recognition::router())
+        .merge(recognition::imports::router())
         .merge(sales::router())
         .merge(debts::router())
         .merge(stock::router())
