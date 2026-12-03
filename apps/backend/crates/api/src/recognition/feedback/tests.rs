@@ -103,6 +103,28 @@ fn targeted_and_implicit_undos_restore_the_previous_edit() {
 }
 
 #[test]
+fn carts_keep_independent_histories_for_the_same_proposal_and_bbox() {
+    use FeedbackOp::*;
+    let first = event(1, 1, Some(1), RemoveFp);
+    let mut other = event(2, 2, Some(1), SwapSku);
+    other.cart_id = Some(id(202));
+    let mut targeted = event(3, 3, None, Undo);
+    targeted.cart_id = other.cart_id;
+    targeted.target_event_id = Some(first.event_id);
+
+    let mut missed = event(4, 1, None, AddMissed);
+    missed.bbox = Some(vec![0.1, 0.2, 0.3, 0.4]);
+    let mut implicit = event(5, 2, None, Undo);
+    implicit.cart_id = other.cart_id;
+    implicit.bbox = missed.bbox.clone();
+
+    assert_eq!(
+        label_ids(&[first, other, targeted, missed, implicit]),
+        [id(1), id(4), id(2)]
+    );
+}
+
+#[test]
 fn checkout_void_removes_weak_credit_and_preserves_explicit_feedback() {
     use FeedbackOp::*;
     let explicit = event(1, 1, Some(1), SwapSku);

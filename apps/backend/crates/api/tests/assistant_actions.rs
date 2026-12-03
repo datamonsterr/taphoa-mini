@@ -217,7 +217,7 @@ async fn voice_cart_proposes_all_edits_and_records_canonical_feedback_once() {
     let to = w.product("Mì Hảo Hảo tôm chua cay", 5_000, None).await;
     let proposal = observed_product(&w, scan, detection, from).await;
     let cart = Uuid::new_v4();
-    for (mut args, tts, expected_from, expected_to, quantity, has_feedback) in [
+    for (index, (mut args, tts, expected_from, expected_to, quantity, has_feedback)) in [
         (
             json!({"operation":"swap_sku","detection_id":detection,"product_query":"MI HAO HAO"}),
             "Đổi thành Mì Hảo Hảo tôm chua cay.",
@@ -250,10 +250,14 @@ async fn voice_cart_proposes_all_edits_and_records_canonical_feedback_once() {
             Some(1),
             true,
         ),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let revision = 3 + index as i32;
         args["scan_id"] = json!(scan);
         args["cart_id"] = json!(cart);
-        args["cart_revision"] = json!(3);
+        args["cart_revision"] = json!(revision);
         let operation = args["operation"].clone();
         let action = propose(&ctx, "propose_cart_edit", args).await;
         assert_eq!(action["kind"], "cart_edit");
@@ -274,6 +278,20 @@ async fn voice_cart_proposes_all_edits_and_records_canonical_feedback_once() {
         assert_eq!(result["scan_id"], json!(scan));
         assert_eq!(result["source"], "voice_glm");
         assert_eq!(result["tts_reply"], tts);
+        assert_eq!(result["cart_revision"], revision);
+        assert_eq!(
+            result["applied_edit"],
+            json!({
+                "cart_revision": revision + 1,
+                "operation": operation,
+                "proposal_id": expected_from.map(|_| proposal),
+                "from_product_id": expected_from,
+                "to_product_id": expected_to,
+                "quantity": quantity,
+                "tts_reply": tts,
+                "feedback_event_id": result["feedback_event_id"]
+            })
+        );
         let replay = decide(&w, &action, &w.seller, "confirm", Some("voice-cart")).await;
         assert_eq!(replay.body, confirmed.body);
         if has_feedback {
@@ -295,7 +313,7 @@ async fn voice_cart_proposes_all_edits_and_records_canonical_feedback_once() {
                     operation.as_str().unwrap().into(),
                     1.0,
                     cart,
-                    3,
+                    revision + 1,
                     w.seller_id
                 )
             );
@@ -312,6 +330,177 @@ async fn voice_cart_proposes_all_edits_and_records_canonical_feedback_once() {
     .await
     .unwrap();
     assert_eq!(feedback_count, 3);
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres and Redis"]
+async fn voice_cart_expires_after_checkout_without_weak_feedback() {
+    let w = World::new().await;
+    let ctx = context(&w, true).await;
+    let (scan, detection) = w.scan_fixture().await;
+    let product = w.product("Milk", 1000, None).await;
+    let proposal = observed_product(&w, scan, detection, product).await;
+    let action = propose(
+        &ctx,
+        "propose_cart_edit",
+        json!({
+            "operation":"change_qty", "scan_id":scan, "proposal_id":proposal, "quantity":2
+        }),
+    )
+    .await;
+    let mut sale = common::world::sale_body(
+        Uuid::now_v7(),
+        &common::world::now_iso(),
+        "transfer",
+        &[(product, 1, 1000)],
+    );
+    sale["lines"][0]["detection_id"] = json!(detection);
+    let sale_reply = w.call("POST", "/v1/sales", &w.seller, sale).await;
+    assert_eq!(
+        sale_reply.status,
+        StatusCode::CREATED,
+        "{}",
+        sale_reply.body
+    );
+    let reply = decide(&w, &action, &w.seller, "confirm", Some("checked-out")).await;
+    assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.body);
+    assert_eq!(reply.body["code"], "action_stale");
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres and Redis"]
+async fn voice_cart_expires_when_the_cart_has_a_later_revision() {
+    let w = World::new().await;
+    let ctx = context(&w, true).await;
+    let (scan, detection) = w.scan_fixture().await;
+    let (other_scan, _) = w.scan_fixture().await;
+    let product = w.product("Milk", 1000, None).await;
+    let proposal = observed_product(&w, scan, detection, product).await;
+    let cart = Uuid::new_v4();
+    let action = propose(
+        &ctx,
+        "propose_cart_edit",
+        json!({
+            "operation":"change_qty", "scan_id":scan, "proposal_id":proposal,
+            "cart_id":cart, "cart_revision":2, "quantity":2
+        }),
+    )
+    .await;
+    for (cart_id, revision) in [(Uuid::new_v4(), 8), (cart, 3)] {
+        let feedback = w
+            .call(
+                "POST",
+                &format!("/v1/recognition/scans/{other_scan}/feedback"),
+                &w.seller,
+                json!({
+                    "event_id":Uuid::new_v4(), "cart_id":cart_id, "cart_revision":revision,
+                    "op":"add_missed", "to_product_id":product
+                }),
+            )
+            .await;
+        assert_eq!(feedback.status, StatusCode::CREATED, "{}", feedback.body);
+    }
+    let reply = decide(&w, &action, &w.seller, "confirm", Some("later-revision")).await;
+    assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.body);
+    assert_eq!(reply.body["code"], "action_stale");
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres and Redis"]
+async fn voice_cart_expires_only_for_an_effective_removal_in_its_cart() {
+    let w = World::new().await;
+    let ctx = context(&w, true).await;
+    let (scan, detection) = w.scan_fixture().await;
+    let product = w.product("Milk", 1000, None).await;
+    let proposal = observed_product(&w, scan, detection, product).await;
+    let cart = Uuid::new_v4();
+    let other_cart = Uuid::new_v4();
+    let args = json!({"operation":"change_qty", "scan_id":scan, "proposal_id":proposal,
+        "cart_id":cart, "cart_revision":3, "quantity":2});
+    let removed = propose(&ctx, "propose_cart_edit", args.clone()).await;
+    let restored = propose(&ctx, "propose_cart_edit", args).await;
+    let event = Uuid::new_v4();
+    let path = format!("/v1/recognition/scans/{scan}/feedback");
+    for (event_id, cart_id) in [(event, cart), (Uuid::new_v4(), other_cart)] {
+        let feedback = w
+            .call(
+                "POST",
+                &path,
+                &w.seller,
+                json!({
+                    "event_id":event_id, "cart_id":cart_id, "cart_revision":2,
+                    "op":"remove_fp", "proposal_id":proposal
+                }),
+            )
+            .await;
+        assert_eq!(feedback.status, StatusCode::CREATED, "{}", feedback.body);
+    }
+    let reply = decide(&w, &removed, &w.seller, "confirm", Some("removed")).await;
+    assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.body);
+    assert_eq!(reply.body["code"], "action_stale");
+
+    let undo = w
+        .call(
+            "POST",
+            &path,
+            &w.seller,
+            json!({
+                "event_id":Uuid::new_v4(), "cart_id":cart, "cart_revision":3,
+                "op":"undo", "target_event_id":event
+            }),
+        )
+        .await;
+    assert_eq!(undo.status, StatusCode::CREATED, "{}", undo.body);
+    let expired_event = Uuid::new_v4();
+    let expired_removal = w
+        .call(
+            "POST",
+            &path,
+            &w.seller,
+            json!({
+                "event_id":expired_event, "cart_id":cart, "cart_revision":4,
+                "op":"remove_fp", "proposal_id":proposal
+            }),
+        )
+        .await;
+    assert_eq!(
+        expired_removal.status,
+        StatusCode::CREATED,
+        "{}",
+        expired_removal.body
+    );
+    sqlx::query("UPDATE recognition_feedback_events SET expires_at = now() WHERE store_id = $1 AND event_id = $2")
+        .bind(w.store_id).bind(expired_event).execute(w.pool()).await.unwrap();
+    let reply = decide(&w, &restored, &w.seller, "confirm", Some("restored")).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.body["status"], "done", "{}", reply.body);
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres and Redis"]
+async fn voice_cart_quantity_edit_advances_cart_revision() {
+    let w = World::new().await;
+    let ctx = context(&w, true).await;
+    let (scan, detection) = w.scan_fixture().await;
+    let product = w.product("Milk", 1000, None).await;
+    let proposal = observed_product(&w, scan, detection, product).await;
+    let args = json!({"operation":"change_qty", "scan_id":scan, "proposal_id":proposal,
+        "cart_id":Uuid::new_v4(), "cart_revision":3, "quantity":2});
+    let first = propose(&ctx, "propose_cart_edit", args.clone()).await;
+    let second = propose(&ctx, "propose_cart_edit", args).await;
+    let (left, right) = tokio::join!(
+        decide(&w, &first, &w.seller, "confirm", Some("first-quantity")),
+        decide(&w, &second, &w.seller, "confirm", Some("second-quantity")),
+    );
+    let (applied, stale) = if left.status == StatusCode::OK {
+        (left, right)
+    } else {
+        (right, left)
+    };
+    assert_eq!(applied.status, StatusCode::OK, "{}", applied.body);
+    assert_eq!(applied.body["result"]["applied_edit"]["cart_revision"], 4);
+    assert_eq!(stale.status, StatusCode::CONFLICT, "{}", stale.body);
+    assert_eq!(stale.body["code"], "action_stale");
 }
 
 #[tokio::test]

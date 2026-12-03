@@ -94,12 +94,67 @@ async fn feedback_validates_references_and_replays_the_original_event() {
     expected["replayed"] = json!(true);
     assert_eq!(replay.body, expected);
 
-    let mut changed = body;
+    let mut changed = body.clone();
     changed["to_product_id"] = json!(foreign);
     assert_eq!(
         w.call("POST", &path, &w.seller, changed).await.body,
         expected
     );
+
+    for (path, actor, body) in [
+        (feedback_path(other_scan), &w.seller, body.clone()),
+        (path.clone(), &w.lead, body.clone()),
+        (
+            path.clone(),
+            &w.seller,
+            json!({"event_id": event_id, "cart_revision": 3, "op": "remove_fp"}),
+        ),
+    ] {
+        let reply = w.call("POST", &path, actor, body).await;
+        assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.body);
+        assert!(reply.body.get("actor_id").is_none());
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL and REDIS_URL"]
+async fn feedback_undo_target_must_share_the_scan_and_cart() {
+    let w = World::new().await;
+    let (scan, _) = w.scan_fixture().await;
+    let (other_scan, _) = w.scan_fixture().await;
+    let event_id = Uuid::new_v4();
+    let cart_id = Uuid::new_v4();
+    let path = feedback_path(scan);
+    let original = w
+        .call(
+            "POST",
+            &path,
+            &w.seller,
+            json!({
+                "event_id": event_id, "cart_id": cart_id, "cart_revision": 3, "op": "add_missed"
+            }),
+        )
+        .await;
+    assert_eq!(original.status, StatusCode::CREATED, "{}", original.body);
+    for (scan, cart, target) in [
+        (scan, Some(Uuid::new_v4()), event_id),
+        (scan, None, event_id),
+        (other_scan, Some(cart_id), event_id),
+        (scan, Some(cart_id), Uuid::new_v4()),
+    ] {
+        let reply = w
+            .call(
+                "POST",
+                &feedback_path(scan),
+                &w.seller,
+                json!({
+                    "event_id": Uuid::new_v4(), "cart_id": cart, "cart_revision": 4,
+                    "op": "undo", "target_event_id": target
+                }),
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
+    }
 
     let undo = w
         .call(
@@ -107,16 +162,24 @@ async fn feedback_validates_references_and_replays_the_original_event() {
             &path,
             &w.seller,
             json!({
-                "event_id": Uuid::new_v4(), "cart_revision": 4, "op": "undo",
-                "source": "voice_glm", "target_event_id": event_id
+                "event_id": Uuid::new_v4(), "cart_id": cart_id, "cart_revision": 4,
+                "op": "undo", "target_event_id": event_id
             }),
         )
         .await;
     assert_eq!(undo.status, StatusCode::CREATED, "{}", undo.body);
-    assert_eq!(undo.body["source"], "voice_glm");
+    assert_eq!(undo.body["source"], "ui_edit");
     assert_eq!(undo.body["weight"], 0.0);
     assert_eq!(undo.body["target_event_id"], json!(event_id));
+}
 
+#[tokio::test]
+#[ignore = "requires DATABASE_URL and REDIS_URL"]
+async fn feedback_source_is_assigned_by_the_http_handler() {
+    let w = World::new().await;
+    let (scan, detection) = w.scan_fixture().await;
+    let proposal = observation(&w, scan, detection).await;
+    let path = feedback_path(scan);
     let forged = w
         .call(
             "POST",
@@ -129,6 +192,68 @@ async fn feedback_validates_references_and_replays_the_original_event() {
         )
         .await;
     assert_eq!(forged.status, StatusCode::BAD_REQUEST);
+
+    for source in ["voice_glm", "checkout", "system", "unrecognized"] {
+        let reply = w
+            .call(
+                "POST",
+                &path,
+                &w.seller,
+                json!({
+                    "event_id": Uuid::new_v4(), "cart_revision": 5, "op": "remove_fp",
+                    "source": source, "proposal_id": proposal
+                }),
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+        assert_eq!(reply.body["source"], "ui_edit");
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL and REDIS_URL"]
+async fn feedback_rejects_a_conflicting_insert_winner() {
+    use std::time::Duration;
+
+    let w = World::new().await;
+    let (scan, _) = w.scan_fixture().await;
+    let event_id = Uuid::new_v4();
+    let mut winner = w.pool().begin().await.unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *winner)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO recognition_feedback_events (store_id, event_id, scan_id, actor_id, source, op, weight)
+         VALUES ($1,$2,$3,$4,'ui_edit','remove_fp',1)",
+    )
+    .bind(w.store_id).bind(event_id).bind(scan).bind(w.seller_id)
+    .execute(&mut *winner).await.unwrap();
+    let path = feedback_path(scan);
+    let submit = w.call(
+        "POST",
+        &path,
+        &w.seller,
+        json!({
+            "event_id": event_id, "cart_revision": 1, "op": "add_missed"
+        }),
+    );
+    let commit = async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let blocked: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))",
+                ).bind(pid).fetch_one(w.pool()).await.unwrap();
+                if blocked {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        winner.commit().await.unwrap();
+    };
+    let (reply, ()) = tokio::join!(submit, commit);
+    assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.body);
 }
 
 async fn sale_events(w: &World, sale: Uuid) -> Vec<(String, Uuid, f32, Option<Uuid>)> {
@@ -166,24 +291,61 @@ async fn checkout_records_only_unchanged_linked_lines_and_voids_each_confirmatio
         observation(&w, scan, second).await,
     ];
     proposals.sort_unstable();
-    observation(&w, edited_scan, edited).await;
+    let edited_proposal = observation(&w, edited_scan, edited).await;
+    let mut excluded = Vec::new();
+    for (presentation, expired) in [("unknown", false), ("suppressed", false), ("accept", true)] {
+        let (scan, detection) = w.scan_fixture().await;
+        let proposal = observation(&w, scan, detection).await;
+        sqlx::query(
+            "UPDATE recognition_observations SET presentation = $2,
+            expires_at = CASE WHEN $3 THEN now() - interval '1 second' ELSE expires_at END
+            WHERE store_id = $1 AND proposal_id = $4",
+        )
+        .bind(w.store_id)
+        .bind(presentation)
+        .bind(expired)
+        .bind(proposal)
+        .execute(w.pool())
+        .await
+        .unwrap();
+        excluded.push((scan, detection, proposal));
+    }
+    for (proposal, shown) in proposals
+        .into_iter()
+        .map(|p| (p, product))
+        .chain([(edited_proposal, other_product)])
+        .chain(excluded.iter().map(|&(_, _, p)| (p, product)))
+    {
+        sqlx::query("UPDATE recognition_observations SET candidate_features = $2 WHERE store_id = $1 AND proposal_id = $3")
+            .bind(w.store_id).bind(json!([{"product_id": shown}])).bind(proposal)
+            .execute(w.pool()).await.unwrap();
+    }
 
     let sale = Uuid::now_v7();
-    let mut body = sale_body(sale, &now_iso(), "transfer", &[(product, 1, 1000); 5]);
-    body["scan_ids"] = json!([scan, legacy_scan, edited_scan]);
-    for (i, (detection, suggestion)) in [
-        (first, product),
-        (second, product),
-        (legacy, product),
-        (edited, other_product),
+    let mut body = sale_body(sale, &now_iso(), "transfer", &[(product, 1, 1000); 8]);
+    let scans: Vec<_> = [scan, legacy_scan, edited_scan]
+        .into_iter()
+        .chain(excluded.iter().map(|&(scan, _, _)| scan))
+        .collect();
+    body["scan_ids"] = json!(scans);
+    for (i, (detection, supplied)) in [
+        (first, None),
+        (second, Some(other_product)),
+        (legacy, Some(product)),
+        (edited, Some(product)),
     ]
     .into_iter()
+    .chain(
+        excluded
+            .iter()
+            .map(|&(_, detection, _)| (detection, Some(product))),
+    )
     .enumerate()
     {
         body["lines"][i]["detection_id"] = json!(detection);
-        body["lines"][i]["suggested_product_id"] = json!(suggestion);
+        body["lines"][i]["suggested_product_id"] = json!(supplied);
     }
-    body["lines"][4]["suggested_product_id"] = json!(product);
+    body["lines"][7]["suggested_product_id"] = json!(product);
 
     for expected in [StatusCode::CREATED, StatusCode::OK] {
         let reply = w.call("POST", "/v1/sales", &w.seller, body.clone()).await;
