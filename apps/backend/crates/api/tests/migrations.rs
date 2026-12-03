@@ -135,6 +135,55 @@ async fn every_table_exists_and_migrations_are_idempotent() {
 
 #[tokio::test]
 #[ignore = "real Postgres required"]
+async fn recognition_policy_relationships_require_the_same_store_and_model() {
+    let Some(pool) = pool().await else { return };
+    let mut tx = pool.begin().await.unwrap();
+    let stores: Vec<uuid::Uuid> =
+        sqlx::query_scalar("INSERT INTO stores (name) VALUES ('policy'), ('other') RETURNING id")
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+    let parent: i64 = sqlx::query_scalar(
+        "INSERT INTO recognition_policies (store_id, model_key) VALUES ($1, 'same') RETURNING id",
+    )
+    .bind(stores[0])
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+
+    for sql in [
+        "INSERT INTO recognition_policies (store_id, model_key, parent_policy_id) VALUES ($1, $2, $3)",
+        "INSERT INTO recognition_store_state (store_id, model_key, policy_id) VALUES ($1, $2, $3)",
+    ] {
+        for (store, model) in [(stores[0], "other"), (stores[1], "same")] {
+            let mut savepoint = sqlx::Acquire::begin(&mut tx).await.unwrap();
+            let result = sqlx::query(sql)
+                .bind(store)
+                .bind(model)
+                .bind(parent)
+                .execute(&mut *savepoint)
+                .await;
+            savepoint.rollback().await.unwrap();
+            let error = result.expect_err(sql);
+            assert!(
+                error
+                    .as_database_error()
+                    .unwrap()
+                    .is_foreign_key_violation()
+            );
+        }
+        sqlx::query(sql)
+            .bind(stores[0])
+            .bind("same")
+            .bind(parent)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore = "real Postgres required"]
 async fn hnsw_index_and_store_leading_indexes() {
     let Some(pool) = pool().await else { return };
     let def: String = sqlx::query_scalar(

@@ -10,6 +10,7 @@ use crate::{
     idempotency::{Idempotent, check, request_hash},
     money,
     pagination::{Page, PageParams, decode_cursor, encode_cursor},
+    recognition::feedback,
     time::business_date,
 };
 use axum::{
@@ -393,6 +394,20 @@ async fn create(
             .execute(&mut *tx)
             .await?;
     }
+    let recognition_links: Vec<_> = input
+        .lines
+        .iter()
+        .filter_map(|line| line.detection_id.zip(line.product_id))
+        .collect();
+    feedback::record_checkout_confirmations(
+        &mut tx,
+        actor.store_id,
+        actor.member_id,
+        input.id,
+        &input.scan_ids,
+        &recognition_links,
+    )
+    .await?;
     event(&mut tx, &actor, "sale.created", json!({"sale_id":input.id,"code":code,"total":input.total,"payment_method":input.payment_method,"member_id":actor.member_id,"business_date":date,"line_count":input.lines.len(),"manual_lines":input.lines.iter().filter(|line| line.product_id.is_none()).count(),"voice_lines":input.lines.iter().filter(|line| line.source == "voice").count(),"credit_amount":input.credit_amount(),"customer_id":input.customer_id()})).await?;
     if let Some(customer) = input.customer_id() {
         // The customer row is already locked; the sale and its debt entry commit together.
@@ -564,6 +579,7 @@ async fn void(
         // Server time only: a client-supplied `voided_at` could move the void (and its debt entry) to another day.
         let voided_at = state.clock.now();
         sqlx::query("UPDATE sales SET status='voided',void_reason=$3,voided_by=$4,voided_at=$5 WHERE store_id=$1 AND id=$2").bind(actor.store_id).bind(id).bind(&input.reason).bind(actor.member_id).bind(voided_at).execute(&mut *tx).await?;
+        feedback::record_checkout_void(&mut tx, actor.store_id, actor.member_id, id).await?;
         event(
             &mut tx,
             &actor,

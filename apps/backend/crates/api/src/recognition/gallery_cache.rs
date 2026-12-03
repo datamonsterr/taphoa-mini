@@ -1,4 +1,5 @@
 //! In-memory snapshots and batched SQL lookup for exact tenant gallery scoring.
+use super::classify::{DEFAULT_MATCH_FLOOR, RecognitionConfig};
 use anyhow::{Context, ensure};
 use futures_util::TryStreamExt;
 use pgvector::Vector;
@@ -11,8 +12,41 @@ use std::{
 use uuid::Uuid;
 
 pub const DEFAULT_GALLERY_CACHE_BYTES: usize = 64 * 1024 * 1024;
-pub const PARTIAL_REAL_FLOOR: f32 = 0.45;
-const PARTIAL_BOOST_CAP: f32 = 0.03;
+pub(super) const MAX_PARTIAL_VIEW_BOOST: f32 = 0.03;
+
+/// Bounded partial-view similarity boost when `eligible` and `real_score >= match_floor`.
+pub(super) fn partial_view_boost(
+    real_score: f32,
+    partial_similarity: f32,
+    match_floor: f32,
+    eligible: bool,
+) -> f32 {
+    if !eligible
+        || !real_score.is_finite()
+        || !partial_similarity.is_finite()
+        || !match_floor.is_finite()
+        || real_score < match_floor
+    {
+        return 0.0;
+    }
+    let boost = (partial_similarity - real_score).clamp(0.0, MAX_PARTIAL_VIEW_BOOST);
+    if boost == 0.0 { 0.0 } else { boost }
+}
+
+fn default_match_floor(model_key: &str) -> f32 {
+    let bare = ["siglip2", "dinov2", "mock"]
+        .into_iter()
+        .find(|&family| {
+            model_key == family
+                || model_key
+                    .strip_prefix(family)
+                    .is_some_and(|rest| rest.starts_with(['-', '@', '/']))
+        })
+        .unwrap_or(model_key);
+    RecognitionConfig::for_model(bare)
+        .map(|config| config.match_floor)
+        .unwrap_or(DEFAULT_MATCH_FLOOR)
+}
 
 pub struct StoreGallery {
     pub store_id: Uuid,
@@ -45,6 +79,15 @@ pub struct GalleryHit {
 
 impl CachedBundle {
     pub(super) fn score(&self, query: &[f32], truncated: bool) -> Option<GalleryHit> {
+        self.score_with_floor(query, truncated, DEFAULT_MATCH_FLOOR)
+    }
+
+    pub(super) fn score_with_floor(
+        &self,
+        query: &[f32],
+        truncated: bool,
+        match_floor: f32,
+    ) -> Option<GalleryHit> {
         let best_real = best_dot(query, &self.real_medoids);
         let centroid = self.centroid.as_ref().map(|v| dot(query, v));
         let base = match (best_real, centroid) {
@@ -52,9 +95,12 @@ impl CachedBundle {
             (Some(score), None) | (None, Some(score)) => score,
             (None, None) => return None,
         };
-        let boost = if truncated && best_real.is_some_and(|score| score >= PARTIAL_REAL_FLOOR) {
+        let eligible = truncated
+            && match_floor.is_finite()
+            && best_real.is_some_and(|real| real >= match_floor);
+        let boost = if eligible {
             best_dot(query, &self.partial_medoids).map_or(0.0, |partial| {
-                (partial - base).clamp(0.0, PARTIAL_BOOST_CAP)
+                partial_view_boost(base, partial, match_floor, true)
             })
         } else {
             0.0
@@ -107,6 +153,24 @@ impl StoreGallery {
         limit: usize,
         active_products: Option<&HashSet<Uuid>>,
     ) -> Vec<Vec<GalleryHit>> {
+        self.score_batch_with_floor(
+            queries,
+            truncated,
+            limit,
+            active_products,
+            default_match_floor(&self.model_key),
+        )
+    }
+
+    /// Queries are L2-normalized. Missing truncation flags are treated as false.
+    pub fn score_batch_with_floor(
+        &self,
+        queries: &[&[f32]],
+        truncated: &[bool],
+        limit: usize,
+        active_products: Option<&HashSet<Uuid>>,
+        match_floor: f32,
+    ) -> Vec<Vec<GalleryHit>> {
         let active: Vec<_> = self
             .bundles
             .iter()
@@ -122,7 +186,7 @@ impl StoreGallery {
                 let truncated = truncated.get(i).copied().unwrap_or(false);
                 let mut hits: Vec<_> = active
                     .iter()
-                    .filter_map(|bundle| bundle.score(query, truncated))
+                    .filter_map(|bundle| bundle.score_with_floor(query, truncated, match_floor))
                     .collect();
                 hits.sort_unstable_by(|a, b| {
                     b.similarity

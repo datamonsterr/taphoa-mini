@@ -25,6 +25,9 @@ pub struct Segment {
     pub area: u32,
 }
 
+/// A segment and its optional binary mask at the segmenter's whole-frame resolution.
+pub type MaskedSegment = (Segment, Option<image::GrayImage>);
+
 /// A point prompt in photo pixel coordinates.
 /// `label` 1 = foreground, 0 = background.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -105,6 +108,21 @@ pub trait Segmenter: Send + Sync {
         control.check()?;
         self.segment(image)
     }
+
+    fn segment_with_masks(
+        &self,
+        image: &[u8],
+        control: Option<&work::WorkControl>,
+    ) -> Result<Vec<MaskedSegment>, SegmentError> {
+        let segments = match control {
+            Some(control) => self.segment_with_control(image, control)?,
+            None => self.segment(image)?,
+        };
+        Ok(segments
+            .into_iter()
+            .map(|segment| (segment, None))
+            .collect())
+    }
 }
 
 pub struct YoloSegmenter;
@@ -171,11 +189,21 @@ pub fn bbox_iou(a: [f32; 4], b: [f32; 4]) -> f32 {
 }
 
 pub fn filter_and_nms(
-    mut segments: Vec<Segment>,
+    segments: Vec<Segment>,
     options: &SamOptions,
     image_area: u64,
 ) -> Vec<Segment> {
-    segments.retain(|s| {
+    filter_and_nms_by(segments, options, image_area, |segment| segment)
+}
+
+fn filter_and_nms_by<T>(
+    mut segments: Vec<T>,
+    options: &SamOptions,
+    image_area: u64,
+    segment: impl Fn(&T) -> &Segment,
+) -> Vec<T> {
+    segments.retain(|candidate| {
+        let s = segment(candidate);
         s.score.is_finite()
             && s.score >= options.min_score
             && s.area >= options.min_area
@@ -184,12 +212,12 @@ pub fn filter_and_nms(
             && s.bbox[2] > 0.0
             && s.bbox[3] > 0.0
     });
-    segments.sort_by(|a, b| b.score.total_cmp(&a.score));
-    let mut kept: Vec<Segment> = Vec::new();
+    segments.sort_by(|a, b| segment(b).score.total_cmp(&segment(a).score));
+    let mut kept = Vec::new();
     for candidate in segments {
         if kept
             .iter()
-            .all(|s| bbox_iou(s.bbox, candidate.bbox) <= options.nms_iou)
+            .all(|s| bbox_iou(segment(s).bbox, segment(&candidate).bbox) <= options.nms_iou)
         {
             kept.push(candidate);
         }

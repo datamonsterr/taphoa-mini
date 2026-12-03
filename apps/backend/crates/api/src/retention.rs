@@ -1,4 +1,4 @@
-//! Daily compaction of sync history and cleanup of published outbox events.
+//! Daily compaction of sync history and cleanup of outbox and recognition data.
 use sqlx::PgPool;
 use std::time::Duration;
 use tokio::{sync::watch, task::JoinHandle};
@@ -43,6 +43,8 @@ pub async fn run_once(pool: &PgPool) -> anyhow::Result<RetentionReport> {
             .await?
             .rows_affected();
             tx.commit().await?;
+            crate::recognition::feedback::purge_expired_feedback_and_observations(pool).await?;
+            refit_recognition_policies(pool).await?;
             Ok(RetentionReport {
                 change_log_deleted: change_log_deleted as u64,
                 outbox_deleted,
@@ -55,6 +57,36 @@ pub async fn run_once(pool: &PgPool) -> anyhow::Result<RetentionReport> {
         result
     })
     .await
+}
+
+async fn refit_recognition_policies(pool: &PgPool) -> anyhow::Result<()> {
+    let now = chrono::Utc::now();
+    let stores: Vec<(uuid::Uuid, String)> = sqlx::query_as(
+        "SELECT DISTINCT o.store_id, o.model_key
+         FROM recognition_observations o
+         LEFT JOIN recognition_store_state s USING (store_id, model_key)
+         LEFT JOIN recognition_policies p
+           ON (p.store_id, p.model_key, p.id) = (s.store_id, s.model_key, s.policy_id)
+         WHERE o.expires_at > $1 AND EXISTS (
+             SELECT 1 FROM recognition_feedback_events f
+             WHERE (f.store_id, f.scan_id) = (o.store_id, o.scan_id)
+               AND f.expires_at > $1 AND f.created_at <= $1
+               AND (p.feedback_watermark IS NULL OR f.created_at > p.feedback_watermark)
+               AND f.op IN ('swap_sku', 'remove_fp', 'add_missed', 'undo')
+         )",
+    )
+    .bind(now)
+    .fetch_all(pool)
+    .await?;
+    for (store_id, model_key) in stores {
+        if let Err(error) =
+            crate::recognition::reranker::run_store_policy_refit(pool, store_id, &model_key, now)
+                .await
+        {
+            crate::error::log_anyhow_error!(warn, &error, %store_id, %model_key, "recognition policy refit failed");
+        }
+    }
+    Ok(())
 }
 
 pub fn spawn(pool: PgPool, mut shutdown: watch::Receiver<bool>) -> JoinHandle<()> {

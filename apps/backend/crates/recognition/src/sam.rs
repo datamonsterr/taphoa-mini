@@ -1,4 +1,4 @@
-use crate::{Segment, SegmentError, Segmenter, filter_and_nms};
+use crate::{MaskedSegment, Segment, SegmentError, Segmenter, filter_and_nms_by};
 use image::{DynamicImage, GrayImage, imageops::FilterType};
 use ort::{
     session::{Session, builder::GraphOptimizationLevel},
@@ -299,7 +299,7 @@ impl SamSegmenter {
         &self,
         image: &DynamicImage,
         control: Option<&crate::work::WorkControl>,
-    ) -> Result<(Vec<Segment>, SegmentTimings), SegmentError> {
+    ) -> Result<(SegmentMasks, SegmentTimings), SegmentError> {
         let t0 = std::time::Instant::now();
         let (width, height) = (image.width(), image.height());
         let rgb = image.to_rgb8();
@@ -366,16 +366,15 @@ impl SamSegmenter {
                         .min(mask_height as usize - 1);
                     !found
                         .iter()
-                        .any(|(_, mask)| mask[my * mask_width as usize + mx])
+                        .any(|(_, mask)| mask[my * mask_width as usize + mx] != 0)
                 })
                 .collect();
             found.extend(self.run_round(&remaining, embedding_shape, embeddings, dims, control)?);
         }
-        let mut candidates: Vec<Segment> = found.into_iter().map(|(s, _)| s).collect();
         // Scale boxes and areas from mask resolution back to the original photo.
         let sx = f64::from(width) / f64::from(mask_width);
         let sy = f64::from(height) / f64::from(mask_height);
-        for c in &mut candidates {
+        for (c, _) in &mut found {
             let x0 = (f64::from(c.bbox[0]) * sx).floor();
             let y0 = (f64::from(c.bbox[1]) * sy).floor();
             let x1 = (f64::from(c.bbox[0] + c.bbox[2]) * sx)
@@ -388,13 +387,14 @@ impl SamSegmenter {
             c.area = (f64::from(c.area) * sx * sy).round() as u32;
         }
         let prompts_ms = t2.elapsed().as_secs_f64() * 1000.0;
-        let segments = filter_and_nms(
-            candidates,
+        let segments = filter_and_nms_by(
+            found,
             &self.options,
             u64::from(width) * u64::from(height),
+            |(segment, _)| segment,
         );
         Ok((
-            segments,
+            SegmentMasks { segments, dims },
             SegmentTimings {
                 decode_ms: 0.0,
                 preprocess_ms,
@@ -410,12 +410,13 @@ impl SamSegmenter {
         bytes: &[u8],
     ) -> Result<(Vec<Segment>, SegmentTimings), SegmentError> {
         self.segment_controlled(bytes, None)
+            .map(|(found, timings)| (found.into_boxes(), timings))
     }
     fn segment_controlled(
         &self,
         bytes: &[u8],
         control: Option<&crate::work::WorkControl>,
-    ) -> Result<(Vec<Segment>, SegmentTimings), SegmentError> {
+    ) -> Result<(SegmentMasks, SegmentTimings), SegmentError> {
         crate::work::checkpoint(control)?;
         let t = std::time::Instant::now();
         let image = decode(bytes)?;
@@ -623,7 +624,21 @@ fn decode(bytes: &[u8]) -> Result<DynamicImage, SegmentError> {
 }
 
 /// An accepted segment (mask resolution) with its foreground bitmap, used for coverage tests.
-type Found = (Segment, Vec<bool>);
+type Found = (Segment, Vec<u8>);
+
+struct SegmentMasks {
+    segments: Vec<Found>,
+    dims: (u32, u32),
+}
+
+impl SegmentMasks {
+    fn into_boxes(self) -> Vec<Segment> {
+        self.segments
+            .into_iter()
+            .map(|(segment, _)| segment)
+            .collect()
+    }
+}
 
 /// Decode automatic-mode grid points (each is a single-point foreground prompt).
 fn decode_points_auto(
@@ -673,7 +688,7 @@ fn decode_points_auto(
             {
                 // Whole-scene masks must not count as "covering" every remaining point.
                 if f64::from(segment.area) <= pixels as f64 * f64::from(options.max_area_ratio) {
-                    out.push((segment, mask.iter().map(|v| *v > 0.0).collect()));
+                    out.push((segment, mask.iter().map(|v| u8::from(*v > 0.0)).collect()));
                 }
             }
         }
@@ -749,7 +764,20 @@ impl Segmenter for SamSegmenter {
         control: &crate::work::WorkControl,
     ) -> Result<Vec<Segment>, SegmentError> {
         self.segment_controlled(bytes, Some(control))
-            .map(|(segments, _)| segments)
+            .map(|(found, _)| found.into_boxes())
+    }
+    fn segment_with_masks(
+        &self,
+        bytes: &[u8],
+        control: Option<&crate::work::WorkControl>,
+    ) -> Result<Vec<MaskedSegment>, SegmentError> {
+        let (found, _) = self.segment_controlled(bytes, control)?;
+        let (width, height) = found.dims;
+        Ok(found
+            .segments
+            .into_iter()
+            .map(|(segment, pixels)| (segment, GrayImage::from_raw(width, height, pixels)))
+            .collect())
     }
 }
 

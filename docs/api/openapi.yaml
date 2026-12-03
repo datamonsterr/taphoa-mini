@@ -3296,8 +3296,8 @@ components:
           items: { $ref: '#/components/schemas/ProductUnit' }
         images:
           type: array
-          minItems: 1
           maxItems: 8
+          description: Catalog images. Voice enrollment can create a product without images.
           items: { $ref: '#/components/schemas/ProductImage' }
         index_status:
           type: string
@@ -4665,6 +4665,8 @@ components:
             - repayment
             - debt_adjustment
             - invite
+            - cart_edit
+            - voice_enroll
         status:
           type: string
           enum:

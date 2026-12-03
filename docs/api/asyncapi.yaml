@@ -766,6 +766,8 @@ components:
                       - repayment
                       - debt_adjustment
                       - invite
+                      - cart_edit
+                      - voice_enroll
                   thread_id:
                     $ref: '#/components/schemas/Uuid'
                   decided_by:
@@ -808,6 +810,8 @@ components:
                       - repayment
                       - debt_adjustment
                       - invite
+                      - cart_edit
+                      - voice_enroll
                   thread_id:
                     $ref: '#/components/schemas/Uuid'
                   decided_by:
