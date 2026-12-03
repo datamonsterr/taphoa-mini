@@ -112,11 +112,12 @@ export default defineRailway((ctx) => {
       // Set by the deploy workflow to the deployed git SHA.
       SERVICE_VERSION: preserve(),
       OPENROUTER_API_KEY: preserve(),
+      ZAI_API_KEY: preserve(),
       EXPO_ACCESS_TOKEN: preserve(),
       DECISIONS_MODEL: 'inception/mercury-decide',
-      // Railway always uses real models; never deploy the scripted provider.
-      ASSISTANT_MODEL_PROVIDER: 'openrouter',
-      // Per-environment free-model order, updated by X7 comparisons.
+      // Railway uses the direct Z.AI provider.
+      ASSISTANT_MODEL_PROVIDER: 'zai',
+      // Optional per-environment override of the Z.AI model list.
       ASSISTANT_MODELS: preserve(),
       // Per-environment store message cap.
       ASSISTANT_DAILY_MESSAGES_PER_STORE: preserve(),

@@ -131,13 +131,21 @@ service-specific Dockerfile edits.
 
 ### Assistant
 
-Railway uses `ASSISTANT_MODEL_PROVIDER=openrouter` and
-`ASSISTANT_REASONING_EFFORT=low` in `.railway/railway.ts`. Production must never
-use the `scripted` provider. Local `.env.example` files select `scripted` so local
-assistant turns need no model network calls. OpenRouter uses the shared
-`OPENROUTER_API_KEY`; paid and `:free` OpenRouter model IDs are accepted. Paid generations report actual OpenRouter usage costs; keep a finite USD limit on each environment key.
+Railway uses `ASSISTANT_MODEL_PROVIDER=zai` and `ASSISTANT_REASONING_EFFORT=low`
+in `.railway/railway.ts`. The assistant calls Z.AI directly with `ZAI_API_KEY`
+and defaults to `glm-5.3-flash`. Before switching an environment to Z.AI, set its
+`ZAI_API_KEY` and clear any preserved OpenRouter model override or replace it
+with plain Z.AI model IDs. Local `.env.example` files select `scripted` so local
+assistant turns need no model network calls. Production requires a live provider.
 
-Voice uses the same key. OpenRouter can require **at least $0.50 of remaining key
+Voice still uses OpenRouter for speech-to-text and uses `OPENROUTER_API_KEY`.
+OpenRouter is also an optional assistant fallback. Set
+`ASSISTANT_MODEL_PROVIDER=openrouter` and use OpenRouter `author/model` IDs for
+any model override. OpenRouter accepts paid and `:free` models and reports actual
+usage costs for paid generations. Its default model list is
+`z-ai/glm-5.3-flash,nvidia/nemotron-3.5-lightning:free`.
+
+OpenRouter can require **at least $0.50 of remaining key
 allowance for audio**, even when text requests succeed and the account has credit.
 If voice logs show `spend_limit`, HTTP/code `402`, and
 `limit_source=openrouter_key_limit`, raise the environment key's limit in
@@ -161,19 +169,22 @@ credit. A live eval refused by its own estimated-budget preflight succeeds with 
 `skipped: budget` annotation, summary, and `run` job output `result` so downstream
 jobs can distinguish it from an evaluation failure.
 
-| Variable                                 | Default / purpose                                                          | Railway management                                                            |
-| ---------------------------------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| `ASSISTANT_MODEL_PROVIDER`               | Backend default `openrouter`; local examples use `scripted`                | Fixed `openrouter`                                                            |
-| `ASSISTANT_MODELS`                       | Ordered fallbacks: `z-ai/glm-5.3-flash,nvidia/nemotron-3.5-lightning:free` | Per environment, `preserve()`; X7 updates the order                           |
-| `ASSISTANT_DAILY_MESSAGES_PER_STORE`     | `60` user messages per store per business day                              | Per environment, `preserve()`                                                 |
-| `ASSISTANT_ALLOW_EVAL_HEADERS`           | Backend default `0`; `1` enables eval run/model headers and pinned dates   | Per environment, `preserve()`; `1` on `test` only, `0` or unset in production |
-| `ASSISTANT_REASONING_EFFORT`             | `low`                                                                      | Fixed `low`                                                                   |
-| `ASSISTANT_FEEDBACK_SURVEY_ID`           | Optional PostHog survey id                                                 | Per environment, `preserve()`                                                 |
-| `ASSISTANT_FEEDBACK_QUESTION_ID`         | Optional rating question id; required with survey id                       | Per environment, `preserve()`                                                 |
-| `ASSISTANT_FEEDBACK_COMMENT_QUESTION_ID` | Optional comment question id                                               | Per environment, `preserve()`                                                 |
-| `ASSISTANT_OPENROUTER_URL`               | `https://openrouter.ai/api/v1/chat/completions`                            | Backend default; local mock override                                          |
-| `ASSISTANT_FIRST_TOKEN_TIMEOUT_MS`       | `20000` ms to the first token                                              | Backend default                                                               |
-| `ASSISTANT_MODEL_TIMEOUT_MS`             | `60000` ms per model attempt                                               | Backend default                                                               |
+| Variable                                 | Default / purpose                                                        | Railway management                                                            |
+| ---------------------------------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
+| `ASSISTANT_MODEL_PROVIDER`               | Backend defaults to `openrouter`. Local examples use `scripted`.         | Fixed `zai`                                                                   |
+| `ASSISTANT_MODELS`                       | Z.AI defaults to `glm-5.3-flash`                                         | Per environment, `preserve()`                                                 |
+| `ZAI_API_KEY`                            | Required with the `zai` provider                                         | Per environment, `preserve()`                                                 |
+| `OPENROUTER_API_KEY`                     | Used by voice STT and the optional OpenRouter assistant provider         | Per environment, `preserve()`                                                 |
+| `ASSISTANT_ZAI_URL`                      | `https://api.z.ai/api/paas/v4/chat/completions`                          | Local mocks can override the default                                          |
+| `ASSISTANT_DAILY_MESSAGES_PER_STORE`     | `60` user messages per store per business day                            | Per environment, `preserve()`                                                 |
+| `ASSISTANT_ALLOW_EVAL_HEADERS`           | Backend default `0`; `1` enables eval run/model headers and pinned dates | Per environment, `preserve()`; `1` on `test` only, `0` or unset in production |
+| `ASSISTANT_REASONING_EFFORT`             | `low`                                                                    | Fixed `low`                                                                   |
+| `ASSISTANT_FEEDBACK_SURVEY_ID`           | Optional PostHog survey id                                               | Per environment, `preserve()`                                                 |
+| `ASSISTANT_FEEDBACK_QUESTION_ID`         | Optional rating question id; required with survey id                     | Per environment, `preserve()`                                                 |
+| `ASSISTANT_FEEDBACK_COMMENT_QUESTION_ID` | Optional comment question id                                             | Per environment, `preserve()`                                                 |
+| `ASSISTANT_OPENROUTER_URL`               | `https://openrouter.ai/api/v1/chat/completions`                          | Backend default; local mock override                                          |
+| `ASSISTANT_FIRST_TOKEN_TIMEOUT_MS`       | `20000` ms to the first token                                            | Backend default                                                               |
+| `ASSISTANT_MODEL_TIMEOUT_MS`             | `60000` ms per model attempt                                             | Backend default                                                               |
 
 Preserved values are configured independently on `test` and `production`; applying
 IaC keeps their existing values. Eval headers must never be enabled in production.

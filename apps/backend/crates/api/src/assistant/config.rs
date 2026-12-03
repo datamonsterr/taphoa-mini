@@ -5,28 +5,43 @@ use std::time::Duration;
 
 /// Ordered tool-capable fallbacks; measured selection is recorded in eval results.
 pub const DEFAULT_MODELS: &str = "z-ai/glm-5.3-flash,nvidia/nemotron-3.5-lightning:free";
+pub const DEFAULT_ZAI_MODELS: &str = "glm-5.3-flash";
 /// `reasoning.effort` values OpenRouter documents (checked 2026-10-25).
 const REASONING_EFFORTS: [&str; 7] = ["max", "xhigh", "high", "medium", "low", "minimal", "none"];
 
-/// Which `ChatModel` main.rs builds: OpenRouter, or deterministic rules for local/e2e runs.
+/// Which `ChatModel` main.rs builds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ModelProvider {
     #[default]
     OpenRouter,
+    Zai,
     Scripted,
 }
 impl ModelProvider {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::OpenRouter => "openrouter",
+            Self::Zai => "zai",
             Self::Scripted => "scripted",
+        }
+    }
+
+    pub(super) fn valid_model_id(self, id: &str) -> bool {
+        match self {
+            Self::Zai => {
+                (1..=200).contains(&id.len())
+                    && id
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b".-_".contains(&c))
+            }
+            Self::OpenRouter | Self::Scripted => valid_model_id(id),
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssistantConfig {
-    /// Ordered OpenRouter fallbacks, or `["scripted"]` for local/e2e rules.
+    /// Ordered provider model IDs, or `["scripted"]` for local/e2e rules.
     pub models: Vec<String>,
     pub daily_messages_per_store: u32,
     pub digest_model_max_per_day: u32,
@@ -66,8 +81,18 @@ impl AssistantConfig {
                 .filter(|v| !v.is_empty())
         };
         let mut config = Self::default();
+        if let Some(value) = get("ASSISTANT_MODEL_PROVIDER") {
+            config.model_provider = match value.to_ascii_lowercase().as_str() {
+                "openrouter" => ModelProvider::OpenRouter,
+                "zai" => ModelProvider::Zai,
+                "scripted" => ModelProvider::Scripted,
+                _ => bail!("ASSISTANT_MODEL_PROVIDER must be openrouter, zai, or scripted"),
+            };
+        }
         if let Some(value) = get("ASSISTANT_MODELS") {
-            config.models = parse_models(&value)?;
+            config.models = parse_models(&value, config.model_provider)?;
+        } else if config.model_provider == ModelProvider::Zai {
+            config.models = vec![DEFAULT_ZAI_MODELS.into()];
         }
         if let Some(value) = get("ASSISTANT_DAILY_MESSAGES_PER_STORE") {
             config.daily_messages_per_store = value
@@ -94,13 +119,6 @@ impl AssistantConfig {
             );
             config.reasoning_effort = effort;
         }
-        if let Some(value) = get("ASSISTANT_MODEL_PROVIDER") {
-            config.model_provider = match value.to_ascii_lowercase().as_str() {
-                "openrouter" => ModelProvider::OpenRouter,
-                "scripted" => ModelProvider::Scripted,
-                _ => bail!("ASSISTANT_MODEL_PROVIDER must be openrouter or scripted"),
-            };
-        }
         if config.model_provider == ModelProvider::Scripted {
             ensure!(
                 !get("RAILWAY_ENVIRONMENT_NAME")
@@ -116,16 +134,17 @@ impl AssistantConfig {
     }
     /// A remembered daily free-request limit never blocks a paid primary or eval override.
     pub fn free_quota_applies(&self, override_model: Option<&str>) -> bool {
-        override_model.map_or_else(
-            || !self.models.is_empty() && self.models.iter().all(|m| m.ends_with(":free")),
-            |m| m.ends_with(":free"),
-        )
+        self.model_provider != ModelProvider::Zai
+            && override_model.map_or_else(
+                || !self.models.is_empty() && self.models.iter().all(|m| m.ends_with(":free")),
+                |m| m.ends_with(":free"),
+            )
     }
     pub fn from_env() -> anyhow::Result<Self> {
         Self::from_lookup(|name| std::env::var(name).ok())
     }
 }
-fn parse_models(value: &str) -> anyhow::Result<Vec<String>> {
+fn parse_models(value: &str, provider: ModelProvider) -> anyhow::Result<Vec<String>> {
     let models: Vec<String> = value
         .split(',')
         .map(str::trim)
@@ -135,8 +154,9 @@ fn parse_models(value: &str) -> anyhow::Result<Vec<String>> {
     ensure!(!models.is_empty(), "ASSISTANT_MODELS lists no model");
     for id in &models {
         ensure!(
-            valid_model_id(id),
-            "ASSISTANT_MODELS requires OpenRouter model identifiers, got {id}"
+            provider.valid_model_id(id),
+            "ASSISTANT_MODELS contains an invalid model identifier for {}",
+            provider.as_str()
         );
     }
     Ok(models)
@@ -219,6 +239,45 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(parsed, AssistantConfig::default());
+    }
+
+    #[test]
+    fn zai_provider_selects_its_own_models_and_disables_free_quota() {
+        let provider = ("ASSISTANT_MODEL_PROVIDER", " ZAI ");
+        let parsed = config(&[provider]).unwrap();
+        assert_eq!(parsed.model_provider.as_str(), "zai");
+        assert_eq!(parsed.models, ["glm-5.3-flash"]);
+        assert!(!parsed.free_quota_applies(None));
+        assert!(!parsed.free_quota_applies(Some("a/b:free")));
+        assert_eq!(
+            config(&[provider, ("ASSISTANT_MODELS", "glm-5.3-flash, GLM_2")])
+                .unwrap()
+                .models,
+            ["glm-5.3-flash", "GLM_2"]
+        );
+        let longest = "a".repeat(200);
+        assert!(config(&[provider, ("ASSISTANT_MODELS", &longest)]).is_ok());
+        let too_long = "a".repeat(201);
+        for bad in [
+            ",",
+            "z-ai/glm-5.3-flash",
+            "glm:free",
+            "glm 5",
+            "glm\t5",
+            "glmé",
+            &too_long,
+        ] {
+            assert!(
+                config(&[provider, ("ASSISTANT_MODELS", bad)]).is_err(),
+                "{bad:?}"
+            );
+        }
+        let error = config(&[
+            ("ASSISTANT_MODEL_PROVIDER", "invalid"),
+            ("ASSISTANT_MODELS", ","),
+        ])
+        .unwrap_err();
+        assert!(error.to_string().contains("ASSISTANT_MODEL_PROVIDER"));
     }
 
     #[test]

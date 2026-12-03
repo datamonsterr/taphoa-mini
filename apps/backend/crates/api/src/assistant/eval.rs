@@ -1,6 +1,6 @@
 //! Eval headers: the X7 harness pins the business date and tags its runs. They are honoured only
 //! when `ASSISTANT_ALLOW_EVAL_HEADERS` is on, and a bad value is ignored, never an error.
-use super::config::{AssistantConfig, valid_model_id};
+use super::config::AssistantConfig;
 use axum::http::HeaderMap;
 use chrono::NaiveDate;
 
@@ -13,7 +13,7 @@ pub struct EvalContext {
     pub run_id: String,
     /// Replaces the business date for the prompt and every tool of the turn.
     pub today: NaiveDate,
-    /// Pins one OpenRouter model instead of the configured fallback list.
+    /// Pins one provider model instead of the configured fallback list.
     pub model: Option<String>,
 }
 
@@ -27,7 +27,7 @@ pub fn from_headers(headers: &HeaderMap, config: &AssistantConfig) -> Option<Eva
         .filter(|date| date.len() == 10)
         .and_then(|date| NaiveDate::parse_from_str(date, "%Y-%m-%d").ok())?;
     let model = text(headers, MODEL_HEADER)
-        .filter(|id| valid_model_id(id))
+        .filter(|id| config.model_provider.valid_model_id(id))
         .map(str::to_owned);
     Some(EvalContext {
         run_id: run_id.to_owned(),
@@ -189,6 +189,31 @@ mod tests {
             assert_eq!(
                 from_headers(&map, &on()).unwrap().model.as_deref(),
                 Some(good)
+            );
+        }
+    }
+
+    #[test]
+    fn zai_model_override_uses_plain_ids() {
+        let config = AssistantConfig {
+            model_provider: super::super::config::ModelProvider::Zai,
+            ..on()
+        };
+        for (model, expected) in [
+            ("glm-5.3-flash", Some("glm-5.3-flash")),
+            ("z-ai/glm-5.3-flash", None),
+            ("glm:free", None),
+            ("glm 5", None),
+            ("", None),
+        ] {
+            let map = headers(&[
+                (RUN_HEADER, "r1"),
+                (TODAY_HEADER, "2026-02-17"),
+                (MODEL_HEADER, model),
+            ]);
+            assert_eq!(
+                from_headers(&map, &config).unwrap().model.as_deref(),
+                expected
             );
         }
     }
