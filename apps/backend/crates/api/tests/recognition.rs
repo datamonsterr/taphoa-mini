@@ -426,6 +426,22 @@ async fn scan_orders_classes_candidates_and_persists() {
     let pool = state.postgres.clone().unwrap();
     let (store_id, member_id, token) = create_store(&app).await;
     let (red, blue) = seed_products(&pool, store_id, member_id, &index).await;
+    let policy_id: i64 = sqlx::query_scalar(
+        "INSERT INTO recognition_policies (store_id, model_key) VALUES ($1, 'colour@1') RETURNING id",
+    )
+    .bind(store_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO recognition_store_state (store_id, model_key, epoch, policy_id, is_serving)
+         VALUES ($1, 'colour@1', 7, $2, true), ($1, 'other-model', 19, NULL, false)",
+    )
+    .bind(store_id)
+    .bind(policy_id)
+    .execute(&pool)
+    .await
+    .unwrap();
 
     let (status, body, headers) = post_scan(&app, &token, Some(&draw_photo()), &[]).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
@@ -489,6 +505,62 @@ async fn scan_orders_classes_candidates_and_persists() {
     let (image_id, catalog_version) = assert_persisted(&pool, store_id, &scan_id, red).await;
     assert_eq!(body["image"]["id"], image_id.to_string());
     assert_eq!(body["pipeline"]["catalog_version"], catalog_version);
+    assert_eq!(body["gallery_epoch"], 7);
+    assert_eq!(body["policy_id"], policy_id);
+    let mut proposals = std::collections::HashSet::new();
+    for (detection, presentation) in detections.iter().zip(["accept", "ask", "unknown"]) {
+        let proposal: Uuid = serde_json::from_value(detection["proposal_id"].clone()).unwrap();
+        assert!(proposals.insert(proposal));
+        let (row, dimensions, ttl): (Value, i32, bool) = sqlx::query_as(
+            "SELECT to_jsonb(o) - 'embedding', vector_dims(embedding),
+                    expires_at = created_at + interval '30 days'
+             FROM recognition_observations o WHERE store_id = $1 AND proposal_id = $2",
+        )
+        .bind(store_id)
+        .bind(proposal)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(row["scan_id"], scan_id);
+        assert_eq!(row["detection_id"], detection["id"]);
+        assert_ne!(row["proposal_id"], detection["id"]);
+        assert_eq!(row["presentation"], presentation);
+        assert_eq!(row["model_key"], "colour@1");
+        let observed_bbox: [f32; 4] = serde_json::from_value(row["bbox"].clone()).unwrap();
+        let response_bbox: [f32; 4] = serde_json::from_value(detection["bbox"].clone()).unwrap();
+        assert_eq!(observed_bbox, response_bbox);
+        assert_eq!(row["gallery_epoch"], 7);
+        assert_eq!(row["policy_id"], policy_id);
+        assert_eq!(dimensions, 384);
+        assert!(ttl);
+        assert_eq!(
+            row["candidate_features"][0]["product_id"],
+            detection["candidates"][0]["product_id"]
+        );
+    }
+    // A later gallery publication and exposure purge cannot change a scan's identifiers.
+    sqlx::query(
+        "UPDATE recognition_store_state SET epoch = 8, policy_id = NULL WHERE store_id = $1",
+    )
+    .bind(store_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("DELETE FROM recognition_observations WHERE store_id = $1")
+        .bind(store_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, fetched) = get_scan(&app, &token, &scan_id).await;
+    assert_eq!(status, StatusCode::OK, "{fetched}");
+    assert_eq!(fetched["gallery_epoch"], 7);
+    assert_eq!(fetched["policy_id"], policy_id);
+    for (i, detection) in detections.iter().enumerate() {
+        assert_eq!(
+            fetched["detections"][i]["proposal_id"],
+            detection["proposal_id"]
+        );
+    }
 
     let latest: i64 =
         sqlx::query_scalar("SELECT COALESCE(max(seq), 0) FROM change_log WHERE store_id = $1")
@@ -633,7 +705,17 @@ async fn multi_scan_many_detections_round_trips_unchanged() {
         assert_eq!(posted.len(), count as usize);
         let (status, fetched) = get_scan(&app, &token, scan_id).await;
         assert_eq!(status, StatusCode::OK, "{fetched}");
-        for key in ["id", "mode", "purpose", "pipeline", "created_at"] {
+        assert_eq!(body["gallery_epoch"], 0);
+        assert!(body["policy_id"].is_null());
+        for key in [
+            "id",
+            "mode",
+            "purpose",
+            "pipeline",
+            "created_at",
+            "gallery_epoch",
+            "policy_id",
+        ] {
             assert_eq!(fetched[key], body[key], "{key}");
         }
         let stored: Vec<(Value, Option<pgvector::Vector>, Value)> = sqlx::query_as(
@@ -654,7 +736,7 @@ async fn multi_scan_many_detections_round_trips_unchanged() {
             for key in ["id", "match"] {
                 assert_eq!(row[key], detection[key], "persisted {key} at {position}");
             }
-            for key in ["id", "bbox", "score", "match"] {
+            for key in ["id", "bbox", "score", "match", "proposal_id"] {
                 assert_eq!(loaded[key], detection[key], "GET {key} at {position}");
             }
             assert_eq!(row["position"], position);

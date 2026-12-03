@@ -5,9 +5,10 @@ use crate::{
     ApiError, ApiResult, AppState,
     auth::{Actor, permissions::Action},
     bad_request, busy,
+    error::ValidJson,
     images::{ImageRow, MAX_IMAGE_REQUEST_BYTES},
     multipart_error, no_model,
-    recognition::{classify, service as pipeline, service::CandidateDisplay},
+    recognition::{classify, feedback, service as pipeline, service::CandidateDisplay},
     storage::ObjectStore,
     vector::VectorHit,
 };
@@ -51,6 +52,10 @@ pub(crate) fn router() -> Router<AppState> {
                 .layer(RequestBodyLimitLayer::new(MAX_IMAGE_REQUEST_BYTES)),
         )
         .route("/v1/recognition/scans/{scanId}", get(get_scan))
+        .route(
+            "/v1/recognition/scans/{scanId}/feedback",
+            post(record_feedback),
+        )
         .route("/v1/recognition/warm", post(super::warm::warm))
 }
 
@@ -624,6 +629,7 @@ async fn create_scan(
         .zip(&crop_keys)
         .map(|(detection, key)| pipeline::PersistDetection {
             id: Uuid::new_v4(),
+            proposal_id: Uuid::new_v4(),
             bbox: detection.bbox,
             score: detection.score,
             area: detection.area,
@@ -638,10 +644,6 @@ async fn create_scan(
                 .collect(),
         })
         .collect();
-    let detection_ids: Vec<Uuid> = detections_persist
-        .iter()
-        .map(|detection| detection.id)
-        .collect();
     let mut timings_ms = pipeline::timings_value(
         work.segment_ms,
         work.embed_ms,
@@ -652,7 +654,7 @@ async fn create_scan(
     // contract's top level and removes this internal timing entry.
     timings_ms["document"] = serde_json::to_value(document).map_err(|_| ApiError::internal())?;
     let persist_started = Instant::now();
-    let (scan_id, created_at, catalog_version) = match pipeline::persist_scan(
+    let persisted = match pipeline::persist_scan(
         &pool,
         &actor,
         pipeline::ScanDraft {
@@ -684,18 +686,22 @@ async fn create_scan(
             return Err(pipeline::database_failure(error));
         }
     };
+    let scan_id = persisted.id;
     let display: Vec<pipeline::DetectionDisplay> = ordered
         .into_iter()
         .zip(crop_keys)
-        .zip(detection_ids)
-        .map(|((detection, crop_key), id)| pipeline::DetectionDisplay {
-            id,
-            bbox: detection.bbox,
-            score: detection.score,
-            crop_key: Some(crop_key),
-            class: detection.class,
-            candidates: detection.candidates,
-        })
+        .zip(detections_persist)
+        .map(
+            |((detection, crop_key), stored)| pipeline::DetectionDisplay {
+                id: stored.id,
+                proposal_id: Some(stored.proposal_id),
+                bbox: detection.bbox,
+                score: detection.score,
+                crop_key: Some(crop_key),
+                class: detection.class,
+                candidates: detection.candidates,
+            },
+        )
         .collect();
     let scan = pipeline::ScanDisplay {
         id: scan_id,
@@ -705,9 +711,11 @@ async fn create_scan(
         purpose: request.purpose,
         segmenter: pipeline::SCAN_SEGMENTER.to_string(),
         embedder: embedder.model().to_string(),
-        catalog_version,
+        catalog_version: persisted.catalog_version,
+        gallery_epoch: persisted.gallery_epoch,
+        policy_id: persisted.policy_id,
         timings_ms,
-        created_at,
+        created_at: persisted.created_at,
         detections: display,
     };
     let response = pipeline::render_scan(storage.as_ref(), state.image_url_ttl, scan).await?;
@@ -783,6 +791,7 @@ async fn get_scan(
             |detection| -> Result<pipeline::DetectionDisplay, ApiError> {
                 Ok(pipeline::DetectionDisplay {
                     id: detection.id,
+                    proposal_id: detection.proposal_id,
                     bbox: bbox_of(&detection.bbox)?,
                     score: detection.score,
                     crop_key: detection.crop_key,
@@ -810,12 +819,35 @@ async fn get_scan(
         segmenter: row.segmenter,
         embedder: row.embedder,
         catalog_version: row.catalog_version,
+        gallery_epoch: row.gallery_epoch,
+        policy_id: row.policy_id,
         timings_ms: row.timings_ms,
         created_at: row.created_at,
         detections,
     };
     let response = pipeline::render_scan(storage.as_ref(), state.image_url_ttl, scan).await?;
     Ok(Json(response))
+}
+
+async fn record_feedback(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path(scan_id): Path<String>,
+    ValidJson(mut input): ValidJson<feedback::FeedbackInput>,
+) -> ApiResult<(StatusCode, Json<feedback::RecordedFeedback>)> {
+    actor.require(Action::Sell)?;
+    input.scan_id = scan_id
+        .parse()
+        .map_err(|_| ApiError::validation_failed("scanId must be a UUID"))?;
+    let mut conn = crate::auth::data::pool(&state)?.acquire().await?;
+    let result =
+        feedback::record_feedback_event(&mut conn, actor.store_id, actor.member_id, input).await?;
+    let status = if result.replayed {
+        StatusCode::OK
+    } else {
+        StatusCode::CREATED
+    };
+    Ok((status, Json(result)))
 }
 
 #[cfg(test)]

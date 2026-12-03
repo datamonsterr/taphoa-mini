@@ -353,6 +353,8 @@ pub(crate) struct ScanDisplay {
     pub segmenter: String,
     pub embedder: String,
     pub catalog_version: i64,
+    pub gallery_epoch: i64,
+    pub policy_id: Option<i64>,
     pub timings_ms: serde_json::Value,
     pub created_at: DateTime<Utc>,
     pub detections: Vec<DetectionDisplay>,
@@ -361,6 +363,7 @@ pub(crate) struct ScanDisplay {
 #[derive(Debug, Clone)]
 pub(crate) struct DetectionDisplay {
     pub id: Uuid,
+    pub proposal_id: Option<Uuid>,
     pub bbox: [f32; 4],
     pub score: f32,
     pub crop_key: Option<String>,
@@ -384,6 +387,8 @@ pub(crate) struct ScanResponse {
     mode: ScanMode,
     purpose: ScanPurpose,
     pipeline: PipelineJson,
+    gallery_epoch: i64,
+    policy_id: Option<i64>,
     timings_ms: serde_json::Value,
     document: taphoa_recognition::ocr::DocumentSignal,
     pub(crate) detections: Vec<DetectionJson>,
@@ -411,6 +416,7 @@ struct PipelineJson {
 #[derive(Serialize)]
 pub(crate) struct DetectionJson {
     id: Uuid,
+    proposal_id: Option<Uuid>,
     bbox: [f32; 4],
     score: f32,
     crop_url: Option<String>,
@@ -488,6 +494,7 @@ pub(crate) async fn render_scan(
         }
         answer.push(DetectionJson {
             id: detection.id,
+            proposal_id: detection.proposal_id,
             bbox: detection.bbox,
             score: detection.score,
             crop_url,
@@ -519,6 +526,8 @@ pub(crate) async fn render_scan(
             embedder: scan.embedder,
             catalog_version: scan.catalog_version,
         },
+        gallery_epoch: scan.gallery_epoch,
+        policy_id: scan.policy_id,
         timings_ms: scan.timings_ms,
         document,
         detections: answer,
@@ -530,6 +539,7 @@ pub(crate) async fn render_scan(
 /// Crop bytes were already written to the bucket; keys come prepared.
 pub(crate) struct PersistDetection {
     pub id: Uuid,
+    pub proposal_id: Uuid,
     pub bbox: [f32; 4],
     pub score: f32,
     pub area: u32,
@@ -550,10 +560,17 @@ pub(crate) struct ScanDraft {
     pub timings_ms: serde_json::Value,
 }
 
-/// Returns `(scan id, created_at, catalog_version)`.
-///
+#[derive(sqlx::FromRow)]
+pub(crate) struct PersistedScan {
+    pub id: Uuid,
+    pub created_at: DateTime<Utc>,
+    pub catalog_version: i64,
+    pub gallery_epoch: i64,
+    pub policy_id: Option<i64>,
+}
+
 /// One statement and therefore one network exchange, whatever the detection count: crop
-/// `images` rows, the scan, every detection and the `scan.completed` outbox event commit
+/// `images`, scan, detections, observations and the `scan.completed` outbox event commit
 /// atomically (a single statement is its own transaction; foreign keys are checked when
 /// it ends). The store row lock comes first and the outbox id is allocated after it, which
 /// is the ordering rule of `events::emit`; the envelope is the shared `events::envelope`
@@ -563,7 +580,7 @@ pub(crate) async fn persist_scan(
     actor: &Actor,
     draft: ScanDraft,
     detections: &[PersistDetection],
-) -> Result<(Uuid, DateTime<Utc>, i64), sqlx::Error> {
+) -> Result<PersistedScan, sqlx::Error> {
     let ScanDraft {
         image_id,
         mode,
@@ -594,6 +611,7 @@ pub(crate) async fn persist_scan(
         .map(|d| d.thumbnail_bytes as i64)
         .collect();
     let ids: Vec<Uuid> = detections.iter().map(|d| d.id).collect();
+    let proposal_ids: Vec<Uuid> = detections.iter().map(|d| d.proposal_id).collect();
     let positions: Vec<i16> = (0..n).map(|position| position as i16).collect();
     // SQLx 0.9 supports one-dimensional arrays, not Vec<Vec<f32>>. Bind bbox coordinates
     // separately and reconstruct each real[4] in the SELECT.
@@ -626,51 +644,61 @@ pub(crate) async fn persist_scan(
              INSERT INTO images (id, store_id, object_key, content_type, byte_size, purpose, uploaded_by) \
              SELECT id, $1, object_key, 'image/jpeg', byte_size, 'crop', $3 \
              FROM UNNEST($11::uuid[], $12::text[], $13::bigint[]) AS crops(id, object_key, byte_size)), \
+         store_state AS ( \
+             SELECT epoch, policy_id FROM recognition_store_state WHERE store_id = $1 AND model_key = $8), \
          scan AS ( \
-             INSERT INTO scans (id, store_id, image_id, member_id, mode, purpose, segmenter, embedder, catalog_version, timings) \
+             INSERT INTO scans (id, store_id, image_id, member_id, mode, purpose, segmenter, embedder, catalog_version, timings, gallery_epoch, policy_id) \
              VALUES ($2, $1, $4, $3, $5, $6, $7, $8, \
-                 (SELECT COALESCE(max(seq), 0) FROM change_log WHERE store_id = $1), $9) \
-             RETURNING created_at, catalog_version), \
+                 (SELECT COALESCE(max(seq), 0) FROM change_log WHERE store_id = $1), $9, \
+                 COALESCE((SELECT epoch FROM store_state), 0), (SELECT policy_id FROM store_state)) \
+             RETURNING id, created_at, catalog_version, gallery_epoch, policy_id), \
          detected AS ( \
-             INSERT INTO detections (id, store_id, scan_id, position, bbox, score, area, crop_image_id, embedding, embedding_768, match, candidates) \
-             SELECT id, $1, $2, position, ARRAY[x, y, width, height], score, area, crop_id, embedding, embedding_768, match, candidates \
+             INSERT INTO detections (id, store_id, scan_id, position, bbox, score, area, crop_image_id, embedding, embedding_768, match, candidates, proposal_id) \
+             SELECT id, $1, $2, position, ARRAY[x, y, width, height], score, area, crop_id, embedding, embedding_768, match, candidates, proposal_id \
              FROM UNNEST($14::uuid[], $15::smallint[], $16::real[], $17::real[], $18::real[], $19::real[], \
-                         $20::real[], $21::integer[], $11::uuid[], $22::vector[], $23::vector[], $24::text[], $25::jsonb[]) \
-             AS batch(id, position, x, y, width, height, score, area, crop_id, embedding, embedding_768, match, candidates)) \
-         SELECT scan.created_at, scan.catalog_version \
+                         $20::real[], $21::integer[], $11::uuid[], $22::vector[], $23::vector[], $24::text[], $25::jsonb[], $26::uuid[]) \
+             AS batch(id, position, x, y, width, height, score, area, crop_id, embedding, embedding_768, match, candidates, proposal_id) \
+             RETURNING id, proposal_id, bbox, match, candidates, COALESCE(embedding, embedding_768) AS embedding), \
+         observed AS ( \
+             INSERT INTO recognition_observations \
+                 (store_id, proposal_id, scan_id, detection_id, bbox, model_key, gallery_epoch, policy_id, candidate_features, presentation, embedding) \
+             SELECT $1, detected.proposal_id, scan.id, detected.id, detected.bbox, $8, scan.gallery_epoch, scan.policy_id, \
+                    detected.candidates, CASE detected.match WHEN 'matched' THEN 'accept' WHEN 'ambiguous' THEN 'ask' ELSE 'unknown' END, \
+                    detected.embedding \
+             FROM detected CROSS JOIN scan) \
+         SELECT scan.* \
          FROM scan, (SELECT count(pg_notify('outbox', event.id::text)) FROM event) AS notified",
         crate::events::outbox_ctes("$1", "'scan.completed'", "$10")
     );
-    let (created_at, catalog_version): (DateTime<Utc>, i64) =
-        sqlx::query_as(sqlx::AssertSqlSafe(sql))
-            .bind(actor.store_id)
-            .bind(scan_id)
-            .bind(actor.member_id)
-            .bind(image_id)
-            .bind(mode.as_str())
-            .bind(purpose.as_str())
-            .bind(SCAN_SEGMENTER)
-            .bind(&embedder_model)
-            .bind(&timings_ms)
-            .bind(&payload)
-            .bind(&crop_ids)
-            .bind(&crop_keys)
-            .bind(&byte_sizes)
-            .bind(&ids)
-            .bind(&positions)
-            .bind(coordinate(0))
-            .bind(coordinate(1))
-            .bind(coordinate(2))
-            .bind(coordinate(3))
-            .bind(&scores)
-            .bind(&areas)
-            .bind(embeddings(384))
-            .bind(embeddings(768))
-            .bind(&classes)
-            .bind(&candidates)
-            .fetch_one(pool)
-            .await?;
-    Ok((scan_id, created_at, catalog_version))
+    sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(actor.store_id)
+        .bind(scan_id)
+        .bind(actor.member_id)
+        .bind(image_id)
+        .bind(mode.as_str())
+        .bind(purpose.as_str())
+        .bind(SCAN_SEGMENTER)
+        .bind(&embedder_model)
+        .bind(&timings_ms)
+        .bind(&payload)
+        .bind(&crop_ids)
+        .bind(&crop_keys)
+        .bind(&byte_sizes)
+        .bind(&ids)
+        .bind(&positions)
+        .bind(coordinate(0))
+        .bind(coordinate(1))
+        .bind(coordinate(2))
+        .bind(coordinate(3))
+        .bind(&scores)
+        .bind(&areas)
+        .bind(embeddings(384))
+        .bind(embeddings(768))
+        .bind(&classes)
+        .bind(&candidates)
+        .bind(&proposal_ids)
+        .fetch_one(pool)
+        .await
 }
 
 /// One scan row of the actor's store, or `None` to keep ownership invisible.
@@ -681,6 +709,8 @@ pub(crate) struct ScanRow {
     pub segmenter: String,
     pub embedder: String,
     pub catalog_version: i64,
+    pub gallery_epoch: i64,
+    pub policy_id: Option<i64>,
     pub timings_ms: serde_json::Value,
     pub created_at: DateTime<Utc>,
 }
@@ -697,11 +727,13 @@ pub(crate) async fn load_scan(
         String,
         String,
         i64,
+        i64,
+        Option<i64>,
         serde_json::Value,
         DateTime<Utc>,
     );
     let row: Option<ScanRowTuple> = sqlx::query_as(
-        "SELECT image_id, mode, purpose, segmenter, embedder, catalog_version, timings, created_at \
+        "SELECT image_id, mode, purpose, segmenter, embedder, catalog_version, gallery_epoch, policy_id, timings, created_at \
              FROM scans WHERE id = $1 AND store_id = $2",
     )
     .bind(scan_id)
@@ -716,6 +748,8 @@ pub(crate) async fn load_scan(
         segmenter,
         embedder,
         catalog_version,
+        gallery_epoch,
+        policy_id,
         timings_ms,
         created_at,
     )) = row
@@ -731,6 +765,8 @@ pub(crate) async fn load_scan(
         segmenter,
         embedder,
         catalog_version,
+        gallery_epoch,
+        policy_id,
         timings_ms,
         created_at,
     }))
@@ -739,6 +775,7 @@ pub(crate) async fn load_scan(
 /// A persisted detection row joined with the crop object key.
 pub(crate) struct StoredDetection {
     pub id: Uuid,
+    pub proposal_id: Option<Uuid>,
     pub bbox: Vec<f32>,
     pub score: f32,
     pub crop_key: Option<String>,
@@ -752,6 +789,7 @@ pub(crate) async fn load_detections(
 ) -> Result<Vec<StoredDetection>, ApiError> {
     type DetectionRow = (
         Uuid,
+        Option<Uuid>,
         Vec<f32>,
         f32,
         Option<String>,
@@ -759,7 +797,7 @@ pub(crate) async fn load_detections(
         serde_json::Value,
     );
     let rows: Vec<DetectionRow> = sqlx::query_as(
-        "SELECT d.id, d.bbox, d.score, i.object_key, d.match, d.candidates \
+        "SELECT d.id, d.proposal_id, d.bbox, d.score, i.object_key, d.match, d.candidates \
          FROM detections d LEFT JOIN images i ON i.id = d.crop_image_id \
          WHERE d.scan_id = $1 ORDER BY d.position",
     )
@@ -768,24 +806,27 @@ pub(crate) async fn load_detections(
     .await
     .map_err(database_failure)?;
     rows.into_iter()
-        .map(|(id, bbox, score, crop_key, class, candidates)| {
-            let class = to_class(&class)?;
-            let mut snapshots = Vec::new();
-            for candidate in candidates.as_array().map(Vec::as_slice).unwrap_or(&[]) {
-                snapshots.push(
-                    serde_json::from_value::<CandidateSnapshot>(candidate.clone())
-                        .map_err(stored_snapshot_failure)?,
-                );
-            }
-            Ok(StoredDetection {
-                id,
-                bbox,
-                score,
-                crop_key,
-                class,
-                candidates: snapshots,
-            })
-        })
+        .map(
+            |(id, proposal_id, bbox, score, crop_key, class, candidates)| {
+                let class = to_class(&class)?;
+                let mut snapshots = Vec::new();
+                for candidate in candidates.as_array().map(Vec::as_slice).unwrap_or(&[]) {
+                    snapshots.push(
+                        serde_json::from_value::<CandidateSnapshot>(candidate.clone())
+                            .map_err(stored_snapshot_failure)?,
+                    );
+                }
+                Ok(StoredDetection {
+                    id,
+                    proposal_id,
+                    bbox,
+                    score,
+                    crop_key,
+                    class,
+                    candidates: snapshots,
+                })
+            },
+        )
         .collect()
 }
 
@@ -827,7 +868,7 @@ mod tests {
             role: crate::auth::Role::Lead,
             can_enroll: false,
         };
-        let (scan, _, _) = persist_scan(
+        let scan = persist_scan(
             &pool,
             &actor,
             ScanDraft {
@@ -840,6 +881,7 @@ mod tests {
             },
             &[384, 768, 3].map(|dim| PersistDetection {
                 id: Uuid::new_v4(),
+                proposal_id: Uuid::new_v4(),
                 bbox: [1., 2., 3., 4.],
                 score: 0.9,
                 area: 12,
@@ -855,7 +897,17 @@ mod tests {
         let vectors: Vec<(Option<pgvector::Vector>, Option<pgvector::Vector>)> = sqlx::query_as(
             "SELECT embedding, embedding_768 FROM detections WHERE scan_id = $1 ORDER BY position",
         )
-        .bind(scan)
+        .bind(scan.id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let observation_dims: Vec<Option<i32>> = sqlx::query_scalar(
+            "SELECT vector_dims(o.embedding) FROM recognition_observations o
+             JOIN detections d ON d.id = o.detection_id
+             WHERE o.store_id = $1 AND o.scan_id = $2 ORDER BY d.position",
+        )
+        .bind(store_id)
+        .bind(scan.id)
         .fetch_all(&pool)
         .await
         .unwrap();
@@ -872,5 +924,6 @@ mod tests {
                 (None, None),
             ]
         );
+        assert_eq!(observation_dims, [Some(384), Some(768), None]);
     }
 }
