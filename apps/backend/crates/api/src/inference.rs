@@ -14,6 +14,10 @@ use taphoa_recognition::{EmbedError, Embedder, SegmentError, Segmenter, work::Wo
 /// Mobile useScanSession.ts allows 20 seconds; leave two seconds for the response.
 pub const REQUEST_BUDGET: Duration = Duration::from_secs(18);
 tokio::task_local! { static REQUEST_WORK: WorkControl; }
+pub(crate) fn current_deadline() -> Option<Instant> {
+    REQUEST_WORK.try_with(WorkControl::deadline).ok()
+}
+
 type Admission = Arc<Mutex<Option<tokio::sync::OwnedSemaphorePermit>>>;
 type Admissions = Arc<Mutex<Vec<Weak<Mutex<Option<tokio::sync::OwnedSemaphorePermit>>>>>>;
 tokio::task_local! { static REQUEST_ADMISSIONS: Admissions; }

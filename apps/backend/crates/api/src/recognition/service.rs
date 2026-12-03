@@ -1,11 +1,14 @@
 //! Scan pipeline: blocking segmentation/embedding work, candidate lookups,
 //! persistence and response rendering. Handlers stay thin; nothing here may
 //! block the async runtime or add per-detection database round trips.
+use super::gallery_cache::partial_view_boost;
 use crate::{
-    ApiError,
+    ApiError, AppState,
     auth::Actor,
     images::ImageRow,
+    model_holder::ModelLease,
     recognition::classify::{self, DedupeKey, MatchClass},
+    vector::{VectorHit, VectorIndex},
 };
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
@@ -13,14 +16,20 @@ use image::{RgbImage, imageops::FilterType};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::PgPool;
-use std::{collections::HashMap, time::Duration};
-use taphoa_recognition::{Embedder, Segment, Segmenter};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
+use taphoa_recognition::{
+    Embedder, Segment, Segmenter, crop::crop_with_padding, work::WorkControl,
+};
 use uuid::Uuid;
 
 /// Public segmenter id recorded on scans while phase one runs MobileSAM.
 pub(crate) const SCAN_SEGMENTER: &str = "mobilesam-onnx@1";
 /// Remaining fraction of every crop edge grown before embedding (architecture 5.3).
 pub(crate) const CROP_PADDING: f32 = 0.08;
+pub(crate) const MAX_EXTRA_VIEWS_PER_SCAN: usize = 4;
 const THUMBNAIL_QUALITY: u8 = 80;
 const THUMBNAIL_MAX_SIDE: u32 = 256;
 
@@ -87,6 +96,7 @@ pub(crate) struct BlockedDetection {
 }
 
 pub(crate) struct BlockingResult {
+    pub image: RgbImage,
     pub detections: Vec<BlockedDetection>,
     pub segment_ms: f64,
     pub embed_ms: f64,
@@ -138,9 +148,7 @@ pub(crate) fn block_pipeline(
     let started_embed = std::time::Instant::now();
     let mut picks = Vec::with_capacity(chosen.len());
     for segment in chosen {
-        let Some(crop) =
-            taphoa_recognition::crop::crop_with_padding(&decoded, segment.bbox, CROP_PADDING)
-        else {
+        let Some(crop) = crop_with_padding(&decoded, segment.bbox, CROP_PADDING) else {
             continue;
         };
         picks.push((segment, crop));
@@ -169,6 +177,7 @@ pub(crate) fn block_pipeline(
     drop(crops);
     let embed_ms = started_embed.elapsed().as_secs_f64() * 1000.0;
     Ok(BlockingResult {
+        image: decoded,
         detections: std::iter::zip(segments, std::iter::zip(vectors, thumbnails))
             .map(|(segment, (embedding, thumbnail))| BlockedDetection {
                 bbox: segment.bbox,
@@ -181,6 +190,140 @@ pub(crate) fn block_pipeline(
         segment_ms,
         embed_ms,
     })
+}
+
+fn is_truncated(detection: &BlockedDetection, image: &RgbImage) -> bool {
+    let [x, y, width, height] = detection.bbox;
+    let edge = (image.width().min(image.height()) as f32 * 0.01).max(2.0);
+    x <= edge
+        || y <= edge
+        || x + width >= image.width() as f32 - edge
+        || y + height >= image.height() as f32 - edge
+        || (detection.area as f32) < 0.35 * width * height
+        || width.min(height) <= 0.25 * width.max(height)
+}
+
+/// Optional checkout refinement. Only SKUs supported by the padded view can gain score.
+pub(crate) async fn refine_partial_views(
+    image: RgbImage,
+    detections: &[BlockedDetection],
+    hits: &mut [Vec<VectorHit>],
+    store_id: Uuid,
+    embedder: ModelLease<dyn Embedder>,
+    index: &dyn VectorIndex,
+    state: &AppState,
+) {
+    let config = state.recognition;
+    let budget = Duration::from_millis(config.second_pass_budget_ms);
+    let Some(deadline) = Instant::now().checked_add(budget) else {
+        return;
+    };
+    let deadline =
+        crate::inference::current_deadline().map_or(deadline, |request| deadline.min(request));
+    if Instant::now() >= deadline {
+        return;
+    }
+    let mut selected: Vec<_> = detections
+        .iter()
+        .zip(hits.iter())
+        .enumerate()
+        .filter_map(|(position, (detection, first_view))| {
+            let top = first_view.first().map(|hit| hit.similarity);
+            let runner = first_view.get(1).map(|hit| hit.similarity);
+            let ambiguous = classify::classify(
+                top,
+                runner,
+                config.match_threshold,
+                config.match_margin,
+                config.match_floor,
+            ) == MatchClass::Ambiguous
+                || top
+                    .zip(runner)
+                    .is_some_and(|(top, runner)| top - runner < config.match_margin);
+            let priority = u8::from(is_truncated(detection, &image)) + u8::from(ambiguous);
+            (priority > 0).then_some((position, priority, detection.score, detection.bbox))
+        })
+        .collect();
+    selected.sort_by(|(_, priority_a, score_a, _), (_, priority_b, score_b, _)| {
+        priority_b
+            .cmp(priority_a)
+            .then_with(|| score_b.total_cmp(score_a))
+    });
+    selected.truncate(MAX_EXTRA_VIEWS_PER_SCAN);
+    // A tight view can only help if at least one selected proposal has a supported SKU.
+    if Instant::now() >= deadline
+        || !selected.iter().any(|&(position, ..)| {
+            hits[position]
+                .first()
+                .is_some_and(|hit| hit.similarity >= config.match_floor)
+        })
+    {
+        return;
+    }
+    let Ok(permit) = state.inference_slots.clone().try_acquire_owned() else {
+        return;
+    };
+    let permit = crate::inference::admit(permit);
+    let model = embedder.model().to_owned();
+    let control = WorkControl::new(deadline);
+    let task = crate::inference::spawn_blocking(move || {
+        let _permit = permit;
+        if let Some(request) = taphoa_recognition::work::current() {
+            request.check().ok()?;
+        }
+        let (positions, crops): (Vec<_>, Vec<_>) = selected
+            .into_iter()
+            .take_while(|_| control.check().is_ok())
+            .filter_map(|(position, _, _, bbox)| {
+                crop_with_padding(&image, bbox, 0.0).map(|crop| (position, crop))
+            })
+            .unzip();
+        if crops.is_empty() || control.check().is_err() {
+            return None;
+        }
+        let vectors = embedder.embed_crops_with_control(&crops, &control).ok()?;
+        (positions.len() == vectors.len()).then_some((positions, vectors))
+    });
+    let result = tokio::time::timeout_at(deadline.into(), async {
+        let (positions, vectors) = task.await.ok()??;
+        if Instant::now() >= deadline {
+            return None;
+        }
+        let queries: Vec<_> = vectors.iter().map(Vec::as_slice).collect();
+        let limit = positions
+            .iter()
+            .map(|&position| hits[position].len())
+            .max()?;
+        let tight_hits = index
+            .search_batch(store_id, &model, &queries, limit)
+            .await
+            .ok()?;
+        (positions.len() == tight_hits.len()).then_some((positions, tight_hits))
+    })
+    .await;
+    let Ok(Some((positions, tight_hits))) = result else {
+        return;
+    };
+    if Instant::now() >= deadline {
+        return;
+    }
+    for (position, tight_view) in positions.into_iter().zip(tight_hits) {
+        let primary = &mut hits[position];
+        for first in primary.iter_mut() {
+            if let Some(tight) = tight_view
+                .iter()
+                .find(|tight| tight.product_id == first.product_id)
+            {
+                first.similarity += partial_view_boost(
+                    first.similarity,
+                    tight.similarity,
+                    config.match_floor,
+                    true,
+                );
+            }
+        }
+        primary.sort_by(|a, b| b.similarity.total_cmp(&a.similarity));
+    }
 }
 
 /// Decodes the original photo within the same limits segmentation uses.
@@ -326,7 +469,7 @@ pub(crate) fn timings_value(
     json!({"segment": ms(segment_ms), "embed": ms(embed_ms), "search": ms(search_ms), "total": ms(total_ms)})
 }
 
-/// Keeps the strongest repeated-product crops and reorders for display.
+/// Drops duplicate proposals for the same item and reorders for display.
 pub(crate) fn arrange_display_order(mut rated: Vec<RatedDetection>) -> Vec<RatedDetection> {
     rated = classify::dedupe(rated, |detection| DedupeKey {
         score: detection.score,
@@ -842,6 +985,147 @@ pub(crate) fn to_class(value: &str) -> Result<MatchClass, ApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vector::InMemoryVectorIndex;
+    use std::sync::{Arc, Mutex};
+
+    struct TightCropEmbedder {
+        batches: Mutex<Vec<Vec<(u32, u32)>>>,
+        delay: Duration,
+    }
+
+    impl Embedder for TightCropEmbedder {
+        fn model(&self) -> &str {
+            "tight-crop-test"
+        }
+
+        fn dim(&self) -> usize {
+            2
+        }
+
+        fn embed(&self, _: &[u8]) -> Result<Vec<f32>, taphoa_recognition::EmbedError> {
+            panic!("tight crops must be embedded in a batch")
+        }
+
+        fn embed_crops(
+            &self,
+            crops: &[RgbImage],
+        ) -> Result<Vec<Vec<f32>>, taphoa_recognition::EmbedError> {
+            self.batches
+                .lock()
+                .unwrap()
+                .push(crops.iter().map(RgbImage::dimensions).collect());
+            std::thread::sleep(self.delay);
+            Ok(vec![vec![1.0, 0.0]; crops.len()])
+        }
+
+        fn embed_crops_with_control(
+            &self,
+            crops: &[RgbImage],
+            control: &taphoa_recognition::work::WorkControl,
+        ) -> Result<Vec<Vec<f32>>, taphoa_recognition::EmbedError> {
+            control.check()?;
+            self.embed_crops(crops)
+        }
+    }
+
+    #[tokio::test]
+    async fn partial_views_embed_only_four_highest_priority_tight_crops_in_one_batch() {
+        let state = AppState::default();
+        let index = InMemoryVectorIndex::default();
+        let embedder = Arc::new(TightCropEmbedder {
+            batches: Mutex::default(),
+            delay: Duration::ZERO,
+        });
+        let store_id = Uuid::new_v4();
+        let product_id = Uuid::new_v4();
+        index
+            .upsert_prototype(store_id, product_id, embedder.model(), vec![1.0, 0.0])
+            .unwrap();
+        let detections: Vec<_> = (0..10)
+            .map(|i| BlockedDetection {
+                bbox: [0.0, 30.0, (20 + i) as f32, 20.0],
+                score: (i + 1) as f32 / 10.0,
+                area: 20 * (20 + i),
+                embedding: vec![0.70, 0.7141428],
+                thumbnail: vec![],
+            })
+            .collect();
+        let mut hits = vec![
+            vec![VectorHit {
+                product_id,
+                similarity: 0.70
+            }];
+            10
+        ];
+
+        refine_partial_views(
+            RgbImage::new(100, 100),
+            &detections,
+            &mut hits,
+            store_id,
+            ModelLease::fixed(embedder.clone()),
+            &index,
+            &state,
+        )
+        .await;
+
+        assert_eq!(
+            *embedder.batches.lock().unwrap(),
+            [vec![(29, 20), (28, 20), (27, 20), (26, 20)]]
+        );
+        assert_eq!(
+            hits.iter().filter(|row| row[0].similarity > 0.70).count(),
+            4
+        );
+        assert!((hits[9][0].similarity - 0.73).abs() < 1e-6);
+    }
+
+    #[tokio::test]
+    async fn partial_views_keep_first_pass_when_tight_embedding_exceeds_budget() {
+        let mut state = AppState::default();
+        state.recognition.second_pass_budget_ms = 40;
+        let index = InMemoryVectorIndex::default();
+        let embedder = Arc::new(TightCropEmbedder {
+            batches: Mutex::default(),
+            delay: Duration::from_millis(240),
+        });
+        let store_id = Uuid::new_v4();
+        let product_id = Uuid::new_v4();
+        index
+            .upsert_prototype(store_id, product_id, embedder.model(), vec![1.0, 0.0])
+            .unwrap();
+        let detections = [BlockedDetection {
+            bbox: [20.0, 20.0, 30.0, 30.0],
+            score: 0.9,
+            area: 900,
+            embedding: vec![0.70, 0.7141428],
+            thumbnail: vec![],
+        }];
+        let original = vec![vec![VectorHit {
+            product_id,
+            similarity: 0.70,
+        }]];
+        let mut hits = original.clone();
+
+        refine_partial_views(
+            RgbImage::new(100, 100),
+            &detections,
+            &mut hits,
+            store_id,
+            ModelLease::fixed(embedder.clone()),
+            &index,
+            &state,
+        )
+        .await;
+
+        assert_eq!(hits, original);
+        assert_eq!(embedder.batches.lock().unwrap().len(), 1);
+        assert_eq!(
+            state.inference_slots.available_permits(),
+            0,
+            "running inference keeps admission after fallback"
+        );
+    }
 
     #[tokio::test]
     #[ignore = "real Postgres required"]

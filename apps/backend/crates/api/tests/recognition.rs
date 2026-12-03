@@ -574,6 +574,83 @@ async fn scan_orders_classes_candidates_and_persists() {
 
 #[tokio::test]
 #[ignore = "real services required; DATABASE_URL, REDIS_URL and all AWS_* storage variables"]
+async fn multi_scan_tight_crops_improve_supported_skus_and_leave_weak_proposals_unknown() {
+    struct PartialEmbedder;
+
+    impl Embedder for PartialEmbedder {
+        fn model(&self) -> &str {
+            TestEmbedder.model()
+        }
+
+        fn dim(&self) -> usize {
+            TestEmbedder.dim()
+        }
+
+        fn embed(&self, _: &[u8]) -> Result<Vec<f32>, EmbedError> {
+            panic!("scan crops must be embedded in a batch")
+        }
+
+        fn embed_crops(&self, crops: &[image::RgbImage]) -> Result<Vec<Vec<f32>>, EmbedError> {
+            Ok(crops
+                .iter()
+                .map(|crop| {
+                    let red: f32 = match crop.dimensions() {
+                        (44, 48) => 0.79,
+                        (22, 24) => 0.59,
+                        (40, 40) | (20, 20) => 1.0,
+                        dimensions => panic!("unexpected crop {dimensions:?}"),
+                    };
+                    TestEmbedder.colour_vector(red, (1.0 - red * red).sqrt(), 0.0)
+                })
+                .collect())
+        }
+    }
+
+    let Some((app, mut state, index)) = build_state(vec![
+        segment([0.0, 4.0, 40.0, 40.0], 0.9),
+        segment([140.0, 4.0, 20.0, 20.0], 0.8),
+    ])
+    .await
+    else {
+        return;
+    };
+    let pool = state.postgres.clone().unwrap();
+    let (store_id, member_id, token) = create_store(&app).await;
+    let (red, _) = seed_products(&pool, store_id, member_id, &index).await;
+    state.embedder = Some(Arc::new(PartialEmbedder));
+    let app = router(state);
+
+    let (status, body, _) = post_scan(&app, &token, Some(&draw_photo()), &[("top_k", "1")]).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let detections = body["detections"].as_array().unwrap();
+    assert_eq!(detections.len(), 2);
+    assert_eq!(detections[0]["match"], "matched");
+    assert_eq!(
+        detections[0]["candidates"][0]["product_id"],
+        red.to_string()
+    );
+    approx(
+        detections[0]["candidates"][0]["similarity"]
+            .as_f64()
+            .unwrap(),
+        0.82,
+    );
+    assert_eq!(detections[1]["match"], "unknown");
+    approx(
+        detections[1]["candidates"][0]["similarity"]
+            .as_f64()
+            .unwrap(),
+        0.59,
+    );
+    assert!(
+        detections
+            .iter()
+            .all(|item| item["candidates"].as_array().unwrap().len() == 1)
+    );
+}
+
+#[tokio::test]
+#[ignore = "real services required; DATABASE_URL, REDIS_URL and all AWS_* storage variables"]
 async fn enroll_one_image_and_scan_identical_under_siglip2_matches_above_threshold() {
     let Some((_, mut state, _)) = build_state(vec![segment([0., 0., 160., 128.], 0.9)]).await
     else {

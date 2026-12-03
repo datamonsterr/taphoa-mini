@@ -543,30 +543,46 @@ async fn create_scan(
         }
         None => pipeline::no_document(),
     };
-    // One batched search keeps pool usage independent of detection count, then
-    // a single metadata query loads all hit products.
+    // The primary lookup and any optional tight-view lookup are each batched.
     let search_wall = Instant::now();
+    let multi_checkout =
+        mode == pipeline::ScanMode::Multi && request.purpose == pipeline::ScanPurpose::Checkout;
+    let display_limit = usize::from(request.top_k);
+    let lookup_limit = if multi_checkout {
+        display_limit.max(2)
+    } else {
+        display_limit
+    };
     let embeddings: Vec<_> = work
         .detections
         .iter()
         .map(|detection| detection.embedding.as_slice())
         .collect();
-    let hits: Vec<Vec<VectorHit>> = vector_index
-        .search_batch(
-            actor.store_id,
-            embedder.model(),
-            &embeddings,
-            usize::from(request.top_k),
-        )
+    let mut hits: Vec<Vec<VectorHit>> = vector_index
+        .search_batch(actor.store_id, embedder.model(), &embeddings, lookup_limit)
         .await
         .map_err(|error| {
             crate::error::log_anyhow_error!(error, &error, "vector search failed");
             ApiError::internal()
         })?;
     let search_ms = search_wall.elapsed().as_secs_f64() * 1000.0;
+    if multi_checkout {
+        pipeline::refine_partial_views(
+            work.image,
+            &work.detections,
+            &mut hits,
+            actor.store_id,
+            embedder.clone(),
+            vector_index.as_ref(),
+            &state,
+        )
+        .await;
+    } else {
+        drop(work.image);
+    }
     let mut product_ids: Vec<Uuid> = hits
         .iter()
-        .flatten()
+        .flat_map(|detection| detection.iter().take(display_limit))
         .map(|hit| hit.product_id)
         .collect::<Vec<_>>();
     product_ids.sort_unstable();
@@ -593,7 +609,10 @@ async fn create_scan(
                 config.match_margin,
                 config.match_floor,
             ),
-            candidates: pipeline::candidate_displays(&hits, &products),
+            candidates: pipeline::candidate_displays(
+                &hits[..hits.len().min(display_limit)],
+                &products,
+            ),
         })
         .collect();
     let ordered = pipeline::arrange_display_order(rated);
