@@ -11,10 +11,16 @@ CREATE TABLE recognition_policies (
     eval_metrics JSONB NOT NULL DEFAULT '{}'::jsonb,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (store_id, id),
-    FOREIGN KEY (store_id, parent_policy_id) REFERENCES recognition_policies(store_id, id)
+    UNIQUE (store_id, model_key, id),
+    FOREIGN KEY (store_id, model_key, parent_policy_id)
+        REFERENCES recognition_policies(store_id, model_key, id)
 );
 CREATE INDEX recognition_policies_store_model_created
     ON recognition_policies (store_id, model_key, created_at DESC);
+
+ALTER TABLE recognition_store_state
+    ADD FOREIGN KEY (store_id, model_key, policy_id)
+        REFERENCES recognition_policies(store_id, model_key, id);
 
 CREATE TABLE recognition_observations (
     store_id UUID NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
