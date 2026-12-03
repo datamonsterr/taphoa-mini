@@ -740,3 +740,49 @@ async fn device_delete_path_never_exports_push_token() {
     let logs = capture.logs.get_emitted_logs().unwrap();
     assert!(!format!("{spans:?}{logs:?}").contains("private-push-token"));
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn unauthenticated_request_does_not_inherit_ambient_identity() {
+    use tracing::Instrument;
+
+    let capture = Capture::new();
+    let _default = tracing::subscriber::set_default(capture.subscriber());
+    let ambient = tracing::info_span!(
+        "unrelated authenticated work",
+        taphoa.store.id = "ambient-store",
+        taphoa.member.id = "ambient-member",
+        session.id = "ambient-session"
+    );
+    router(AppState::default())
+        .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
+        .instrument(ambient)
+        .await
+        .unwrap();
+    let spans = capture.spans.get_finished_spans().unwrap();
+    let server = spans
+        .iter()
+        .find(|s| s.name == "GET /healthz")
+        .expect("server span");
+    let ambient = spans
+        .iter()
+        .find(|s| s.name == "unrelated authenticated work")
+        .expect("ambient span");
+    assert_eq!(attr(server, "taphoa.store.id"), None);
+    assert_eq!(attr(server, "taphoa.member.id"), None);
+    assert_eq!(attr(server, "session.id"), None);
+    assert_ne!(
+        server.span_context.trace_id(),
+        ambient.span_context.trace_id()
+    );
+    assert_eq!(server.parent_span_id, opentelemetry::trace::SpanId::INVALID);
+    let logs = capture.logs.get_emitted_logs().unwrap();
+    let log = logs
+        .iter()
+        .find(|l| l.record.body().is_some())
+        .expect("emitted log record");
+    assert!(
+        !log.record
+            .attributes_iter()
+            .any(|(key, _)| key.as_str() == "taphoa.store.id")
+    );
+}

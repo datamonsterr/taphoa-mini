@@ -385,6 +385,7 @@ pub async fn http_span(request: Request, next: Next) -> Response {
         .map(MatchedPath::as_str);
     let name = route.map_or_else(|| method.to_owned(), |route| format!("{method} {route}"));
     let span = tracing::info_span!(
+        parent: None,
         "http request",
         otel.name = name,
         otel.kind = "server",
@@ -421,7 +422,9 @@ pub async fn http_span(request: Request, next: Next) -> Response {
         span.record("posthog.session_id", session);
     }
     // Use the same W3C propagator in scoped tests without modifying globals.
-    let parent = TraceContextPropagator::new().extract(&Headers(request.headers()));
+    // A new HTTP request must not inherit an ambient task's identity or trace.
+    let parent = TraceContextPropagator::new()
+        .extract_with_context(&opentelemetry::Context::new(), &Headers(request.headers()));
     let _ = span.set_parent(parent);
     let route = route.unwrap_or("").to_owned();
     async move {
