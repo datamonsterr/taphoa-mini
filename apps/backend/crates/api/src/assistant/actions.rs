@@ -1,12 +1,14 @@
-//! Explicit decisions on assistant proposals. Business writes go through the normal router.
+//! Explicit decisions on assistant proposals through shared write paths.
 use super::telemetry;
 use super::threads::{ActionRow, action_columns, action_json, parse_id};
+use super::tools::cart::{CartEdit, CartOperation, import_exists, scan_exists};
 use crate::{
     ApiError, ApiResult, AppState,
     analytics::{ActionDecision, ActionKind, ProductEvent},
     auth::{Action, Actor, data::pool},
     events::{Event, emit},
     idempotency::request_hash,
+    recognition::feedback::{FeedbackInput, FeedbackOp, FeedbackSource, record_feedback_event},
 };
 use axum::{
     Json,
@@ -76,6 +78,21 @@ fn payload_id(payload: &Value, field: &str) -> ApiResult<Uuid> {
 async fn changed(conn: &mut PgConnection, actor: &Actor, row: &ActionRow) -> ApiResult<bool> {
     let p = &row.payload;
     match row.kind.as_str() {
+        "cart_edit" => {
+            if !scan_exists(&mut *conn, actor.store_id, payload_id(p, "scan_id")?).await? {
+                return Ok(true);
+            }
+            if p["to_product_id"].is_null() {
+                return Ok(false);
+            }
+            Ok(!active_product(conn, actor, payload_id(p, "to_product_id")?).await?)
+        }
+        "voice_enroll" if !p["recognition_import_id"].is_null() => Ok(!import_exists(
+            conn,
+            actor.store_id,
+            payload_id(p, "recognition_import_id")?,
+        )
+        .await?),
         "stock_adjustment" => Ok(!active_product(conn, actor, payload_id(p, "product_id")?).await?),
         "price_change" | "threshold_update" => {
             let current: Option<(bool,i64,Option<i32>)> = sqlx::query_as("SELECT archived,price,low_stock_threshold FROM products WHERE store_id=$1 AND id=$2")
@@ -228,7 +245,7 @@ pub(crate) async fn confirm(
                 "Không thể xác định kết quả lời mời trước đó; vui lòng kiểm tra trước khi tạo lại",
             )
             .into())
-        } else if matches!(row.kind.as_str(), "receipt_line_update" | "reorder_list") {
+        } else if matches!(row.kind.as_str(), "receipt_line_update" | "reorder_list" | "cart_edit") {
             // The assistant-owned write and action finalization share this transaction.
             let mut tx = pool(&state)?.begin().await?;
             let result = owned(&mut tx, &actor, &row).await;
@@ -296,6 +313,45 @@ fn replay_json(row: &ActionRow) -> Value {
 async fn owned(conn: &mut PgConnection, actor: &Actor, row: &ActionRow) -> ApiResult<Value> {
     let p = &row.payload;
     match row.kind.as_str() {
+        "cart_edit" => {
+            actor.require(Action::Sell)?;
+            if changed(conn, actor, row).await? {
+                return Err(stale());
+            }
+            let edit: CartEdit =
+                serde_json::from_value(p.clone()).map_err(|_| ApiError::internal())?;
+            let mut result = p.clone();
+            if let Some(op) = match edit.operation {
+                CartOperation::SwapSku => Some(FeedbackOp::SwapSku),
+                CartOperation::RemoveFp => Some(FeedbackOp::RemoveFp),
+                CartOperation::AddMissed => Some(FeedbackOp::AddMissed),
+                CartOperation::ChangeQty => None,
+            } {
+                let event = record_feedback_event(
+                    conn,
+                    actor.store_id,
+                    actor.member_id,
+                    FeedbackInput {
+                        scan_id: edit.scan_id,
+                        event_id: Uuid::new_v5(&ACTION_NAMESPACE, row.id.as_bytes()),
+                        cart_id: edit.cart_id,
+                        cart_revision: edit.cart_revision,
+                        op,
+                        source: FeedbackSource::VoiceGlm,
+                        proposal_id: edit.proposal_id,
+                        from_product_id: edit.from_product_id,
+                        to_product_id: edit.to_product_id,
+                        bbox: edit.bbox,
+                        reason: edit.reason,
+                        target_event_id: None,
+                    },
+                )
+                .await?;
+                result["feedback_event_id"] = json!(event.event.event_id);
+            }
+            result["source"] = json!(FeedbackSource::VoiceGlm);
+            Ok(result)
+        }
         "reorder_list" => {
             Ok(json!({"items":p["items"],"supplier":p["supplier"],"total_cost":p["total_cost"]}))
         }
@@ -366,6 +422,7 @@ fn execute(
             "expense" => Some(Action::AddExpense),
             "price_change" => Some(Action::ChangePrice),
             "receipt_confirm" => Some(Action::EnrollProduct),
+            "voice_enroll" => Some(Action::EnrollProduct),
             "invite" => Some(Action::ManageInvites),
             "repayment" => Some(Action::RecordDebt),
             "debt_adjustment" => Some(Action::AdjustDebt),
@@ -376,6 +433,22 @@ fn execute(
         }
         let p = &row.payload;
         let derived = Uuid::new_v5(&ACTION_NAMESPACE, row.id.as_bytes());
+        if row.kind == "voice_enroll" {
+            let product = crate::catalog::products::create_from_voice(
+                &state,
+                &actor,
+                json!({
+                    "id":derived,
+                    "name":p["name"],
+                    "price":p["price"],
+                    "base_unit":p["unit"],
+                    "barcode":p["barcode"],
+                    "recognition_import_id":p["recognition_import_id"],
+                }),
+            )
+            .await?;
+            return Ok(json!({"product":product,"tts_reply":p["tts_reply"]}));
+        }
         let (method, path, body) = match row.kind.as_str() {
             "stock_adjustment" => (
                 Method::POST,
@@ -637,6 +710,8 @@ pub(crate) fn analytics_kind(kind: &str) -> Option<ActionKind> {
         "invite" => ActionKind::Invite,
         "repayment" => ActionKind::Repayment,
         "debt_adjustment" => ActionKind::DebtAdjustment,
+        "cart_edit" => ActionKind::CartEdit,
+        "voice_enroll" => ActionKind::VoiceEnroll,
         _ => return None,
     })
 }

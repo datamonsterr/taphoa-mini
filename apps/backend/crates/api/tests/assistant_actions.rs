@@ -20,8 +20,9 @@ use taphoa_api::{
         tools::{Registry, ToolContext, ToolError},
     },
     auth::{Actor, Role},
-    storage::{ObjectStore, SignedUrl},
+    storage::{MemoryObjectStore, ObjectStore, SignedUrl},
 };
+use taphoa_recognition::MockEmbedder;
 use tower::ServiceExt;
 use uuid::Uuid;
 const CONFIRM: &str = "/v1/assistant/actions/{actionId}/confirm";
@@ -97,6 +98,10 @@ async fn propose(ctx: &ToolContext, name: &str, args: Value) -> Value {
     assert_eq!(a["status"], "proposed");
     assert_eq!(output.data["action_id"], a["id"]);
     assert_eq!(output.data["note"], "Chờ chủ cửa hàng bấm Xác nhận");
+    if let Some(tts) = a["payload"].get("tts_reply") {
+        assert_eq!(&output.data["tts_reply"], tts);
+        assert_eq!(output.summary_vi, a["summary_vi"]);
+    }
     assert_eq!(a["message_id"], ctx.message_id.to_string());
     a
 }
@@ -177,6 +182,353 @@ async fn values(w: &World, p: Uuid) -> (i64, Option<i32>, Option<i32>) {
         .await
         .unwrap()
 }
+
+async fn observed_product(w: &World, scan: Uuid, detection: Uuid, product: Uuid) -> Uuid {
+    let proposal = Uuid::new_v4();
+    sqlx::query("UPDATE detections SET match='matched', candidates=$2, proposal_id=$3 WHERE id=$1")
+        .bind(detection)
+        .bind(json!([{"product_id": product, "similarity": 0.95}]))
+        .bind(proposal)
+        .execute(w.pool())
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO recognition_observations
+         (store_id, scan_id, proposal_id, detection_id, bbox, model_key, presentation)
+         VALUES ($1,$2,$3,$4,ARRAY[0,0,1,1]::real[],'fake','accept')",
+    )
+    .bind(w.store_id)
+    .bind(scan)
+    .bind(proposal)
+    .bind(detection)
+    .execute(w.pool())
+    .await
+    .unwrap();
+    proposal
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres and Redis"]
+async fn voice_cart_proposes_all_edits_and_records_canonical_feedback_once() {
+    let w = World::new().await;
+    let ctx = context(&w, true).await;
+    let (scan, detection) = w.scan_fixture().await;
+    let from = w.product("Mì gà", 4_000, None).await;
+    let to = w.product("Mì Hảo Hảo tôm chua cay", 5_000, None).await;
+    let proposal = observed_product(&w, scan, detection, from).await;
+    let cart = Uuid::new_v4();
+    for (mut args, tts, expected_from, expected_to, quantity, has_feedback) in [
+        (
+            json!({"operation":"swap_sku","detection_id":detection,"product_query":"MI HAO HAO"}),
+            "Đổi thành Mì Hảo Hảo tôm chua cay.",
+            Some(from),
+            Some(to),
+            None,
+            true,
+        ),
+        (
+            json!({"operation":"change_qty","target_query":"mi ga","quantity":3}),
+            "Đổi số lượng thành 3.",
+            Some(from),
+            None,
+            Some(3),
+            false,
+        ),
+        (
+            json!({"operation":"remove_fp","proposal_id":proposal}),
+            "Xóa sản phẩm nhận nhầm.",
+            Some(from),
+            None,
+            None,
+            true,
+        ),
+        (
+            json!({"operation":"add_missed","product_id":to,"bbox":[0.1,0.2,0.3,0.4]}),
+            "Thêm Mì Hảo Hảo tôm chua cay vào giỏ.",
+            None,
+            Some(to),
+            Some(1),
+            true,
+        ),
+    ] {
+        args["scan_id"] = json!(scan);
+        args["cart_id"] = json!(cart);
+        args["cart_revision"] = json!(3);
+        let operation = args["operation"].clone();
+        let action = propose(&ctx, "propose_cart_edit", args).await;
+        assert_eq!(action["kind"], "cart_edit");
+        assert_eq!(action["summary_vi"], tts);
+        assert_eq!(action["payload"]["tts_reply"], tts);
+        assert_eq!(
+            action["payload"]["proposal_id"],
+            json!(expected_from.map(|_| proposal))
+        );
+        assert_eq!(action["payload"]["from_product_id"], json!(expected_from));
+        assert_eq!(action["payload"]["to_product_id"], json!(expected_to));
+        assert_eq!(action["payload"]["quantity"], json!(quantity));
+        let confirmed = decide(&w, &action, &w.seller, "confirm", Some("voice-cart")).await;
+        assert_eq!(confirmed.status, StatusCode::OK, "{}", confirmed.body);
+        assert_eq!(confirmed.body["status"], "done", "{}", confirmed.body);
+        let result = &confirmed.body["result"];
+        assert_eq!(result["operation"], operation);
+        assert_eq!(result["scan_id"], json!(scan));
+        assert_eq!(result["source"], "voice_glm");
+        assert_eq!(result["tts_reply"], tts);
+        let replay = decide(&w, &action, &w.seller, "confirm", Some("voice-cart")).await;
+        assert_eq!(replay.body, confirmed.body);
+        if has_feedback {
+            let event_id: Uuid =
+                serde_json::from_value(result["feedback_event_id"].clone()).unwrap();
+            let row: (String, String, f32, Uuid, i32, Uuid) = sqlx::query_as(
+                "SELECT source, op, weight, cart_id, cart_revision, actor_id
+                 FROM recognition_feedback_events WHERE store_id=$1 AND event_id=$2",
+            )
+            .bind(w.store_id)
+            .bind(event_id)
+            .fetch_one(w.pool())
+            .await
+            .unwrap();
+            assert_eq!(
+                row,
+                (
+                    "voice_glm".into(),
+                    operation.as_str().unwrap().into(),
+                    1.0,
+                    cart,
+                    3,
+                    w.seller_id
+                )
+            );
+        } else {
+            assert!(result["feedback_event_id"].is_null());
+        }
+    }
+    let feedback_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM recognition_feedback_events WHERE store_id=$1 AND scan_id=$2",
+    )
+    .bind(w.store_id)
+    .bind(scan)
+    .fetch_one(w.pool())
+    .await
+    .unwrap();
+    assert_eq!(feedback_count, 3);
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres and Redis"]
+async fn voice_cart_clarifies_ambiguous_products_and_detections() {
+    let w = World::new().await;
+    let ctx = context(&w, true).await;
+    let (scan, detection) = w.scan_fixture().await;
+    let first = w.product("Mì Hảo Hảo gà", 4_000, None).await;
+    let second = w.product("Mì Hảo Hảo tôm", 5_000, None).await;
+    let other_detection: Uuid = sqlx::query_scalar(
+        "INSERT INTO detections (store_id,scan_id,position,bbox,score,area,match,candidates)
+         VALUES ($1,$2,1,'{0,0,1,1}',0.9,100,'unknown','[]') RETURNING id",
+    )
+    .bind(w.store_id)
+    .bind(scan)
+    .fetch_one(w.pool())
+    .await
+    .unwrap();
+    observed_product(&w, scan, detection, first).await;
+    observed_product(&w, scan, other_detection, second).await;
+    for args in [
+        json!({"scan_id":scan,"operation":"add_missed","product_query":"hao hao"}),
+        json!({"scan_id":scan,"operation":"remove_fp","target_query":"hao hao"}),
+    ] {
+        let output = Registry::standard()
+            .run(&ctx, "propose_cart_edit", args)
+            .await
+            .unwrap();
+        assert!(output.action.is_none());
+        assert_eq!(output.data["candidates"].as_array().unwrap().len(), 2);
+        assert!(output.data["tts_reply"].as_str().unwrap().ends_with('?'));
+    }
+    assert_eq!(count(&w, "assistant_actions").await, 0);
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres and Redis"]
+async fn voice_cart_rejects_foreign_scans_and_expires_archived_replacements() {
+    let w = World::new().await;
+    let other = World::new().await;
+    let ctx = context(&w, false).await;
+    let (scan, _) = w.scan_fixture().await;
+    let (foreign_scan, _) = other.scan_fixture().await;
+    let product = w.product("Coca-Cola 330ml", 8_000, None).await;
+    let registry = Registry::standard();
+    let foreign = registry
+        .run(
+            &ctx,
+            "propose_cart_edit",
+            json!({
+                "scan_id":foreign_scan,"operation":"add_missed","product_id":product
+            }),
+        )
+        .await;
+    assert!(matches!(foreign, Err(ToolError::NotFound(_))));
+    for args in [
+        json!({"operation":"change_qty","quantity":0}),
+        json!({"operation":"change_qty"}),
+        json!({"operation":"add_missed","product_id":product,"bbox":[0.8,0.2,0.3,0.4]}),
+    ] {
+        let mut args = args;
+        args["scan_id"] = json!(scan);
+        assert!(matches!(
+            registry.run(&ctx, "propose_cart_edit", args).await,
+            Err(ToolError::InvalidArguments(_))
+        ));
+    }
+    let action = propose(
+        &ctx,
+        "propose_cart_edit",
+        json!({
+            "scan_id":scan,"operation":"add_missed","product_id":product
+        }),
+    )
+    .await;
+    assert_eq!(action["payload"]["cart_revision"], 0);
+    sqlx::query("UPDATE products SET archived=true WHERE id=$1")
+        .bind(product)
+        .execute(w.pool())
+        .await
+        .unwrap();
+    let rejected = decide(&w, &action, &w.lead, "confirm", Some("stale-cart")).await;
+    assert_eq!(rejected.status, StatusCode::CONFLICT);
+    assert_eq!(rejected.body["code"], "action_stale");
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres and Redis"]
+async fn voice_enrollment_validates_warns_about_duplicates_and_creates_product() {
+    let w = World::new().await;
+    let ctx = context(&w, false).await;
+    let registry = Registry::standard();
+    let tool = "enroll_from_voice_instruction";
+    for args in [
+        json!({"name":"  ","price":5_000}),
+        json!({"name":"Nước suối Aquafina","price":0}),
+        json!({"name":"Nước suối Aquafina","price":5_000,"unit":" "}),
+    ] {
+        assert!(matches!(
+            registry.run(&ctx, tool, args).await,
+            Err(ToolError::InvalidArguments(_))
+        ));
+    }
+    let seller = context(&w, true).await;
+    let args =
+        json!({"name":"  Nước suối Aquafina  ","price":5_000,"unit":" chai ","barcode":"8931234"});
+    assert!(matches!(
+        registry.run(&seller, tool, args.clone()).await,
+        Err(ToolError::Denied)
+    ));
+    let action = propose(&ctx, tool, args).await;
+    let tts = "Thêm sản phẩm Nước suối Aquafina, giá 5.000 đồng mỗi chai.";
+    assert_eq!(action["kind"], "voice_enroll");
+    assert_eq!(action["summary_vi"], tts);
+    assert_eq!(action["payload"]["tts_reply"], tts);
+    assert_eq!(action["payload"]["name"], "Nước suối Aquafina");
+    assert_eq!(action["payload"]["price"], 5_000);
+    assert_eq!(action["payload"]["unit"], "chai");
+    let confirmed = confirm(&w, &action).await;
+    assert_eq!(confirmed["result"]["tts_reply"], tts);
+    let product = &confirmed["result"]["product"];
+    assert!(Contract::load().schema_accepts("Product", product));
+    assert_eq!(product["name"], "Nước suối Aquafina");
+    assert_eq!(product["price"], 5_000);
+    assert_eq!(product["base_unit"], "chai");
+    assert_eq!(product["barcode"], "8931234");
+    assert_eq!(confirm(&w, &action).await, confirmed);
+    let product_count: i64 = sqlx::query_scalar("SELECT count(*) FROM products WHERE store_id=$1")
+        .bind(w.store_id)
+        .fetch_one(w.pool())
+        .await
+        .unwrap();
+    assert_eq!(product_count, 1);
+    let duplicate = propose(
+        &ctx,
+        tool,
+        json!({"name":"Nuoc suoi Aquafina","price":5_000}),
+    )
+    .await;
+    assert_eq!(duplicate["payload"]["unit"], "cái");
+    assert_eq!(
+        duplicate["payload"]["possible_duplicate"]["product_id"],
+        product["id"]
+    );
+    assert!(duplicate["summary_vi"].as_str().unwrap().contains("đã có"));
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres and Redis"]
+async fn voice_enrollment_queues_its_staged_import() {
+    let mut w = World::new().await;
+    let storage = Arc::new(MemoryObjectStore::default());
+    w.state.temp_storage = Some(storage.clone());
+    w.state.embedder = Some(Arc::new(MockEmbedder));
+    w.state.vector_index = Some(Arc::new(taphoa_api::InMemoryVectorIndex::default()));
+    w.app = taphoa_api::router(w.state.clone());
+    let import = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO recognition_imports (store_id,id,actor_id,request_hash,capture_ms,frame_count,state,expires_at)
+         VALUES ($1,$2,$3,'',1000,3,'uploading',now()+interval '1 hour')",
+    )
+    .bind(w.store_id)
+    .bind(import)
+    .bind(w.lead_id)
+    .execute(w.pool())
+    .await
+    .unwrap();
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(30, 40, image::Rgb([80, 40, 20]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    for ordinal in 0i16..3 {
+        let key = format!("staged/{import}/{ordinal}");
+        storage
+            .put(&key, "image/png", png.get_ref().clone())
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO recognition_import_frames
+             (store_id,import_id,ordinal,object_key,sha256,bytes,capture_offset_ms,bbox,uploaded_at)
+             VALUES ($1,$2,$3,$4,'',$5,0,ARRAY[0,0,1,1]::real[],now())",
+        )
+        .bind(w.store_id)
+        .bind(import)
+        .bind(ordinal)
+        .bind(key)
+        .bind(i32::try_from(png.get_ref().len()).unwrap())
+        .execute(w.pool())
+        .await
+        .unwrap();
+    }
+    let ctx = context(&w, false).await;
+    let action = propose(
+        &ctx,
+        "enroll_from_voice_instruction",
+        json!({
+            "name":"Coca-Cola 330ml","price":8_000,"unit":"lon","recognition_import_id":import
+        }),
+    )
+    .await;
+    assert_eq!(action["payload"]["recognition_import_id"], json!(import));
+    let confirmed = confirm(&w, &action).await;
+    assert_eq!(confirmed["result"]["product"]["index_status"], "pending");
+    let product: Uuid =
+        serde_json::from_value(confirmed["result"]["product"]["id"].clone()).unwrap();
+    let linked: (String, Uuid) = sqlx::query_as(
+        "SELECT state,product_id FROM recognition_imports WHERE store_id=$1 AND id=$2",
+    )
+    .bind(w.store_id)
+    .bind(import)
+    .fetch_one(w.pool())
+    .await
+    .unwrap();
+    assert_eq!(linked, ("queued".into(), product));
+}
+
 async fn receipt(w: &World, p: Option<Uuid>) -> (Uuid, Uuid) {
     let image = Uuid::now_v7();
     sqlx::query("INSERT INTO images(id,store_id,object_key,content_type,byte_size,purpose) VALUES($1,$2,$3,'image/jpeg',10,'checkout')").bind(image).bind(w.store_id).bind(format!("images/test/{image}.jpg")).execute(w.pool()).await.unwrap();

@@ -1986,6 +1986,7 @@ export interface components {
             category_id?: string | null;
             /** @description Extra units beyond the base one (C5). */
             units: components["schemas"]["ProductUnit"][];
+            /** @description Catalog images. Voice enrollment can create a product without images. */
             images: components["schemas"]["ProductImage"][];
             /**
              * @description Status of the background reference embedding and prototype job.
@@ -2856,7 +2857,7 @@ export interface components {
             /** Format: uuid */
             message_id: string;
             /** @enum {string} */
-            kind: "stock_adjustment" | "expense" | "price_change" | "threshold_update" | "reorder_list" | "receipt_line_update" | "receipt_confirm" | "repayment" | "debt_adjustment" | "invite";
+            kind: "stock_adjustment" | "expense" | "price_change" | "threshold_update" | "reorder_list" | "receipt_line_update" | "receipt_confirm" | "repayment" | "debt_adjustment" | "invite" | "cart_edit" | "voice_enroll";
             /** @enum {string} */
             status: "proposed" | "executing" | "done" | "failed" | "rejected" | "expired";
             /** @description Validated tool arguments. Shape depends on kind; proposing never executes a write. */

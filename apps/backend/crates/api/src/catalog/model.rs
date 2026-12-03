@@ -132,7 +132,7 @@ impl CreateProductRequest {
         )
     }
 
-    pub fn validate(&self) -> ApiResult<()> {
+    pub(super) fn validate_fields(&self) -> ApiResult<()> {
         if self.price < 0 {
             return Err(ApiError::validation_failed("price must not be negative"));
         }
@@ -150,6 +150,11 @@ impl CreateProductRequest {
         if let Some(barcode) = &self.barcode {
             check_len(barcode, BARCODE_MAX, "barcode")?;
         }
+        Ok(())
+    }
+
+    pub fn validate(&self) -> ApiResult<()> {
+        self.validate_fields()?;
         match (&self.image_ids, &self.references) {
             (ids, None) if self.recognition_import_id.is_some() => {
                 if ids.as_ref().is_some_and(|ids| ids.len() > 1) {

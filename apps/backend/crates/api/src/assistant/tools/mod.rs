@@ -1,5 +1,6 @@
 //! Assistant tools. A tool reads store data (`Read`) or drafts a write for the owner to confirm
 //! (`Propose`); it never changes anything itself. Each batch file adds its tools to `all()`.
+pub(super) mod cart;
 pub mod catalog;
 pub mod debts;
 pub mod help;
@@ -167,7 +168,12 @@ impl Registry {
             ));
         }
         let mut output = tool.run(ctx, args).await?;
-        if let Some(guidance) = answer_guidance(name, tool.kind()) {
+        let guidance = if output.data["status"] == "needs_clarification" {
+            Some("Ask the shopkeeper to clarify using tts_reply and the returned candidates.")
+        } else {
+            answer_guidance(name, tool.kind())
+        };
+        if let Some(guidance) = guidance {
             output.data["answer_guidance"] = Value::String(guidance.into());
         }
         Ok(output)
@@ -220,6 +226,7 @@ pub fn all() -> Vec<Arc<dyn Tool>> {
     tools.extend(tax::all());
     tools.extend(debts::all());
     tools.extend(propose::all());
+    tools.extend(cart::all());
     tools
 }
 
