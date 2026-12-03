@@ -31,6 +31,37 @@ fn linear_residual_clamps_context_and_respects_visual_floor() {
 }
 
 #[test]
+fn weighted_partial_view_contribution_cannot_exceed_three_points_or_penalize() {
+    let mut weights = RerankerWeights {
+        view_agreement: 5.0,
+        ..RerankerWeights::global_prior()
+    };
+    let mut candidate = features(0.7, 0.0);
+    candidate.view_agreement = 0.02;
+    assert!((score_candidate(&weights, &candidate, 0.6) - 0.73).abs() < 1e-6);
+    weights.view_agreement = -5.0;
+    assert_eq!(score_candidate(&weights, &candidate, 0.6), 0.7);
+
+    let saturated = PreferenceExample {
+        winner_features: CandidateFeatures {
+            view_agreement: 0.04,
+            ..candidate
+        },
+        loser_features: CandidateFeatures {
+            view_agreement: 0.05,
+            ..candidate
+        },
+        weight: 1.0,
+        sku_id: Uuid::nil(),
+        session_id: Uuid::nil(),
+    };
+    assert_eq!(
+        fit_pairwise_reranker(&[saturated]).view_agreement,
+        RerankerWeights::global_prior().view_agreement
+    );
+}
+
+#[test]
 fn refit_requires_activity_and_fires_on_either_boundary() {
     use chrono::Duration;
     assert!(!should_refit(0, Duration::hours(48)));

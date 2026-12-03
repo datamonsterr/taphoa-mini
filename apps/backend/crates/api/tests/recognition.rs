@@ -614,8 +614,7 @@ async fn scan_orders_classes_candidates_and_persists() {
 #[ignore = "real services required; DATABASE_URL, REDIS_URL and all AWS_* storage variables"]
 async fn active_policy_reranks_with_one_basket_signal_and_preserves_the_visual_floor() {
     use taphoa_api::recognition::reranker::{
-        PolicyEvaluation, RerankerWeights, evaluate_replay_gate, publish_policy,
-        rollback_store_policy,
+        FEATURE_SCHEMA_VERSION, RerankerWeights, rollback_store_policy,
     };
 
     let mut segments = scan_segments();
@@ -626,25 +625,25 @@ async fn active_policy_reranks_with_one_basket_signal_and_preserves_the_visual_f
     let pool = state.postgres.unwrap();
     let (store_id, member_id, token) = create_store(&app).await;
     let (red, blue) = seed_products(&pool, store_id, member_id, &index).await;
-    let evaluate = PolicyEvaluation {
-        replay_gate: evaluate_replay_gate(0.9, 0.9, 0, 0.0),
-        shadow_only: false,
-    };
     let mut tx = pool.begin().await.unwrap();
-    let policy_id = publish_policy(
-        &mut tx,
-        store_id,
-        "colour@1",
-        None,
-        &RerankerWeights {
-            store_cooccurrence: 1.0,
-            ..RerankerWeights::global_prior()
-        },
-        &json!({"store_cooccurrence": [{"products": [red, blue], "signal": 1.0}]}),
-        &json!({"mode": "canary", "max_explore_rate": 1.0}),
-        None,
-        &evaluate,
+    let policy_id: i64 = sqlx::query_scalar(
+        "INSERT INTO recognition_policies (store_id, model_key, feature_schema_version, weights, gates, bandit_config)
+         VALUES ($1, 'colour@1', $2, $3, $4, $5) RETURNING id",
     )
+    .bind(store_id)
+    .bind(FEATURE_SCHEMA_VERSION)
+    .bind(json!(RerankerWeights { store_cooccurrence: 1.0, ..RerankerWeights::global_prior() }))
+    .bind(json!({"store_cooccurrence": [{"products": [red, blue], "signal": 1.0}]}))
+    .bind(json!({"mode": "shadow"}))
+    .fetch_one(&mut *tx).await.unwrap();
+    sqlx::query(
+        "INSERT INTO recognition_store_state (store_id, model_key, policy_id)
+                 VALUES ($1, 'colour@1', $2) ON CONFLICT (store_id, model_key)
+                 DO UPDATE SET policy_id = EXCLUDED.policy_id",
+    )
+    .bind(store_id)
+    .bind(policy_id)
+    .execute(&mut *tx)
     .await
     .unwrap();
     tx.commit().await.unwrap();

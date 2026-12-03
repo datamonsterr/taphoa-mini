@@ -5,9 +5,13 @@ use sqlx::PgPool;
 use taphoa_api::retention::run_once;
 use uuid::Uuid;
 
+// Each pass deletes expired rows across every store in the test database.
+static RETENTION_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn compacts_old_change_log_rows_and_records_a_floor() {
+    let _test = RETENTION_TEST.lock().await;
     let pool = PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
         .await
         .unwrap();
@@ -83,6 +87,7 @@ async fn compacts_old_change_log_rows_and_records_a_floor() {
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn deletes_outbox_rows_seven_days_after_publish_only() {
+    let _test = RETENTION_TEST.lock().await;
     let pool = PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
         .await
         .unwrap();
@@ -122,4 +127,72 @@ async fn deletes_outbox_rows_seven_days_after_publish_only() {
         .execute(&pool)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn periodic_retention_purges_expired_recognition_data() {
+    let _test = RETENTION_TEST.lock().await;
+    let pool = PgPool::connect(&std::env::var("DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    taphoa_api::MIGRATOR.run(&pool).await.unwrap();
+    let store: Uuid =
+        sqlx::query_scalar("INSERT INTO stores (name) VALUES ('retention') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let expired = Uuid::new_v4();
+    let fresh = Uuid::new_v4();
+    let scan = Uuid::new_v4();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query(
+        "INSERT INTO recognition_observations
+            (store_id, proposal_id, scan_id, bbox, model_key, presentation, expires_at)
+         VALUES ($1,$2,$4,ARRAY[0,0,1,1],'model','unknown',now()),
+                ($1,$3,$4,ARRAY[0,0,1,1],'model','unknown',now() + interval '1 day')",
+    )
+    .bind(store)
+    .bind(expired)
+    .bind(fresh)
+    .bind(scan)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO recognition_feedback_events
+            (store_id, event_id, scan_id, actor_id, source, op, weight, expires_at)
+         VALUES ($1,$2,$4,$1,'ui_edit','add_missed',1,now()),
+                ($1,$3,$4,$1,'ui_edit','add_missed',1,now() + interval '1 day')",
+    )
+    .bind(store)
+    .bind(expired)
+    .bind(fresh)
+    .bind(scan)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    run_once(&pool).await.unwrap();
+
+    let observations: Vec<Uuid> =
+        sqlx::query_scalar("SELECT proposal_id FROM recognition_observations WHERE store_id = $1")
+            .bind(store)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let feedback: Vec<Uuid> =
+        sqlx::query_scalar("SELECT event_id FROM recognition_feedback_events WHERE store_id = $1")
+            .bind(store)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    sqlx::query("DELETE FROM stores WHERE id = $1")
+        .bind(store)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(observations, [fresh]);
+    assert_eq!(feedback, [fresh]);
 }
