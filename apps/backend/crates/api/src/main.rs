@@ -18,7 +18,7 @@ use taphoa_api::{
     catalog::index_jobs::{WorkerConfig, spawn as spawn_index_worker},
     config::Config,
     events,
-    recognition::classify::RecognitionConfig,
+    recognition::{classify::RecognitionConfig, fitter::Fitter},
     retention, router,
     storage::{S3Store, StorageConfig, TempStorageConfig},
     vector::VectorIndex,
@@ -172,6 +172,9 @@ async fn serve(analytics: Option<Arc<PostHogAnalytics>>) -> anyhow::Result<()> {
                 digest_config,
                 shutdown_rx.clone(),
             ));
+        }
+        if let Some(fitter) = Fitter::new(&state, WorkerConfig::default()) {
+            background.push(fitter.spawn(shutdown_rx.clone()));
         }
         // Spawn the index-job worker only when all required dependencies are present.
         if let (Some(embedder), Some(storage)) = (state.embedding_holder(), state.storage.clone()) {

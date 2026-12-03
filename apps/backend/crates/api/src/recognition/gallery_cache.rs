@@ -2,7 +2,7 @@
 use anyhow::{Context, ensure};
 use futures_util::TryStreamExt;
 use pgvector::Vector;
-use sqlx::PgPool;
+use sqlx::{Executor, PgConnection, PgPool, Postgres};
 use std::{
     collections::{HashSet, VecDeque},
     mem::size_of,
@@ -44,7 +44,7 @@ pub struct GalleryHit {
 }
 
 impl CachedBundle {
-    fn score(&self, query: &[f32], truncated: bool) -> Option<GalleryHit> {
+    pub(super) fn score(&self, query: &[f32], truncated: bool) -> Option<GalleryHit> {
         let best_real = best_dot(query, &self.real_medoids);
         let centroid = self.centroid.as_ref().map(|v| dot(query, v));
         let base = match (best_real, centroid) {
@@ -85,7 +85,7 @@ impl CachedBundle {
     }
 }
 
-fn dot(query: &[f32], vector: &[f32]) -> f32 {
+pub(super) fn dot(query: &[f32], vector: &[f32]) -> f32 {
     let similarity = query
         .iter()
         .zip(vector)
@@ -214,13 +214,7 @@ impl GalleryCache {
         store_id: Uuid,
         model_key: &str,
     ) -> anyhow::Result<Option<Arc<StoreGallery>>> {
-        let epoch: Option<i64> = sqlx::query_scalar(
-            "SELECT epoch FROM recognition_store_state WHERE store_id = $1 AND model_key = $2",
-        )
-        .bind(store_id)
-        .bind(model_key)
-        .fetch_optional(pool)
-        .await?;
+        let epoch = current_epoch(pool, store_id, model_key).await?;
         let Some(epoch) = epoch else { return Ok(None) };
         if let Some(gallery) = self.get(store_id, model_key, epoch) {
             return Ok(Some(gallery));
@@ -282,8 +276,34 @@ struct GalleryVector {
     embedding: Vector,
 }
 
-async fn load_gallery(
-    pool: &PgPool,
+/// Read the current gallery inside a publisher's transaction.
+pub(super) async fn load_current_gallery(
+    conn: &mut PgConnection,
+    store_id: Uuid,
+    model_key: &str,
+) -> anyhow::Result<Option<StoreGallery>> {
+    match current_epoch(&mut *conn, store_id, model_key).await? {
+        Some(epoch) => Ok(Some(load_gallery(conn, store_id, model_key, epoch).await?)),
+        None => Ok(None),
+    }
+}
+
+async fn current_epoch<'e>(
+    executor: impl Executor<'e, Database = Postgres>,
+    store_id: Uuid,
+    model_key: &str,
+) -> Result<Option<i64>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT epoch FROM recognition_store_state WHERE store_id = $1 AND model_key = $2",
+    )
+    .bind(store_id)
+    .bind(model_key)
+    .fetch_optional(executor)
+    .await
+}
+
+async fn load_gallery<'e>(
+    executor: impl Executor<'e, Database = Postgres>,
     store_id: Uuid,
     model_key: &str,
     epoch: i64,
@@ -298,7 +318,7 @@ async fn load_gallery(
     .bind(store_id)
     .bind(model_key)
     .bind(epoch)
-    .fetch(pool);
+    .fetch(executor);
     let mut gallery = StoreGallery {
         store_id,
         model_key: model_key.to_owned(),
