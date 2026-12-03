@@ -2,6 +2,8 @@ import { router, useIsFocused } from 'expo-router';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 
 import { CameraScreen } from '@/features/camera/CameraScreen';
+import type { ClientFeedbackEvent } from '@/features/camera/liveMode';
+import { capture } from '@/lib/analytics';
 import { SyncStatus } from './SyncStatus';
 import { useSettingsStore } from '@/stores/settings';
 
@@ -16,6 +18,8 @@ export function resetStartRoute() {
 const subscribeHydration = (notify: () => void) =>
   useSettingsStore.persist.onFinishHydration(notify);
 const settingsHydrated = () => useSettingsStore.persist.hasHydrated();
+const captureFeedback = (event: ClientFeedbackEvent) =>
+  capture('live_camera_feedback', event);
 
 /**
  * The `/` route. Normally the camera. In elder mode (T2) the app opens on the sell grid
@@ -49,7 +53,7 @@ export function Home() {
   if (mode === 'grid' && !(cameFromGrid && focused)) return null;
   return (
     <>
-      <CameraScreen />
+      <CameraScreen onFeedbackEdit={captureFeedback} />
       <SyncStatus />
     </>
   );

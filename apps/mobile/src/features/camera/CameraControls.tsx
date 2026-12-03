@@ -1,13 +1,47 @@
 import { ArrowDown } from '@/components/icons';
-import { View, type LayoutChangeEvent } from 'react-native';
+import { memo, type ComponentProps } from 'react';
+import { Pressable, Text, View, type LayoutChangeEvent } from 'react-native';
 
 import { AddButton, EnrollButton, Shutter } from '@/components/camera';
 import { Icon } from '@/components/ui/Icon';
+import { formatVnd } from '@/lib/format';
+import { selectCount, selectTotal, useCartStore } from '@/stores/cart';
 import { colors } from '@/theme';
 
 import { AddFeedback } from './AddFeedback';
 import { styles } from './cameraStyles';
 import { QuickAdd } from './quickEnrollParts';
+import { SmartRecordButton } from './SmartRecordButton';
+
+export const LiveCameraControls = memo(function LiveCameraControls({
+  onPay,
+  ...record
+}: ComponentProps<typeof SmartRecordButton> & { onPay: () => void }) {
+  const count = useCartStore(selectCount);
+  const total = formatVnd(useCartStore(selectTotal));
+  return (
+    <View style={styles.liveControls}>
+      <SmartRecordButton {...record} />
+      <View pointerEvents="box-none" style={styles.livePaySlot}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Thanh toán, ${count} món, ${total}`}
+          accessibilityState={{ disabled: count === 0 }}
+          disabled={count === 0}
+          onPress={onPay}
+          style={[styles.livePay, count === 0 && styles.livePayDisabled]}
+        >
+          <Text numberOfLines={1} style={styles.livePayTitle}>
+            Thanh toán
+          </Text>
+          <Text numberOfLines={1} style={styles.livePayTotal}>
+            {count} món · {total}
+          </Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+});
 
 type Props = {
   quickActive: boolean;

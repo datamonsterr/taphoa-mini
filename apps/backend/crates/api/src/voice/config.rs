@@ -1,7 +1,7 @@
 //! Voice settings from the environment. Paid slugs are allowed here (the assistant accepts
 //! only `:free` ones): one audio-native call per utterance is cheap and must be fast.
 use anyhow::{Context, bail, ensure};
-use std::time::Duration;
+use std::{fmt, time::Duration};
 
 pub const DEFAULT_MODELS: &str = "google/gemini-3.1-flash-lite,google/gemini-2.5-flash-lite";
 /// Text-only parse after the STT fallback.
@@ -16,6 +16,57 @@ pub enum VoiceProvider {
     OpenRouter,
     /// Deterministic local/e2e model; forbidden in production.
     Scripted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TtsProviderKind {
+    #[default]
+    ElevenLabs,
+    Scripted,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct TtsConfig {
+    pub provider: TtsProviderKind,
+    pub api_key: Option<String>,
+    pub voice_id: String,
+    pub model_id: String,
+    pub output_format: String,
+    pub daily_chars_per_store: u32,
+    pub max_chars: usize,
+    pub timeout_ms: u64,
+    pub cache_ttl_secs: u64,
+}
+
+impl fmt::Debug for TtsConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TtsConfig")
+            .field("provider", &self.provider)
+            .field("voice_id", &self.voice_id)
+            .field("model_id", &self.model_id)
+            .field("output_format", &self.output_format)
+            .field("daily_chars_per_store", &self.daily_chars_per_store)
+            .field("max_chars", &self.max_chars)
+            .field("timeout_ms", &self.timeout_ms)
+            .field("cache_ttl_secs", &self.cache_ttl_secs)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for TtsConfig {
+    fn default() -> Self {
+        Self {
+            provider: TtsProviderKind::ElevenLabs,
+            api_key: None,
+            voice_id: "JBFqnCBsd6RMkjVDRZzb".into(),
+            model_id: "eleven_flash_v2_5".into(),
+            output_format: "mp3_22050_32".into(),
+            daily_chars_per_store: 20_000,
+            max_chars: 300,
+            timeout_ms: 4_000,
+            cache_ttl_secs: 86_400,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +91,7 @@ pub struct VoiceConfig {
     pub require_zdr: bool,
     pub provider: VoiceProvider,
     pub donated_retention_days: i32,
+    pub tts: TtsConfig,
 }
 impl Default for VoiceConfig {
     fn default() -> Self {
@@ -57,6 +109,7 @@ impl Default for VoiceConfig {
             require_zdr: false,
             provider: VoiceProvider::OpenRouter,
             donated_retention_days: 30,
+            tts: TtsConfig::default(),
         }
     }
 }
@@ -68,24 +121,95 @@ fn slug(value: &str) -> bool {
         && !value.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
+fn trimmed(get: &impl Fn(&str) -> Option<String>, name: &str) -> Option<String> {
+    get(name)
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+fn positive(get: &impl Fn(&str) -> Option<String>, name: &str) -> anyhow::Result<Option<u64>> {
+    get(name)
+        .map(|value| {
+            value
+                .parse::<u64>()
+                .ok()
+                .filter(|n| *n > 0)
+                .with_context(|| format!("{name} must be a positive integer"))
+        })
+        .transpose()
+}
+
+fn flag(get: &impl Fn(&str) -> Option<String>, name: &str) -> bool {
+    get(name).is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
+
+fn require_scripted_opt_in(
+    get: &impl Fn(&str) -> Option<String>,
+    name: &str,
+) -> anyhow::Result<()> {
+    ensure!(
+        flag(get, "VOICE_ALLOW_SCRIPTED"),
+        "{name}=scripted requires VOICE_ALLOW_SCRIPTED=1"
+    );
+    ensure!(
+        !get("RAILWAY_ENVIRONMENT_NAME").is_some_and(|v| v.eq_ignore_ascii_case("production")),
+        "{name}=scripted is forbidden in production"
+    );
+    Ok(())
+}
+
+impl TtsConfig {
+    pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> anyhow::Result<Self> {
+        let get = |name: &str| trimmed(&get, name);
+        let mut config = Self {
+            api_key: get("ELEVENLABS_API_KEY"),
+            ..Self::default()
+        };
+        if let Some(value) = get("VOICE_TTS_PROVIDER") {
+            config.provider = match value.to_ascii_lowercase().as_str() {
+                "elevenlabs" => TtsProviderKind::ElevenLabs,
+                "scripted" => TtsProviderKind::Scripted,
+                _ => bail!("VOICE_TTS_PROVIDER must be elevenlabs or scripted"),
+            };
+        }
+        if config.provider == TtsProviderKind::Scripted {
+            require_scripted_opt_in(&get, "VOICE_TTS_PROVIDER")?;
+        }
+        if let Some(value) = get("ELEVENLABS_VOICE_ID") {
+            config.voice_id = value;
+        }
+        if let Some(value) = get("ELEVENLABS_MODEL_ID") {
+            config.model_id = value;
+        }
+        if let Some(value) = get("ELEVENLABS_OUTPUT_FORMAT") {
+            config.output_format = value;
+        }
+        if let Some(n) = positive(&get, "VOICE_TTS_DAILY_CHARS_PER_STORE")? {
+            config.daily_chars_per_store =
+                u32::try_from(n).context("VOICE_TTS_DAILY_CHARS_PER_STORE is too large")?;
+        }
+        if let Some(n) = positive(&get, "VOICE_TTS_MAX_CHARS")? {
+            config.max_chars = usize::try_from(n).context("VOICE_TTS_MAX_CHARS is too large")?;
+        }
+        if let Some(n) = positive(&get, "VOICE_TTS_TIMEOUT_MS")? {
+            config.timeout_ms = n;
+        }
+        if let Some(n) = positive(&get, "VOICE_TTS_CACHE_TTL_SECS")? {
+            config.cache_ttl_secs = n;
+        }
+        Ok(config)
+    }
+}
+
 impl VoiceConfig {
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> anyhow::Result<Self> {
-        let get = |name: &str| {
-            get(name)
-                .map(|v| v.trim().to_owned())
-                .filter(|v| !v.is_empty())
+        let tts = TtsConfig::from_lookup(&get)?;
+        let get = |name: &str| trimmed(&get, name);
+        let positive = |name: &str| positive(&get, name);
+        let mut config = Self {
+            tts,
+            ..Self::default()
         };
-        let positive = |name: &str| -> anyhow::Result<Option<u64>> {
-            get(name)
-                .map(|v| {
-                    v.parse::<u64>()
-                        .ok()
-                        .filter(|n| *n > 0)
-                        .with_context(|| format!("{name} must be a positive integer"))
-                })
-                .transpose()
-        };
-        let mut config = Self::default();
         if let Some(value) = get("VOICE_MODELS") {
             let models: Vec<String> = value.split(',').map(|s| s.trim().to_owned()).collect();
             ensure!(
@@ -135,10 +259,8 @@ impl VoiceConfig {
         if let Some(n) = positive("VOICE_TOTAL_TIMEOUT_MS")? {
             config.total_timeout = Duration::from_millis(n);
         }
-        let flag =
-            |name: &str| get(name).is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-        config.require_zdr = flag("VOICE_REQUIRE_ZDR");
-        config.allow_eval_headers = flag("VOICE_ALLOW_EVAL_HEADERS");
+        config.require_zdr = flag(&get, "VOICE_REQUIRE_ZDR");
+        config.allow_eval_headers = flag(&get, "VOICE_ALLOW_EVAL_HEADERS");
         if let Some(value) = get("VOICE_MODEL_PROVIDER") {
             config.provider = match value.to_ascii_lowercase().as_str() {
                 "openrouter" => VoiceProvider::OpenRouter,
@@ -147,17 +269,7 @@ impl VoiceConfig {
             };
         }
         if config.provider == VoiceProvider::Scripted {
-            // Fail closed: the scripted model answers from the clip itself, so it needs an
-            // explicit opt-in; an unset environment name is not proof of a safe environment.
-            ensure!(
-                flag("VOICE_ALLOW_SCRIPTED"),
-                "VOICE_MODEL_PROVIDER=scripted requires VOICE_ALLOW_SCRIPTED=1"
-            );
-            ensure!(
-                !get("RAILWAY_ENVIRONMENT_NAME")
-                    .is_some_and(|v| v.eq_ignore_ascii_case("production")),
-                "VOICE_MODEL_PROVIDER=scripted is forbidden in production"
-            );
+            require_scripted_opt_in(&get, "VOICE_MODEL_PROVIDER")?;
             config.models = vec!["scripted/voice".into()];
             config.parse_models = vec!["scripted/voice".into()];
         }
@@ -224,6 +336,65 @@ mod tests {
         assert_eq!(c.donated_retention_days, 7);
         assert!(c.allow_eval_headers);
         assert_eq!(c.total_timeout, Duration::from_millis(2500));
+    }
+    #[test]
+    fn tts_defaults() {
+        let voice = VoiceConfig::from_lookup(lookup(&[])).unwrap();
+        let tts = voice.tts;
+        assert_eq!(tts, TtsConfig::default());
+        assert_eq!(tts.provider, TtsProviderKind::ElevenLabs);
+        assert_eq!(tts.api_key, None);
+        assert_eq!(tts.voice_id, "JBFqnCBsd6RMkjVDRZzb");
+        assert_eq!(tts.model_id, "eleven_flash_v2_5");
+        assert_eq!(tts.output_format, "mp3_22050_32");
+        assert_eq!(tts.daily_chars_per_store, 20_000);
+        assert_eq!(tts.max_chars, 300);
+        assert_eq!(tts.timeout_ms, 4_000);
+        assert_eq!(tts.cache_ttl_secs, 86_400);
+    }
+    #[test]
+    fn tts_overrides_and_redacts_api_key() {
+        let config = VoiceConfig::from_lookup(lookup(&[
+            ("ELEVENLABS_API_KEY", "secret-key-for-test"),
+            ("ELEVENLABS_VOICE_ID", "vi_test-2"),
+            ("ELEVENLABS_MODEL_ID", "test_model"),
+            ("ELEVENLABS_OUTPUT_FORMAT", "pcm_24000"),
+            ("VOICE_TTS_DAILY_CHARS_PER_STORE", "1000"),
+            ("VOICE_TTS_MAX_CHARS", "100"),
+            ("VOICE_TTS_TIMEOUT_MS", "800"),
+            ("VOICE_TTS_CACHE_TTL_SECS", "60"),
+            ("VOICE_TTS_PROVIDER", "elevenlabs"),
+        ]))
+        .unwrap();
+        assert!(!format!("{config:?}").contains("secret-key-for-test"));
+        let tts = config.tts;
+        assert_eq!(tts.api_key.as_deref(), Some("secret-key-for-test"));
+        assert_eq!(tts.voice_id, "vi_test-2");
+        assert_eq!(tts.model_id, "test_model");
+        assert_eq!(tts.output_format, "pcm_24000");
+        assert_eq!(tts.daily_chars_per_store, 1000);
+        assert_eq!(tts.max_chars, 100);
+        assert_eq!(tts.timeout_ms, 800);
+        assert_eq!(tts.cache_ttl_secs, 60);
+    }
+    #[test]
+    fn tts_scripted_requires_opt_in_and_is_forbidden_in_production() {
+        assert!(VoiceConfig::from_lookup(lookup(&[("VOICE_TTS_PROVIDER", "scripted")])).is_err());
+        let local = VoiceConfig::from_lookup(lookup(&[
+            ("VOICE_TTS_PROVIDER", "scripted"),
+            ("VOICE_ALLOW_SCRIPTED", "1"),
+        ]))
+        .unwrap();
+        assert_eq!(local.tts.provider, TtsProviderKind::Scripted);
+        assert_eq!(local.provider, VoiceProvider::OpenRouter);
+        assert!(
+            VoiceConfig::from_lookup(lookup(&[
+                ("VOICE_TTS_PROVIDER", "scripted"),
+                ("VOICE_ALLOW_SCRIPTED", "1"),
+                ("RAILWAY_ENVIRONMENT_NAME", "Production"),
+            ]))
+            .is_err()
+        );
     }
     #[test]
     fn donated_retention_cannot_exceed_thirty_days() {

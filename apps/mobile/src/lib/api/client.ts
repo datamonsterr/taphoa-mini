@@ -46,6 +46,15 @@ export function getApiClient(): ApiClient {
   return client;
 }
 
+/** Authenticated transport for endpoints that return a raw response. */
+export function apiFetch(path: string, init: RequestInit): Promise<Response> {
+  const baseUrl = apiBaseUrl();
+  return createAuthFetch({ baseUrl, fetch: transport })(
+    `${baseUrl}${path}`,
+    init,
+  );
+}
+
 /** Swaps the transport under the auth layer (tests only) and drops the cached client. */
 export function setApiTransport(next?: typeof fetch): void {
   transport = next;

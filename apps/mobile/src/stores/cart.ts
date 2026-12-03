@@ -9,6 +9,13 @@ export type CartLine = {
   price: number;
   qty: number;
   imageUrl?: string;
+  cropUri?: string;
+  alternatives?: {
+    id: string;
+    name: string;
+    price: number;
+    imageUrl?: string;
+  }[];
   /** True when the seller typed the price by hand. */
   manual: boolean;
   /** Training labels from the scan that produced the line; sent back with the sale. */
@@ -48,7 +55,13 @@ export const useCartStore = create<CartState>()((set) => ({
     set((s) => {
       const exists = s.lines.some((l) => cartLineKey(l) === cartLineKey(line));
       if (exists) {
-        const { detectionId, suggestedProductId, scanId } = line;
+        const {
+          detectionId,
+          suggestedProductId,
+          scanId,
+          cropUri,
+          alternatives,
+        } = line;
         return {
           lines: s.lines.map((l) =>
             cartLineKey(l) === cartLineKey(line)
@@ -57,7 +70,13 @@ export const useCartStore = create<CartState>()((set) => ({
                   qty: l.qty + 1,
                   // One sale line carries one label: the first scan's wins.
                   ...(l.detectionId === undefined && detectionId
-                    ? { detectionId, suggestedProductId, scanId }
+                    ? {
+                        detectionId,
+                        suggestedProductId,
+                        scanId,
+                        ...(cropUri && { cropUri }),
+                        ...(alternatives && { alternatives }),
+                      }
                     : {}),
                 }
               : l,

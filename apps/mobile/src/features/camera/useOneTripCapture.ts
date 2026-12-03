@@ -305,6 +305,7 @@ export function useOneTripCapture({
         'Có ảnh chưa tách được',
         'Bấm ô máy ảnh trong bảng để chụp thêm góc.',
       );
+    return true;
   }, [
     canEnroll,
     cameraReady,
