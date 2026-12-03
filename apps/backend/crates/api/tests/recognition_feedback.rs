@@ -171,6 +171,51 @@ async fn feedback_undo_target_must_share_the_scan_and_cart() {
     assert_eq!(undo.body["source"], "ui_edit");
     assert_eq!(undo.body["weight"], 0.0);
     assert_eq!(undo.body["target_event_id"], json!(event_id));
+
+    sqlx::query("UPDATE recognition_feedback_events SET expires_at = now() WHERE store_id = $1 AND event_id = $2")
+        .bind(w.store_id).bind(event_id).execute(w.pool()).await.unwrap();
+    let expired_target = w
+        .call(
+            "POST",
+            &path,
+            &w.seller,
+            json!({
+                "event_id": Uuid::new_v4(), "cart_id": cart_id, "cart_revision": 5,
+                "op": "undo", "target_event_id": event_id
+            }),
+        )
+        .await;
+    assert_eq!(
+        expired_target.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        expired_target.body
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL and REDIS_URL"]
+async fn expired_observation_rejects_new_feedback_but_allows_exact_replay() {
+    let w = World::new().await;
+    let (scan, detection) = w.scan_fixture().await;
+    let proposal = observation(&w, scan, detection).await;
+    let path = feedback_path(scan);
+    let body = json!({"event_id": Uuid::new_v4(), "cart_revision": 1, "op": "remove_fp", "proposal_id": proposal});
+    let created = w.call("POST", &path, &w.seller, body.clone()).await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+
+    sqlx::query("UPDATE recognition_observations SET expires_at = now() WHERE store_id = $1 AND proposal_id = $2")
+        .bind(w.store_id).bind(proposal).execute(w.pool()).await.unwrap();
+    let replay = w.call("POST", &path, &w.seller, body.clone()).await;
+    assert_eq!(replay.status, StatusCode::OK, "{}", replay.body);
+    let mut expected = created.body;
+    expected["replayed"] = json!(true);
+    assert_eq!(replay.body, expected);
+
+    let mut new_event = body;
+    new_event["event_id"] = json!(Uuid::new_v4());
+    let rejected = w.call("POST", &path, &w.seller, new_event).await;
+    assert_eq!(rejected.status, StatusCode::NOT_FOUND, "{}", rejected.body);
 }
 
 #[tokio::test]

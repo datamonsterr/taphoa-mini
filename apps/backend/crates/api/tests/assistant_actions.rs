@@ -282,7 +282,7 @@ async fn voice_cart_proposes_all_edits_and_records_canonical_feedback_once() {
         assert_eq!(
             result["applied_edit"],
             json!({
-                "cart_revision": revision + 1,
+                "next_cart_revision": revision + 1,
                 "operation": operation,
                 "proposal_id": expected_from.map(|_| proposal),
                 "from_product_id": expected_from,
@@ -377,20 +377,16 @@ async fn voice_cart_expires_when_the_cart_has_a_later_revision() {
     let product = w.product("Milk", 1000, None).await;
     let proposal = observed_product(&w, scan, detection, product).await;
     let cart = Uuid::new_v4();
-    let action = propose(
-        &ctx,
-        "propose_cart_edit",
-        json!({
-            "operation":"change_qty", "scan_id":scan, "proposal_id":proposal,
-            "cart_id":cart, "cart_revision":2, "quantity":2
-        }),
-    )
-    .await;
-    for (cart_id, revision) in [(Uuid::new_v4(), 8), (cart, 3)] {
+    let mut args = json!({
+        "operation":"change_qty", "scan_id":scan, "proposal_id":proposal,
+        "cart_id":cart, "cart_revision":2, "quantity":2
+    });
+    let action = propose(&ctx, "propose_cart_edit", args.clone()).await;
+    for (feedback_scan, cart_id, revision) in [(scan, Uuid::new_v4(), 8), (other_scan, cart, 9)] {
         let feedback = w
             .call(
                 "POST",
-                &format!("/v1/recognition/scans/{other_scan}/feedback"),
+                &format!("/v1/recognition/scans/{feedback_scan}/feedback"),
                 &w.seller,
                 json!({
                     "event_id":Uuid::new_v4(), "cart_id":cart_id, "cart_revision":revision,
@@ -400,6 +396,24 @@ async fn voice_cart_expires_when_the_cart_has_a_later_revision() {
             .await;
         assert_eq!(feedback.status, StatusCode::CREATED, "{}", feedback.body);
     }
+    let reply = decide(&w, &action, &w.seller, "confirm", Some("same-revision")).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.body["status"], "done", "{}", reply.body);
+
+    args["cart_revision"] = json!(3);
+    let action = propose(&ctx, "propose_cart_edit", args).await;
+    let later = w
+        .call(
+            "POST",
+            &format!("/v1/recognition/scans/{scan}/feedback"),
+            &w.seller,
+            json!({
+                "event_id":Uuid::new_v4(), "cart_id":cart, "cart_revision":4,
+                "op":"add_missed", "to_product_id":product
+            }),
+        )
+        .await;
+    assert_eq!(later.status, StatusCode::CREATED, "{}", later.body);
     let reply = decide(&w, &action, &w.seller, "confirm", Some("later-revision")).await;
     assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.body);
     assert_eq!(reply.body["code"], "action_stale");
@@ -482,10 +496,25 @@ async fn voice_cart_quantity_edit_advances_cart_revision() {
     let w = World::new().await;
     let ctx = context(&w, true).await;
     let (scan, detection) = w.scan_fixture().await;
+    let (other_scan, other_detection) = w.scan_fixture().await;
     let product = w.product("Milk", 1000, None).await;
     let proposal = observed_product(&w, scan, detection, product).await;
+    let other_proposal = observed_product(&w, other_scan, other_detection, product).await;
+    let cart = Uuid::new_v4();
+    let other = propose(
+        &ctx,
+        "propose_cart_edit",
+        json!({
+            "operation":"change_qty", "scan_id":other_scan, "proposal_id":other_proposal,
+            "cart_id":cart, "cart_revision":8, "quantity":2
+        }),
+    )
+    .await;
+    let reply = decide(&w, &other, &w.seller, "confirm", Some("other-scan")).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.body["status"], "done", "{}", reply.body);
     let args = json!({"operation":"change_qty", "scan_id":scan, "proposal_id":proposal,
-        "cart_id":Uuid::new_v4(), "cart_revision":3, "quantity":2});
+        "cart_id":cart, "cart_revision":3, "quantity":2});
     let first = propose(&ctx, "propose_cart_edit", args.clone()).await;
     let second = propose(&ctx, "propose_cart_edit", args).await;
     let (left, right) = tokio::join!(
@@ -498,7 +527,10 @@ async fn voice_cart_quantity_edit_advances_cart_revision() {
         (right, left)
     };
     assert_eq!(applied.status, StatusCode::OK, "{}", applied.body);
-    assert_eq!(applied.body["result"]["applied_edit"]["cart_revision"], 4);
+    assert_eq!(
+        applied.body["result"]["applied_edit"]["next_cart_revision"],
+        4
+    );
     assert_eq!(stale.status, StatusCode::CONFLICT, "{}", stale.body);
     assert_eq!(stale.body["code"], "action_stale");
 }
