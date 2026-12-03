@@ -980,7 +980,7 @@ mod tests {
     };
     const TOKEN: &str = "a-unit-test-token-at-least-32-characters";
     #[tokio::test]
-    async fn v2_client_checks_capabilities_model_dimension_and_view_order() {
+    async fn v2_client_checks_model_dimensions_and_view_order() {
         let app = Router::new()
             .route(
                 "/v2/capabilities",
@@ -988,7 +988,7 @@ mod tests {
                     (
                         [(header::CONTENT_TYPE, CONTENT_TYPE_V2)],
                         wire::encode(&CapabilitiesResponse {
-                            version: "2".into(),
+                            version: VERSION_V2.into(),
                             provider: "cpu".into(),
                             models: vec![ModelCapability {
                                 model_key: "wide".into(),
@@ -1032,6 +1032,42 @@ mod tests {
                         wire::encode(&response).unwrap(),
                     )
                 }),
+            )
+            .route(
+                "/v2/propose-embed",
+                post(|bytes: Bytes| async move {
+                    let request: ProposeEmbedRequest = wire::decode(&bytes).unwrap();
+                    let mut response = ProposeEmbedResponse {
+                        model_key: request.model_key,
+                        dim: 768,
+                        proposals: vec![ProposalViews {
+                            id: 0,
+                            bbox: [0.0, 0.0, 10.0, 10.0],
+                            quality: 1.0,
+                            area: 100,
+                            views: PROPOSAL_VIEW_KINDS[..2]
+                                .iter()
+                                .map(|kind| ViewEmbedding {
+                                    kind: (*kind).into(),
+                                    vector: vec![0.0; 768],
+                                })
+                                .collect(),
+                        }],
+                        timings: TimingsMs::default(),
+                    };
+                    match request.deadline_ms {
+                        1 => response.model_key = "wrong".into(),
+                        2 => response.dim = 384,
+                        3 => {
+                            response.proposals[0].views[1].vector.pop();
+                        }
+                        _ => (),
+                    }
+                    (
+                        [(header::CONTENT_TYPE, CONTENT_TYPE_V2)],
+                        wire::encode(&response).unwrap(),
+                    )
+                }),
             );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let remote = ready_remote(
@@ -1065,8 +1101,40 @@ mod tests {
                 "case {invalid}"
             );
         }
+        let request = |model_key: &str, deadline_ms| ProposeEmbedRequest {
+            image: vec![],
+            model_key: model_key.into(),
+            max_proposals: 1,
+            max_extra_views: 1,
+            deadline_ms,
+        };
+        let valid = remote
+            .v2_propose_embed(request("wide", 5000))
+            .await
+            .unwrap();
+        assert_eq!(valid.proposals[0].views.len(), 2);
+        assert_eq!(
+            remote
+                .v2_propose_embed(request("unknown", 5000))
+                .await
+                .unwrap_err()
+                .status,
+            400
+        );
+        for (invalid, field) in [(1, "model_key"), (2, "dim"), (3, "view vector")] {
+            assert_eq!(
+                remote
+                    .v2_propose_embed(request("wide", invalid))
+                    .await
+                    .unwrap_err()
+                    .status,
+                502,
+                "invalid {field}"
+            );
+        }
         server.abort();
     }
+
     struct Local(Arc<AtomicUsize>);
     impl Segmenter for Local {
         fn segment(&self, _: &[u8]) -> Result<Vec<Segment>, SegmentError> {

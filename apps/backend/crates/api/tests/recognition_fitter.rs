@@ -294,6 +294,20 @@ impl Fixture {
         }
     }
 
+    async fn assert_cancelled(&self) {
+        let lease: Option<DateTime<Utc>> = sqlx::query_scalar(
+            "SELECT lease_until FROM recognition_imports WHERE store_id=$1 AND id=$2",
+        )
+        .bind(self.store)
+        .bind(self.import)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap();
+        assert_eq!(lease, None);
+        self.assert_purged("cancelled").await;
+        assert!(self.indexed_events().await.is_empty());
+    }
+
     async fn assert_ready(&self, expected_epoch: i64) {
         assert_eq!(self.index_status().await, "ready");
         assert_eq!(self.bundle_count().await, 1);
@@ -422,11 +436,7 @@ async fn stale_generation_cannot_publish_or_advance_epoch(pool: PgPool) {
     f.assert_purged("ready").await;
 }
 
-#[sqlx::test(migrator = "taphoa_api::MIGRATOR")]
-#[ignore = "requires DATABASE_URL"]
-async fn published_claim_retries_pull_without_refitting_or_republishing(pool: PgPool) {
-    let f = Fixture::staged(pool, 384).await;
-    f.enqueue().await;
+async fn seed_pending_publication(f: &Fixture) {
     let bundle: i64 = sqlx::query_scalar(
         "INSERT INTO recognition_sku_bundles
          (store_id, product_id, model_key, source_import_id, accept_threshold)
@@ -460,7 +470,23 @@ async fn published_claim_retries_pull_without_refitting_or_republishing(pool: Pg
     .execute(&f.pool)
     .await
     .unwrap();
+}
 
+#[sqlx::test(migrator = "taphoa_api::MIGRATOR")]
+#[ignore = "requires DATABASE_URL"]
+async fn expired_published_claim_retries_pull_without_refitting_or_republishing(pool: PgPool) {
+    let f = Fixture::staged(pool, 384).await;
+    f.enqueue().await;
+    seed_pending_publication(&f).await;
+    sqlx::query(
+        "UPDATE recognition_imports SET expires_at=now() - interval '1 second'
+         WHERE store_id=$1 AND id=$2",
+    )
+    .bind(f.store)
+    .bind(f.import)
+    .execute(&f.pool)
+    .await
+    .unwrap();
     // Claiming this published import must never read the staged photos.
     f.storage.block_get.store(1, Relaxed);
     let fitter = f.fitter();
@@ -491,6 +517,39 @@ async fn published_claim_retries_pull_without_refitting_or_republishing(pool: Pg
     assert!(fitter.process_next().await.unwrap());
     assert_eq!(f.storage.block_get.load(Relaxed), 1);
     f.assert_ready(2).await;
+    f.assert_purged("ready").await;
+}
+
+#[sqlx::test(migrator = "taphoa_api::MIGRATOR")]
+#[ignore = "requires DATABASE_URL"]
+async fn expiry_sweep_preserves_media_for_a_running_active_lease(pool: PgPool) {
+    let f = Fixture::staged(pool, 384).await;
+    f.enqueue().await;
+    f.storage.block_get.store(1, Relaxed);
+    let fitter = f.fitter();
+    let processing = tokio::spawn(async move { fitter.process_next().await });
+    tokio::time::timeout(Duration::from_secs(5), f.storage.reading.notified())
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE recognition_imports SET expires_at=now() - interval '1 second'
+         WHERE store_id=$1 AND id=$2",
+    )
+    .bind(f.store)
+    .bind(f.import)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    sweep_purges(&f.pool, &*f.storage, Utc::now())
+        .await
+        .unwrap();
+    assert_eq!(f.status().await["state"], "running");
+    for ordinal in 0..FRAMES {
+        assert!(f.storage.exists(&f.key(ordinal)).await.unwrap());
+    }
+    f.storage.resume.notify_one();
+    assert!(processing.await.unwrap().unwrap());
+    f.assert_ready(1).await;
     f.assert_purged("ready").await;
 }
 
@@ -651,7 +710,56 @@ async fn archived_product_cannot_publish(pool: PgPool) {
     assert!(f.fitter().process_next().await.unwrap());
     assert_eq!(f.bundle_count().await, 0);
     assert_eq!(f.epoch().await, None);
-    assert!(f.indexed_events().await.is_empty());
+    assert_eq!(f.index_status().await, "pending");
+    f.assert_cancelled().await;
+}
+
+#[sqlx::test(migrator = "taphoa_api::MIGRATOR")]
+#[ignore = "requires DATABASE_URL"]
+async fn product_deleted_during_fit_cannot_publish(pool: PgPool) {
+    let f = Fixture::staged(pool, 384).await;
+    f.enqueue().await;
+    f.storage.block_get.store(1, Relaxed);
+    let fitter = f.fitter();
+    let processing = tokio::spawn(async move { fitter.process_next().await });
+    tokio::time::timeout(Duration::from_secs(5), f.storage.reading.notified())
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM products WHERE store_id=$1 AND id=$2")
+        .bind(f.store)
+        .bind(f.product)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    f.storage.resume.notify_one();
+    assert!(processing.await.unwrap().unwrap());
+    assert_eq!(f.status().await["product_id"], Value::Null);
+    assert_eq!(f.bundle_count().await, 0);
+    assert_eq!(f.epoch().await, None);
+    f.assert_cancelled().await;
+}
+
+#[sqlx::test(migrator = "taphoa_api::MIGRATOR")]
+#[ignore = "requires DATABASE_URL"]
+async fn archived_or_deleted_product_cannot_verify_publication(pool: PgPool) {
+    for action in [
+        "UPDATE products SET archived=true WHERE store_id=$1 AND id=$2",
+        "DELETE FROM products WHERE store_id=$1 AND id=$2",
+    ] {
+        let f = Fixture::staged(pool.clone(), 384).await;
+        f.enqueue().await;
+        seed_pending_publication(&f).await;
+        sqlx::query(action)
+            .bind(f.store)
+            .bind(f.product)
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        // The committed gallery is still behind the requested epoch.
+        assert!(f.fitter().process_next().await.unwrap());
+        assert_eq!(f.epoch().await, Some(1));
+        f.assert_cancelled().await;
+    }
 }
 
 #[sqlx::test(migrator = "taphoa_api::MIGRATOR")]

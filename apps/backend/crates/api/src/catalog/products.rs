@@ -332,7 +332,7 @@ pub(crate) async fn create(
             .get(&frame.object_key)
             .await
             .map_err(|_| ApiError::unavailable())?;
-        enroll::embed_bytes(&state, embedder, bytes, Some(frame.bbox)).await?
+        enroll::embed_staged_frame(&state, embedder, bytes, frame.bbox).await?
     } else {
         let mut cutout_ids: Vec<Uuid> = request
             .references

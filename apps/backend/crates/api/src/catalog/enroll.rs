@@ -92,14 +92,28 @@ pub(crate) async fn embed_reference(
             bbox,
         ),
     };
-    embed_bytes(state, embedder, bytes, crop_bbox).await
+    embed_with_crop(state, embedder, bytes, crop_bbox.map(CropBox::Pixels)).await
 }
 
-pub(crate) async fn embed_bytes(
+pub(crate) async fn embed_staged_frame(
     state: &AppState,
     embedder: ModelLease<dyn Embedder>,
     bytes: Vec<u8>,
-    bbox: Option<[f32; 4]>,
+    bbox: [f32; 4],
+) -> ApiResult<Vec<f32>> {
+    embed_with_crop(state, embedder, bytes, Some(CropBox::Normalized(bbox))).await
+}
+
+enum CropBox {
+    Pixels([f32; 4]),
+    Normalized([f32; 4]),
+}
+
+async fn embed_with_crop(
+    state: &AppState,
+    embedder: ModelLease<dyn Embedder>,
+    bytes: Vec<u8>,
+    bbox: Option<CropBox>,
 ) -> ApiResult<Vec<f32>> {
     let permit = state
         .inference_slots
@@ -111,6 +125,13 @@ pub(crate) async fn embed_bytes(
     crate::inference::spawn_blocking(move || {
         let input = if let Some(bbox) = bbox {
             let decoded = crop::decode_limited(&bytes).map_err(EmbedError::InvalidImage)?;
+            let bbox = match bbox {
+                CropBox::Pixels(bbox) => bbox,
+                CropBox::Normalized([x, y, w, h]) => {
+                    let (width, height) = (decoded.width() as f32, decoded.height() as f32);
+                    [x * width, y * height, w * width, h * height]
+                }
+            };
             let image = crop::crop_with_padding(
                 &decoded.into_rgb8(),
                 bbox,

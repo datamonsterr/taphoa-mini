@@ -16,7 +16,7 @@ use image::RgbImage;
 use pgvector::Vector;
 use serde_json::json;
 use sqlx::{
-    PgConnection, PgPool,
+    PgConnection, PgPool, Postgres, Transaction,
     postgres::{PgListener, PgPoolOptions},
 };
 use std::{collections::HashSet, sync::Arc, time::Duration};
@@ -487,7 +487,8 @@ impl Fitter {
         Ok(sqlx::query_as(
             "WITH due AS (
                 SELECT store_id, id FROM recognition_imports
-                WHERE state IN ('queued','published') AND run_after <= now() AND expires_at > now()
+                WHERE run_after <= now()
+                  AND (state='published' OR (state='queued' AND expires_at > now()))
                 ORDER BY run_after, id LIMIT 1 FOR UPDATE SKIP LOCKED
              )
              UPDATE recognition_imports i SET state='running',
@@ -536,9 +537,10 @@ impl Fitter {
     }
 
     async fn fit_and_publish(&self, claim: &Claim) -> anyhow::Result<Option<(String, i64)>> {
-        let product_id = claim
-            .product_id
-            .context("recognition import has no product")?;
+        if claim.product_id.is_none() {
+            drop(self.begin_active_claim(claim).await?);
+            return Ok(None);
+        }
         let frames: Vec<(String, Vec<f32>)> = sqlx::query_as(
             "SELECT object_key,bbox FROM recognition_import_frames
              WHERE store_id=$1 AND import_id=$2 AND uploaded_at IS NOT NULL ORDER BY ordinal",
@@ -596,25 +598,21 @@ impl Fitter {
         let fit = select_prototypes(views)?;
         drop(embedder);
 
-        let epoch = self
-            .publish(claim, product_id, &model_key, dim, fit)
-            .await?;
+        let epoch = self.publish(claim, &model_key, dim, fit).await?;
         Ok(epoch.map(|epoch| (model_key, epoch)))
     }
 
     async fn publish(
         &self,
         claim: &Claim,
-        product_id: Uuid,
         model_key: &str,
         dim: usize,
         fit: Fit,
     ) -> anyhow::Result<Option<i64>> {
-        let mut tx = self.pool.begin().await?;
-        if !lock_active_product(&mut tx, claim).await? || !lock_claim(&mut tx, claim).await? {
-            tx.rollback().await?;
+        let Some(mut tx) = self.begin_active_claim(claim).await? else {
             return Ok(None);
-        }
+        };
+        let product_id = claim.product_id.context("active claim has no product")?;
         // Serialize store publication across model keys, including the first serving
         // model. Calibrate against the latest committed gallery under this lock.
         sqlx::query("SELECT id FROM stores WHERE id=$1 FOR NO KEY UPDATE")
@@ -698,14 +696,14 @@ impl Fitter {
         model_key: &str,
         epoch: i64,
     ) -> anyhow::Result<bool> {
-        self.gallery_cache
+        let gallery = self
+            .gallery_cache
             .load_and_verify_epoch(&self.pool, claim.store_id, model_key, epoch)
-            .await?;
-        let mut tx = self.pool.begin().await?;
-        if !lock_active_product(&mut tx, claim).await? {
-            tx.rollback().await?;
+            .await;
+        let Some(mut tx) = self.begin_active_claim(claim).await? else {
             return Ok(false);
-        }
+        };
+        gallery?;
         let ready = sqlx::query(
             "UPDATE recognition_imports SET state='ready',lease_until=NULL,error_code=NULL,updated_at=now()
              WHERE store_id=$1 AND id=$2 AND lease_generation=$3
@@ -770,8 +768,9 @@ impl Fitter {
             .await?;
             return Ok(false);
         }
-        let mut tx = self.pool.begin().await?;
-        let active = lock_active_product(&mut tx, claim).await?;
+        let Some(mut tx) = self.begin_active_claim(claim).await? else {
+            return Ok(false);
+        };
         let failed = sqlx::query(
             "UPDATE recognition_imports SET state='failed',error_code='fitting_failed',
                  lease_until=NULL,updated_at=now()
@@ -785,12 +784,44 @@ impl Fitter {
         .await?
         .rows_affected()
             == 1;
-        if failed && active {
+        if failed {
             sqlx::query("UPDATE products SET index_status='failed',updated_at=now() WHERE store_id=$1 AND id=$2")
                 .bind(claim.store_id).bind(claim.product_id).execute(&mut *tx).await?;
         }
         tx.commit().await?;
         Ok(failed)
+    }
+
+    async fn begin_active_claim(
+        &self,
+        claim: &Claim,
+    ) -> anyhow::Result<Option<Transaction<'static, Postgres>>> {
+        let mut tx = self.pool.begin().await?;
+        let Some(product_id) = claim_product(&mut tx, claim, false).await? else {
+            tx.rollback().await?;
+            return Ok(None);
+        };
+        // Product deletion clears the import's FK. Lock product then import,
+        // and recheck ownership after either lock could have waited.
+        let active = lock_active_product(&mut tx, claim.store_id, product_id).await?;
+        let Some(locked_product_id) = claim_product(&mut tx, claim, true).await? else {
+            tx.rollback().await?;
+            return Ok(None);
+        };
+        if active && locked_product_id == product_id {
+            return Ok(Some(tx));
+        }
+        sqlx::query(
+            "UPDATE recognition_imports SET state='cancelled',lease_until=NULL,updated_at=now()
+             WHERE store_id=$1 AND id=$2",
+        )
+        .bind(claim.store_id)
+        .bind(claim.id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        self.purge(claim).await;
+        Ok(None)
     }
 
     async fn purge(&self, claim: &Claim) {
@@ -802,29 +833,43 @@ impl Fitter {
     }
 }
 
-async fn lock_active_product(conn: &mut PgConnection, claim: &Claim) -> Result<bool, sqlx::Error> {
-    Ok(sqlx::query_scalar::<_, Uuid>(
-        "SELECT id FROM products WHERE store_id=$1 AND id=$2 AND NOT archived FOR NO KEY UPDATE",
+async fn lock_active_product(
+    conn: &mut PgConnection,
+    store_id: Uuid,
+    product_id: Option<Uuid>,
+) -> Result<bool, sqlx::Error> {
+    let Some(product_id) = product_id else {
+        return Ok(false);
+    };
+    Ok(sqlx::query_scalar(
+        "SELECT NOT archived FROM products WHERE store_id=$1 AND id=$2 FOR NO KEY UPDATE",
     )
-    .bind(claim.store_id)
-    .bind(claim.product_id)
+    .bind(store_id)
+    .bind(product_id)
     .fetch_optional(conn)
     .await?
-    .is_some())
+    .unwrap_or(false))
 }
 
-async fn lock_claim(conn: &mut PgConnection, claim: &Claim) -> Result<bool, sqlx::Error> {
-    Ok(sqlx::query_scalar::<_, Uuid>(
-        "SELECT id FROM recognition_imports WHERE store_id=$1 AND id=$2 AND lease_generation=$3
-         AND state='running' AND product_id=$4 FOR UPDATE",
-    )
-    .bind(claim.store_id)
-    .bind(claim.id)
-    .bind(claim.lease_generation)
-    .bind(claim.product_id)
-    .fetch_optional(conn)
-    .await?
-    .is_some())
+async fn claim_product(
+    conn: &mut PgConnection,
+    claim: &Claim,
+    lock: bool,
+) -> Result<Option<Option<Uuid>>, sqlx::Error> {
+    let query = if lock {
+        "SELECT product_id FROM recognition_imports WHERE store_id=$1 AND id=$2 AND lease_generation=$3
+         AND state IN ('running','published') AND (product_id=$4 OR product_id IS NULL) FOR UPDATE"
+    } else {
+        "SELECT product_id FROM recognition_imports WHERE store_id=$1 AND id=$2 AND lease_generation=$3
+         AND state IN ('running','published') AND (product_id=$4 OR product_id IS NULL)"
+    };
+    sqlx::query_scalar(query)
+        .bind(claim.store_id)
+        .bind(claim.id)
+        .bind(claim.lease_generation)
+        .bind(claim.product_id)
+        .fetch_optional(conn)
+        .await
 }
 
 /// Delete every staged object and verify its absence before dropping its frame row.
@@ -837,7 +882,9 @@ pub async fn purge_import_media(
     let mut tx = pool.begin().await?;
     let pending: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM recognition_imports WHERE store_id=$1 AND id=$2
-         AND media_purged_at IS NULL FOR UPDATE",
+         AND media_purged_at IS NULL
+         AND (state <> 'running' OR lease_until IS NULL OR lease_until <= clock_timestamp())
+         FOR UPDATE",
     )
     .bind(store_id)
     .bind(import_id)
@@ -907,6 +954,7 @@ pub async fn sweep_purges(
     let pending: Vec<(Uuid, Uuid)> = sqlx::query_as(
         "SELECT store_id,id FROM recognition_imports WHERE media_purged_at IS NULL
          AND (state IN ('ready','failed','cancelled','expired') OR expires_at <= $1)
+         AND (state <> 'running' OR lease_until IS NULL OR lease_until <= $1)
          ORDER BY expires_at,id",
     )
     .bind(now)
@@ -1063,7 +1111,7 @@ mod tests {
         let negatives = [sku(1, &[&impostor, &impostor], Some(&impostor))];
         let c = calibrate(&fitted, &negatives, Uuid::nil(), 0.80);
         assert_eq!(c.probe_count, 1);
-        close(c.impostor_p95.unwrap(), 0.94142136);
+        close(c.impostor_p95.unwrap(), 0.941_421_4);
         close(c.accept_threshold, 0.8146747);
         close(
             calibrate(&fitted, &negatives, Uuid::nil(), 0.50).accept_threshold,

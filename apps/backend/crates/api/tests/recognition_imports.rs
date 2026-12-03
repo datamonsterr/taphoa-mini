@@ -246,8 +246,11 @@ fn png(image: image::RgbImage) -> Vec<u8> {
 async fn staged_product_creation_reuses_duplicate_check_and_queues_fitter() {
     let mut world = World::new().await;
     let index = Arc::new(InMemoryVectorIndex::default());
-    let image = image::RgbImage::from_fn(30, 30, |x, y| image::Rgb([x as u8, y as u8, 100]));
-    let cropped = png(crop_with_padding(&image, BBOX, 0.08).unwrap());
+    let image = image::RgbImage::from_fn(30, 40, |x, y| image::Rgb([x as u8, y as u8, 100]));
+    let [x, y, w, h] = BBOX;
+    let (width, height) = (image.width() as f32, image.height() as f32);
+    let pixel_bbox = [x * width, y * height, w * width, h * height];
+    let cropped = png(crop_with_padding(&image, pixel_bbox, 0.08).unwrap());
     let bytes = png(image);
     let duplicate = world.product("Duplicate", 100, None).await;
     index
