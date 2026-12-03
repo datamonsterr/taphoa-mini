@@ -47,7 +47,7 @@ pub struct FeedbackInput {
     pub cart_id: Option<Uuid>,
     pub cart_revision: i32,
     pub op: FeedbackOp,
-    #[serde(default)]
+    #[serde(skip)]
     pub source: FeedbackSource,
     pub proposal_id: Option<Uuid>,
     pub from_product_id: Option<Uuid>,
@@ -107,13 +107,23 @@ pub async fn record_feedback_event(
         .bind(store_id)
         .bind(input.event_id)
     };
-    // Retries still succeed after the catalog or observation has been purged.
-    if let Some(event) = find().fetch_optional(&mut *conn).await? {
-        return Ok(RecordedFeedback {
+    let replay = |event: FeedbackEvent| {
+        if (event.scan_id, event.actor_id, event.op) != (input.scan_id, actor_id, input.op) {
+            return Err(ApiError::conflict(
+                "feedback_event_conflict",
+                "event_id is already used for another scan, actor, or operation",
+            ));
+        }
+        Ok(RecordedFeedback {
             event,
             replayed: true,
-        });
-    }
+        })
+    };
+    let existing = find()
+        .fetch_optional(&mut *conn)
+        .await?
+        .map(replay)
+        .transpose()?;
     if input.source == FeedbackSource::Checkout
         || matches!(
             input.op,
@@ -123,6 +133,10 @@ pub async fn record_feedback_event(
         return Err(ApiError::validation_failed(
             "checkout feedback requires a sale",
         ));
+    }
+    // Retries still succeed after the catalog or observation has been purged.
+    if let Some(existing) = existing {
+        return Ok(existing);
     }
     if input.target_event_id.is_some() && input.op != FeedbackOp::Undo {
         return Err(ApiError::validation_failed("target_event_id requires undo"));
@@ -151,6 +165,24 @@ pub async fn record_feedback_event(
     .await?;
     if !valid {
         return Err(ApiError::not_found());
+    }
+    if let Some(target) = input.target_event_id {
+        let same_cart: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM recognition_feedback_events
+             WHERE store_id = $1 AND event_id = $2 AND scan_id = $3
+               AND cart_id IS NOT DISTINCT FROM $4)",
+        )
+        .bind(store_id)
+        .bind(target)
+        .bind(input.scan_id)
+        .bind(input.cart_id)
+        .fetch_one(&mut *conn)
+        .await?;
+        if !same_cart {
+            return Err(ApiError::validation_failed(
+                "undo target must belong to the scan and cart",
+            ));
+        }
     }
 
     let event = sqlx::query_as(
@@ -185,11 +217,7 @@ pub async fn record_feedback_event(
         }),
         None => {
             // The conflicting insert is visible to this statement after it commits.
-            let event = find().fetch_one(conn).await?;
-            Ok(RecordedFeedback {
-                event,
-                replayed: true,
-            })
+            replay(find().fetch_one(conn).await?)
         }
     }
 }
@@ -241,11 +269,12 @@ pub fn resolve_effective_feedback(events: &[FeedbackEvent]) -> Vec<EffectiveLabe
     let mut histories = HashMap::<_, History<'_>>::new();
     let mut labels_by_id = HashMap::new();
     for event in ordered {
-        let key = target(event).map(|target| (event.store_id, event.scan_id, target));
+        let scope = (event.store_id, event.scan_id, event.cart_id);
+        let key = target(event).map(|target| (scope, target));
         match event.op {
             Undo => {
                 if let Some(id) = event.target_event_id {
-                    if let Some(prior_key) = labels_by_id.get(&(event.store_id, event.scan_id, id))
+                    if let Some(prior_key) = labels_by_id.get(&(scope, id))
                         && key.is_none_or(|key| key == *prior_key)
                         && let Some(history) = histories.get_mut(prior_key)
                     {
@@ -270,7 +299,7 @@ pub fn resolve_effective_feedback(events: &[FeedbackEvent]) -> Vec<EffectiveLabe
                     } else {
                         history.edits.push(event);
                     }
-                    labels_by_id.insert((event.store_id, event.scan_id, event.event_id), key);
+                    labels_by_id.insert((scope, event.event_id), key);
                 }
             }
             CheckoutVoid => {}
@@ -292,15 +321,15 @@ pub fn resolve_effective_feedback(events: &[FeedbackEvent]) -> Vec<EffectiveLabe
 
 pub async fn purge_expired_feedback_and_observations(pool: &PgPool) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "WITH expired_feedback AS (DELETE FROM recognition_feedback_events WHERE expires_at < now())
-         DELETE FROM recognition_observations WHERE expires_at < now()",
+        "WITH expired_feedback AS (DELETE FROM recognition_feedback_events WHERE expires_at <= now())
+         DELETE FROM recognition_observations WHERE expires_at <= now()",
     )
     .execute(pool)
     .await?;
     Ok(())
 }
 
-/// `lines` holds detection and product IDs for sale lines that kept the suggested SKU.
+/// Attribute linked sale lines that kept the top product in the persisted presentation.
 pub(crate) async fn record_checkout_confirmations(
     tx: &mut Transaction<'_, Postgres>,
     store_id: Uuid,
@@ -320,7 +349,9 @@ pub(crate) async fn record_checkout_confirmations(
                 line.product_id, $7
          FROM unnest($5::uuid[], $6::uuid[]) WITH ORDINALITY AS line(detection_id, product_id, position)
          JOIN recognition_observations o ON o.store_id = $1 AND o.detection_id = line.detection_id
-         WHERE (cardinality($4::uuid[]) = 0 OR o.scan_id = ANY($4)) AND o.presentation <> 'suppressed'
+         WHERE (cardinality($4::uuid[]) = 0 OR o.scan_id = ANY($4))
+           AND o.expires_at > now() AND o.presentation IN ('accept', 'ask')
+           AND line.product_id::text = o.candidate_features->0->>'product_id'
          ORDER BY line.position
          ON CONFLICT DO NOTHING",
     )

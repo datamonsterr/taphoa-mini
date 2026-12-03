@@ -343,7 +343,9 @@ async fn checkout_records_only_unchanged_linked_lines_and_voids_each_confirmatio
     .enumerate()
     {
         body["lines"][i]["detection_id"] = json!(detection);
-        body["lines"][i]["suggested_product_id"] = json!(supplied);
+        if let Some(product_id) = supplied {
+            body["lines"][i]["suggested_product_id"] = json!(product_id);
+        }
     }
     body["lines"][7]["suggested_product_id"] = json!(product);
 

@@ -850,6 +850,7 @@ async fn record_feedback(
     input.scan_id = scan_id
         .parse()
         .map_err(|_| ApiError::validation_failed("scanId must be a UUID"))?;
+    input.source = feedback::FeedbackSource::UiEdit;
     let mut conn = crate::auth::data::pool(&state)?.acquire().await?;
     let result =
         feedback::record_feedback_event(&mut conn, actor.store_id, actor.member_id, input).await?;

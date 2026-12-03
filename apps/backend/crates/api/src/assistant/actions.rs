@@ -8,7 +8,10 @@ use crate::{
     auth::{Action, Actor, data::pool},
     events::{Event, emit},
     idempotency::request_hash,
-    recognition::feedback::{FeedbackInput, FeedbackOp, FeedbackSource, record_feedback_event},
+    recognition::feedback::{
+        FeedbackEvent, FeedbackInput, FeedbackOp, FeedbackSource, record_feedback_event,
+        resolve_effective_feedback,
+    },
 };
 use axum::{
     Json,
@@ -79,13 +82,9 @@ async fn changed(conn: &mut PgConnection, actor: &Actor, row: &ActionRow) -> Api
     let p = &row.payload;
     match row.kind.as_str() {
         "cart_edit" => {
-            if !scan_exists(&mut *conn, actor.store_id, payload_id(p, "scan_id")?).await? {
-                return Ok(true);
-            }
-            if p["to_product_id"].is_null() {
-                return Ok(false);
-            }
-            Ok(!active_product(conn, actor, payload_id(p, "to_product_id")?).await?)
+            let edit: CartEdit =
+                serde_json::from_value(p.clone()).map_err(|_| ApiError::internal())?;
+            cart_changed(conn, actor, &edit).await
         }
         "voice_enroll" if !p["recognition_import_id"].is_null() => Ok(!import_exists(
             conn,
@@ -163,6 +162,61 @@ async fn changed(conn: &mut PgConnection, actor: &Actor, row: &ActionRow) -> Api
         _ => Ok(false),
     }
 }
+async fn cart_changed(conn: &mut PgConnection, actor: &Actor, edit: &CartEdit) -> ApiResult<bool> {
+    let store = actor.store_id;
+    if !scan_exists(&mut *conn, store, edit.scan_id).await? {
+        return Ok(true);
+    }
+    let checked_out_or_advanced: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM sale_scans ss JOIN sales s ON s.id = ss.sale_id
+            WHERE s.store_id = $1 AND ss.scan_id = $2
+            UNION ALL
+            SELECT 1 FROM detections d JOIN sale_lines l ON l.detection_id = d.id AND l.store_id = d.store_id
+            WHERE d.store_id = $1 AND d.scan_id = $2
+         ) OR ($3::uuid IS NOT NULL AND (
+            EXISTS (SELECT 1 FROM recognition_feedback_events
+                    WHERE store_id = $1 AND cart_id = $3 AND cart_revision > $4 AND expires_at > now())
+            OR EXISTS (SELECT 1 FROM assistant_actions
+                       WHERE store_id = $1 AND kind = 'cart_edit' AND status = 'done'
+                         AND payload->>'cart_id' = $3::uuid::text
+                         AND (payload->>'cart_revision')::int >= $4)
+         ))",
+    )
+    .bind(store)
+    .bind(edit.scan_id)
+    .bind(edit.cart_id)
+    .bind(edit.cart_revision)
+    .fetch_one(&mut *conn)
+    .await?;
+    if checked_out_or_advanced {
+        return Ok(true);
+    }
+    if let Some(proposal) = edit.proposal_id {
+        let events: Vec<FeedbackEvent> = sqlx::query_as(
+            "SELECT * FROM recognition_feedback_events
+             WHERE store_id = $1 AND scan_id = $2 AND cart_id IS NOT DISTINCT FROM $3
+               AND expires_at > now()
+               AND (proposal_id = $4 OR (op = 'undo' AND proposal_id IS NULL AND target_event_id IS NOT NULL))",
+        )
+        .bind(store)
+        .bind(edit.scan_id)
+        .bind(edit.cart_id)
+        .bind(proposal)
+        .fetch_all(&mut *conn)
+        .await?;
+        if resolve_effective_feedback(&events).iter().any(|label| {
+            label.event.proposal_id == Some(proposal) && label.event.op == FeedbackOp::RemoveFp
+        }) {
+            return Ok(true);
+        }
+    }
+    match edit.to_product_id {
+        Some(product) => Ok(!active_product(conn, actor, product).await?),
+        None => Ok(false),
+    }
+}
+
 async fn active_product(conn: &mut PgConnection, actor: &Actor, id: Uuid) -> ApiResult<bool> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM products WHERE store_id=$1 AND id=$2 AND NOT archived)",
@@ -256,6 +310,12 @@ pub(crate) async fn confirm(
                     after_decision(&state, &actor, &updated, ActionDecision::Confirmed);
                     return Ok(Json(action_json(&updated)));
                 }
+                Err(error) if row.kind == "cart_edit" && error.code == "action_stale" => {
+                    let updated = expire(&mut tx, id).await?;
+                    tx.commit().await?;
+                    after_decision(&state, &actor, &updated, ActionDecision::Expired);
+                    return Err(error);
+                }
                 Err(error) => {
                     tx.rollback().await?;
                     Err(error.into())
@@ -315,13 +375,21 @@ async fn owned(conn: &mut PgConnection, actor: &Actor, row: &ActionRow) -> ApiRe
     match row.kind.as_str() {
         "cart_edit" => {
             actor.require(Action::Sell)?;
-            if changed(conn, actor, row).await? {
-                return Err(stale());
-            }
             let edit: CartEdit =
                 serde_json::from_value(p.clone()).map_err(|_| ApiError::internal())?;
+            if let Some(cart_id) = edit.cart_id {
+                // Serialize confirmations of different actions that use the same cart revision.
+                sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+                    .bind(format!("assistant-cart:{}:{cart_id}", actor.store_id))
+                    .execute(&mut *conn)
+                    .await?;
+            }
+            if cart_changed(conn, actor, &edit).await? {
+                return Err(stale());
+            }
+            let revision = edit.cart_revision.checked_add(1).ok_or_else(stale)?;
             let mut result = p.clone();
-            if let Some(op) = match edit.operation {
+            let feedback_event_id = if let Some(op) = match edit.operation {
                 CartOperation::SwapSku => Some(FeedbackOp::SwapSku),
                 CartOperation::RemoveFp => Some(FeedbackOp::RemoveFp),
                 CartOperation::AddMissed => Some(FeedbackOp::AddMissed),
@@ -335,7 +403,7 @@ async fn owned(conn: &mut PgConnection, actor: &Actor, row: &ActionRow) -> ApiRe
                         scan_id: edit.scan_id,
                         event_id: Uuid::new_v5(&ACTION_NAMESPACE, row.id.as_bytes()),
                         cart_id: edit.cart_id,
-                        cart_revision: edit.cart_revision,
+                        cart_revision: revision,
                         op,
                         source: FeedbackSource::VoiceGlm,
                         proposal_id: edit.proposal_id,
@@ -348,8 +416,21 @@ async fn owned(conn: &mut PgConnection, actor: &Actor, row: &ActionRow) -> ApiRe
                 )
                 .await?;
                 result["feedback_event_id"] = json!(event.event.event_id);
-            }
+                Some(event.event.event_id)
+            } else {
+                None
+            };
             result["source"] = json!(FeedbackSource::VoiceGlm);
+            result["applied_edit"] = json!({
+                "cart_revision": revision,
+                "operation": edit.operation,
+                "proposal_id": edit.proposal_id,
+                "from_product_id": edit.from_product_id,
+                "to_product_id": edit.to_product_id,
+                "quantity": edit.quantity,
+                "tts_reply": edit.tts_reply,
+                "feedback_event_id": feedback_event_id,
+            });
             Ok(result)
         }
         "reorder_list" => {

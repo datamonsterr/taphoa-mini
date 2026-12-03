@@ -394,10 +394,9 @@ async fn create(
             .execute(&mut *tx)
             .await?;
     }
-    let unchanged_detections: Vec<_> = input
+    let recognition_links: Vec<_> = input
         .lines
         .iter()
-        .filter(|line| line.product_id == line.suggested_product_id)
         .filter_map(|line| line.detection_id.zip(line.product_id))
         .collect();
     feedback::record_checkout_confirmations(
@@ -406,7 +405,7 @@ async fn create(
         actor.member_id,
         input.id,
         &input.scan_ids,
-        &unchanged_detections,
+        &recognition_links,
     )
     .await?;
     event(&mut tx, &actor, "sale.created", json!({"sale_id":input.id,"code":code,"total":input.total,"payment_method":input.payment_method,"member_id":actor.member_id,"business_date":date,"line_count":input.lines.len(),"manual_lines":input.lines.iter().filter(|line| line.product_id.is_none()).count(),"voice_lines":input.lines.iter().filter(|line| line.source == "voice").count(),"credit_amount":input.credit_amount(),"customer_id":input.customer_id()})).await?;
