@@ -22,6 +22,10 @@ use taphoa_api::{
     retention, router,
     storage::{S3Store, StorageConfig, TempStorageConfig},
     vector::VectorIndex,
+    voice::{
+        config::TtsProviderKind,
+        tts::{ElevenLabsTts, ScriptedTts},
+    },
 };
 
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -106,6 +110,22 @@ async fn serve(analytics: Option<Arc<PostHogAnalytics>>) -> anyhow::Result<()> {
             state.voice.model = Some(Arc::new(taphoa_api::voice::scripted::MarkerVoiceModel));
         }
     }
+    state.voice.tts = match (voice_config.tts.provider, &voice_config.tts.api_key) {
+        (TtsProviderKind::Scripted, _) => {
+            tracing::warn!("voice TTS uses the scripted provider for local/e2e runs");
+            Some(Arc::new(ScriptedTts))
+        }
+        (TtsProviderKind::ElevenLabs, Some(api_key)) => Some(Arc::new(ElevenLabsTts::new(
+            api_key.clone(),
+            Duration::from_millis(voice_config.tts.timeout_ms),
+        )?)),
+        (TtsProviderKind::ElevenLabs, None) => {
+            tracing::info!(
+                "voice TTS has no API key and will signal device fallback on cache misses"
+            );
+            None
+        }
+    };
     state.voice.config = Arc::new(voice_config);
     state.recognition = RecognitionConfig::from_env()?;
     state.vector_index = state.postgres.clone().map(|pool| {
