@@ -50,13 +50,14 @@ test.each(['0', '-1', '1.5', 'abc'])('rejects APP_VERSION_CODE %s', (code) => {
   expect(() => withGuard(ctx)).toThrow(/APP_VERSION_CODE/);
 });
 
-test('ships a production Android app bundle with native video enrollment enabled', () => {
+test('ships a production Android app bundle with native video enrollment and live camera enabled', () => {
   expect(eas.build.production).toMatchObject({
     android: { buildType: 'app-bundle' },
     env: {
       EXPO_PUBLIC_NATIVE_CAMERA: '1',
       EXPO_PUBLIC_ONE_TRIP_ENROLL: '1',
       EXPO_PUBLIC_VIDEO_ENROLL: '1',
+      EXPO_PUBLIC_LIVE_CAMERA: '1',
     },
   });
 });
