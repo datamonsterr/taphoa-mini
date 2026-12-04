@@ -1,6 +1,7 @@
 import {
   button,
   callApi,
+  callInference,
   expect,
   formatVnd,
   openCamera,
@@ -69,27 +70,19 @@ test.describe('one-trip enroll (real SAM and DINO models)', () => {
     await expect(sheet.getByLabel('Giá bán')).toHaveText(formatVnd(5000));
     await expect(save).toBeEnabled();
 
-    const { call: created, referenceCount } = await withScanSlot(async () => {
-      const calls = recordApi(page, 'POST', '/v1/products');
-      await save.click();
-      await expect(sheet).toHaveCount(0, { timeout: 30_000 });
-      const requests = await calls.stop();
-      expect(requests[0].requestBody.references).toHaveLength(15);
-      if (requests[0].status === 201) {
-        expect(requests).toHaveLength(1);
-        return { call: requests[0], referenceCount: 15 };
-      }
-      expect(requests.map(({ status }) => status)).toEqual([409, 201]);
-      expect(requests[0].body.code).toBe('image_limit');
-      return { call: requests[1], referenceCount: 8 };
-    });
+    const created = await callInference(page, 'POST', '/v1/products', () =>
+      save.click(),
+    );
+    await expect(sheet).toHaveCount(0, { timeout: 30_000 });
+    expect(created.status).toBe(201);
+    expect(created.body.images).toHaveLength(15);
     expect(created.requestBody).toMatchObject({
       name: 'Mì hảo hảo',
       price: 5000,
       force_new: false,
     });
     expect(created.requestBody.references).toEqual(
-      segments.slice(0, referenceCount).map((segment) =>
+      segments.map((segment) =>
         expect.objectContaining({
           cutout_image_id: segment.body.cutout_image_id,
         }),

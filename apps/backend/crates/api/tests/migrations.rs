@@ -340,10 +340,10 @@ async fn quick_enroll_schema_and_constraints() {
     .await
     .unwrap();
 
-    // product_images position 7 accepted with cutout_image_id and bbox
-    let pos7 = sqlx::query(
+    // product_images position 14 accepted with cutout_image_id and bbox
+    let pos14 = sqlx::query(
         "INSERT INTO product_images(product_id, image_id, position, cutout_image_id, bbox) \
-         VALUES ($1, $2, 7, $3, $4)",
+         VALUES ($1, $2, 14, $3, $4)",
     )
     .bind(product)
     .bind(img1)
@@ -351,21 +351,25 @@ async fn quick_enroll_schema_and_constraints() {
     .bind(&[10.0_f32, 20.0, 100.0, 200.0][..])
     .execute(&mut *tx)
     .await;
-    assert!(pos7.is_ok(), "position 7 should be accepted: {pos7:?}");
+    assert!(pos14.is_ok(), "position 14 should be accepted: {pos14:?}");
 
-    // product_images position 8 rejected
+    // product_images position 15 rejected
     sqlx::query("SAVEPOINT sp2")
         .execute(&mut *tx)
         .await
         .unwrap();
-    let pos8 = sqlx::query(
-        "INSERT INTO product_images(product_id, image_id, position) VALUES ($1, $2, 8)",
+    let err = sqlx::query(
+        "INSERT INTO product_images(product_id, image_id, position) VALUES ($1, $2, 15)",
     )
     .bind(product)
     .bind(img2)
     .execute(&mut *tx)
-    .await;
-    assert!(pos8.is_err(), "position 8 should be rejected");
+    .await
+    .expect_err("position 15 should be rejected");
+    assert_eq!(
+        err.as_database_error().and_then(|err| err.constraint()),
+        Some("product_images_position_check")
+    );
     sqlx::query("ROLLBACK TO SAVEPOINT sp2")
         .execute(&mut *tx)
         .await

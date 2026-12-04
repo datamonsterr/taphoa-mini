@@ -938,6 +938,9 @@ export function LiveCameraScreen({
             accessible
             accessibilityRole="progressbar"
             accessibilityLabel="Tiến độ chụp các góc"
+            aria-valuemin={0}
+            aria-valuemax={ONE_TRIP_SHOTS}
+            aria-valuenow={frameCount}
             accessibilityValue={{
               min: 0,
               max: ONE_TRIP_SHOTS,

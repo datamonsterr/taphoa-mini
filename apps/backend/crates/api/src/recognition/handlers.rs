@@ -570,6 +570,16 @@ async fn create_scan(
             crate::error::log_anyhow_error!(error, &error, "vector search failed");
             ApiError::internal()
         })?;
+    pipeline::resolve_legacy_matches(
+        &work,
+        &mut search,
+        actor.store_id,
+        embedder.clone(),
+        &state,
+        request.purpose,
+        lookup_limit,
+    )
+    .await;
     let mut search_ms = search_wall.elapsed().as_secs_f64() * 1000.0;
     let crop_geometry: Vec<_> = work
         .detections

@@ -688,7 +688,8 @@ fn decode_points_auto(
             {
                 // Whole-scene masks must not count as "covering" every remaining point.
                 if f64::from(segment.area) <= pixels as f64 * f64::from(options.max_area_ratio) {
-                    out.push((segment, mask.iter().map(|v| u8::from(*v > 0.0)).collect()));
+                    let pixels = mask.iter().map(|&v| if v > 0.0 { 255 } else { 0 });
+                    out.push((segment, pixels.collect()));
                 }
             }
         }

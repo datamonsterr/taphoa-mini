@@ -270,19 +270,26 @@ describe('EnrollScreen save', () => {
     expect(screen.getByLabelText('Giá bán')).toHaveTextContent('7.000đ');
   });
 
-  it('does not upload twice on retry after the product call fails', async () => {
+  it('uploads two captures with the same URI once each and reuses both on retry', async () => {
+    mockParams.photoUri = 'file:///angle-1.jpg';
     const upload = imagesApi.uploadImage as jest.Mock;
-    jest
+    const create = jest
       .spyOn(productsApi, 'createProduct')
       .mockRejectedValueOnce(new Error('boom'));
     await renderWithProviders(<EnrollScreen />);
+    await fireEvent.press(screen.getByLabelText('Thêm ảnh góc khác'));
+    await fireEvent.press(screen.getByRole('button', { name: 'Chụp' }));
+    await waitFor(() => expect(screen.queryByTestId('camera-view')).toBeNull());
     await typePrice('9', '000');
     await fireEvent.press(save());
     await screen.findByRole('alert');
     await waitFor(() => expect(save()).toBeEnabled());
     await fireEvent.press(save());
     await waitFor(() => expect(mockRouter.back).toHaveBeenCalledTimes(1));
-    expect(upload).toHaveBeenCalledTimes(1);
+    expect(upload).toHaveBeenCalledTimes(2);
+    const [first, second] = create.mock.calls;
+    expect(new Set(first[0].image_ids).size).toBe(2);
+    expect(second[0].image_ids).toEqual(first[0].image_ids);
   });
 
   describe('when the server suspects a duplicate (409 duplicate_suspected)', () => {

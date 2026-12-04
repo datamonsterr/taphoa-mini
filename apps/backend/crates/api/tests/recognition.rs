@@ -1309,6 +1309,48 @@ async fn missing_models_are_unavailable() {
 
 #[tokio::test]
 #[ignore = "real services required; DATABASE_URL, REDIS_URL and all AWS_* storage variables"]
+async fn scan_can_match_an_unmasked_reference_after_a_weak_cutout_match() {
+    let bbox = [20., 20., 40., 40.];
+    let proposal = segment(bbox, 0.9);
+    let Some((app, state, index)) = build_state(vec![proposal.clone()]).await else {
+        return;
+    };
+    let (store_id, member_id, token) = create_store(&app).await;
+    let (red, _) = seed_products(
+        state.postgres.as_ref().unwrap(),
+        store_id,
+        member_id,
+        &index,
+    )
+    .await;
+    let photo = encode_png(image::RgbImage::from_fn(80, 80, |x, y| {
+        if (20..60).contains(&x) && (20..60).contains(&y) {
+            image::Rgb([0; 3])
+        } else {
+            image::Rgb(RED)
+        }
+    }));
+    let masked = expected_crop_embeddings(&photo, &[proposal]);
+    assert!(
+        index
+            .search(store_id, TestEmbedder.model(), &masked[0], 2)
+            .await
+            .unwrap()[0]
+            .similarity
+            < 0.6
+    );
+
+    let (status, body, _) = post_scan(&app, &token, Some(&photo), &[("mode", "multi")]).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["detections"][0]["match"], "matched", "{body}");
+    assert_eq!(
+        body["detections"][0]["candidates"][0]["product_id"],
+        json!(red)
+    );
+}
+
+#[tokio::test]
+#[ignore = "real services required; DATABASE_URL, REDIS_URL and all AWS_* storage variables"]
 async fn enrollment_duplicate_threshold_lowers_match() {
     let Some((app, state, index)) = build_state(pink_segments()).await else {
         return;

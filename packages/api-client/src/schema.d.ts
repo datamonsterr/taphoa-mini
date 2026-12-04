@@ -467,13 +467,14 @@ export interface paths {
         get: operations["listProducts"];
         put?: never;
         /**
-         * Enroll a product from 1–8 photos and a price (C1, C4, C5)
+         * Enroll a product from 1–15 photos and a price (C1, C4, C5)
          * @description Requires Lead or `can_enroll`. Accepts either quick-enroll multi-angle `references`
-         *     (3..8 photos with cutouts and bounding boxes) or legacy `image_ids` (1..5 photos).
+         *     (3..15 photos with cutouts and bounding boxes) or `image_ids` (1..15 photos).
          *     Exactly one of `references` or `image_ids` is required (422 `validation_failed`
          *     for both or neither). Minimum 3 applies only to `references` (422 below 3).
          *     Reference image IDs must be distinct; bounding boxes must be finite with positive
-         *     width and height (422 `validation_failed`). Returns 409 `image_limit` above 8.
+         *     width and height (422 `validation_failed`). More than 15 references returns 409
+         *     `image_limit`. Invalid `image_ids` returns 400 `validation_failed`.
          *     The synchronous duplicate check embeds only the first cutout (first image for legacy).
          *     Cutout storage reads retry for up to 1 second, then fall back to a padded bbox crop.
          *     An async index job embeds reference cutouts into the database;
@@ -534,7 +535,7 @@ export interface paths {
         put?: never;
         /**
          * Add a reference photo, e.g. "merge" answer to "Same as X?" (C2)
-         * @description Max 8 reference images per product (positions 0..7, 409 above). Accepts optional
+         * @description Max 15 reference images per product (positions 0..14, 409 above). Accepts optional
          *     `cutout_image_id` and `bbox` together; enqueues a background index job without
          *     synchronous embedding writes. Invalid pairs and non-finite or non-positive-size
          *     bounding boxes return 422 `validation_failed`. `detection_id` selects a detection
@@ -2118,11 +2119,11 @@ export interface components {
              */
             id: string;
             price: components["schemas"]["Money"];
-            /** @description Legacy enrollment path (1..5 photos from checkout unknown pill). */
+            /** @description Enrollment from 1..15 distinct image IDs. */
             image_ids?: string[];
             /**
-             * @description Quick enroll multi-angle references (3..8 photos).
-             *     Minimum 3 applies only to `references` (422 below 3, 409 when total images exceed 8).
+             * @description Quick enroll multi-angle references (3..15 photos).
+             *     Minimum 3 applies only to `references` (422 below 3, 409 when total images exceed 15).
              */
             references?: components["schemas"]["ProductReference"][];
             name?: string;
@@ -4252,7 +4253,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
-            /** @description `image_limit` when the product already has 8 reference images. */
+            /** @description `image_limit` when the product already has 15 reference images. */
             409: {
                 headers: {
                     [name: string]: unknown;
