@@ -66,6 +66,7 @@ pub struct CachedBundle {
     pub real_medoids: Vec<Vec<f32>>,
     pub centroid: Option<Vec<f32>>,
     pub partial_medoids: Vec<Vec<f32>>,
+    pub margin_prototype: Option<Vec<f32>>,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -95,6 +96,10 @@ impl CachedBundle {
             (Some(score), None) | (None, Some(score)) => score,
             (None, None) => return None,
         };
+        let base = self
+            .margin_prototype
+            .as_ref()
+            .map_or(base, |prototype| base.max(dot(query, prototype)));
         let eligible = truncated
             && match_floor.is_finite()
             && best_real.is_some_and(|real| real >= match_floor);
@@ -126,8 +131,10 @@ impl CachedBundle {
             + bytes(&self.partial_medoids)
             + self
                 .centroid
-                .as_ref()
-                .map_or(0, |v| v.capacity() * size_of::<f32>())
+                .iter()
+                .chain(&self.margin_prototype)
+                .map(|v| v.capacity() * size_of::<f32>())
+                .sum::<usize>()
     }
 }
 
@@ -280,11 +287,23 @@ impl GalleryCache {
     ) -> anyhow::Result<Option<Arc<StoreGallery>>> {
         let epoch = current_epoch(pool, store_id, model_key).await?;
         let Some(epoch) = epoch else { return Ok(None) };
+        self.load_epoch(pool, store_id, model_key, epoch)
+            .await
+            .map(Some)
+    }
+
+    pub(super) async fn load_epoch(
+        &self,
+        pool: &PgPool,
+        store_id: Uuid,
+        model_key: &str,
+        epoch: i64,
+    ) -> anyhow::Result<Arc<StoreGallery>> {
         if let Some(gallery) = self.get(store_id, model_key, epoch) {
-            return Ok(Some(gallery));
+            return Ok(gallery);
         }
         let gallery = load_gallery(pool, store_id, model_key, epoch).await?;
-        Ok(Some(self.insert(Arc::new(gallery))))
+        Ok(self.insert(Arc::new(gallery)))
     }
 
     pub async fn load_and_verify_epoch(
@@ -421,6 +440,7 @@ async fn load_gallery<'e>(
                 real_medoids: Vec::new(),
                 centroid: None,
                 partial_medoids: Vec::new(),
+                margin_prototype: None,
             });
         }
         let bundle = gallery.bundles.last_mut().expect("bundle added above");
@@ -434,6 +454,12 @@ async fn load_gallery<'e>(
                 bundle.centroid = Some(vector);
             }
             "partial_medoid" => bundle.partial_medoids.push(vector),
+            "margin_prototype" => {
+                ensure!(
+                    bundle.margin_prototype.replace(vector).is_none(),
+                    "multiple margin prototypes in recognition bundle"
+                );
+            }
             _ => anyhow::bail!("unknown recognition gallery vector kind"),
         }
     }
@@ -476,17 +502,18 @@ pub async fn search_gallery_sql_batch(
          FROM unnest($1::vector[]) WITH ORDINALITY AS q(embedding, ordinality)
          CROSS JOIN LATERAL (
              SELECT product_id, bundle_id, accept_threshold, suggest_only,
-                    CASE WHEN best_real IS NOT NULL AND centroid IS NOT NULL
+                    GREATEST(margin_prototype, CASE WHEN best_real IS NOT NULL AND centroid IS NOT NULL
                          THEN 0.8::real * best_real + 0.2::real * centroid
-                         ELSE COALESCE(best_real, centroid) END AS similarity
+                         ELSE COALESCE(best_real, centroid) END) AS similarity
              FROM (
                  SELECT product_id, bundle_id, accept_threshold, suggest_only,
                         max(similarity) FILTER (WHERE kind = 'real_medoid') AS best_real,
-                        max(similarity) FILTER (WHERE kind = 'centroid') AS centroid
+                        max(similarity) FILTER (WHERE kind = 'centroid') AS centroid,
+                        max(similarity) FILTER (WHERE kind = 'margin_prototype') AS margin_prototype
                  FROM (
                      SELECT v.*, CASE WHEN vector_dims(v.embedding) = vector_dims(q.embedding)
                                       THEN (1 - (v.embedding <=> q.embedding))::real END AS similarity
-                     FROM active_vectors v WHERE v.kind IN ('real_medoid', 'centroid')
+                     FROM active_vectors v WHERE v.kind IN ('real_medoid', 'centroid', 'margin_prototype')
                  ) similarities WHERE similarity IS NOT NULL
                  GROUP BY product_id, bundle_id, accept_threshold, suggest_only
              ) scored

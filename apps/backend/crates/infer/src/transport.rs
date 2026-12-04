@@ -18,6 +18,14 @@ use tokio::{
     task::JoinSet,
 };
 
+pub(crate) fn request_timeout(path: &str) -> Duration {
+    if path == "/v2/finetune-store" {
+        Duration::from_millis(taphoa_recognition::wire::FINETUNE_TIMEOUT_MS)
+    } else {
+        crate::DEADLINE
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Limits {
     pub connections: usize,

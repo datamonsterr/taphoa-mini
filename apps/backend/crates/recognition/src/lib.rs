@@ -1,6 +1,7 @@
 //! Class-agnostic segmentation. Call synchronous adapters from `spawn_blocking`.
 pub mod crop;
 pub mod embed;
+pub mod finetune;
 pub mod ocr;
 pub mod provider;
 mod sam;
@@ -140,6 +141,28 @@ pub struct MockSegmenter {
 impl Segmenter for MockSegmenter {
     fn segment(&self, _image: &[u8]) -> Result<Vec<Segment>, SegmentError> {
         Ok(self.segments.clone())
+    }
+
+    fn segment_with_masks(
+        &self,
+        bytes: &[u8],
+        control: Option<&work::WorkControl>,
+    ) -> Result<Vec<MaskedSegment>, SegmentError> {
+        work::checkpoint(control)?;
+        let image = crop::decode_limited(bytes).map_err(SegmentError::InvalidImage)?;
+        Ok(self
+            .segments
+            .iter()
+            .map(|segment| {
+                let [x, y, w, h] = segment.bbox;
+                let mask = image::GrayImage::from_fn(image.width(), image.height(), |px, py| {
+                    let inside =
+                        (x..x + w).contains(&(px as f32)) && (y..y + h).contains(&(py as f32));
+                    image::Luma([if inside { 255 } else { 0 }])
+                });
+                (segment.clone(), Some(mask))
+            })
+            .collect())
     }
 }
 

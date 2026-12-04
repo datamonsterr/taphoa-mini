@@ -33,6 +33,12 @@ pub struct RecognitionConfig {
     pub max_detections: usize,
     pub second_pass_budget_ms: u64,
 }
+
+#[derive(Clone, Copy)]
+pub(super) struct GalleryAcceptance {
+    pub accept_threshold: f32,
+    pub suggest_only: bool,
+}
 impl Default for RecognitionConfig {
     fn default() -> Self {
         Self {
@@ -46,6 +52,36 @@ impl Default for RecognitionConfig {
     }
 }
 impl RecognitionConfig {
+    pub(super) fn classify_candidate(
+        self,
+        top: Option<f32>,
+        runner_up: Option<f32>,
+        enrollment: bool,
+        gallery: Option<GalleryAcceptance>,
+    ) -> MatchClass {
+        let threshold = if enrollment {
+            gallery.map_or(self.duplicate_threshold, |sku| {
+                self.duplicate_threshold.max(sku.accept_threshold)
+            })
+        } else {
+            gallery.map_or(self.match_threshold, |sku| {
+                sku.accept_threshold.max(self.match_floor)
+            })
+        };
+        let class = classify(
+            top,
+            runner_up,
+            threshold,
+            self.match_margin,
+            self.match_floor,
+        );
+        if class == MatchClass::Matched && gallery.is_some_and(|sku| sku.suggest_only) {
+            MatchClass::Ambiguous
+        } else {
+            class
+        }
+    }
+
     pub fn for_model(model: &str) -> anyhow::Result<Self> {
         Ok(match model {
             "" | "dinov2" | "mock" => Self::default(),
@@ -406,6 +442,31 @@ mod tests {
         assert_eq!(
             classify(Some(0.9), Some(0.9), t, 0.0, f),
             MatchClass::Matched
+        );
+    }
+
+    #[test]
+    fn checkout_uses_calibrated_threshold_without_bypassing_replay() {
+        let config = RecognitionConfig::default();
+        let accepts_at = |accept_threshold, suggest_only| GalleryAcceptance {
+            accept_threshold,
+            suggest_only,
+        };
+        assert_eq!(
+            config.classify_candidate(Some(0.75), None, false, Some(accepts_at(0.72, false))),
+            MatchClass::Matched,
+        );
+        assert_eq!(
+            config.classify_candidate(Some(0.90), None, false, Some(accepts_at(0.72, true))),
+            MatchClass::Ambiguous,
+        );
+        assert_eq!(
+            config.classify_candidate(Some(0.75), None, true, Some(accepts_at(0.72, false))),
+            MatchClass::Ambiguous,
+        );
+        assert_eq!(
+            config.classify_candidate(Some(0.75), Some(0.71), false, Some(accepts_at(0.72, false))),
+            MatchClass::Ambiguous,
         );
     }
 

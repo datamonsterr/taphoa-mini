@@ -9,18 +9,22 @@ use crate::{
     events::{self, Event},
     model_holder::ModelHolder,
     storage::ObjectStore,
+    vector::embedding_column,
 };
 use anyhow::{Context, ensure};
 use chrono::{DateTime, Utc};
-use image::RgbImage;
+use image::{GrayImage, ImageFormat, RgbImage, imageops::FilterType};
 use pgvector::Vector;
 use serde_json::json;
 use sqlx::{
     PgConnection, PgPool, Postgres, Transaction,
     postgres::{PgListener, PgPoolOptions},
 };
-use std::{collections::HashSet, sync::Arc, time::Duration};
-use taphoa_recognition::{Embedder, crop};
+use std::{collections::HashSet, io::Cursor, sync::Arc, time::Duration};
+use taphoa_recognition::{
+    Embedder, PointPrompt, bbox_iou, crop,
+    wire::{FinetuneStoreRequest, FinetuneStoreResponse},
+};
 use tokio::{
     sync::{Semaphore, watch},
     task::JoinHandle,
@@ -30,12 +34,14 @@ use uuid::Uuid;
 
 const DUPLICATE_COSINE: f32 = 0.95;
 const MAX_ATTEMPTS: i32 = 5;
+const TRAINING_CUTOUT_MAX_SIDE: u32 = 512;
 
 #[derive(Debug, PartialEq, Eq)]
 enum Kind {
     RealMedoid,
     Centroid,
     PartialMedoid,
+    MarginPrototype,
 }
 
 impl Kind {
@@ -44,6 +50,7 @@ impl Kind {
             Self::RealMedoid => "real_medoid",
             Self::Centroid => "centroid",
             Self::PartialMedoid => "partial_medoid",
+            Self::MarginPrototype => "margin_prototype",
         }
     }
 }
@@ -64,23 +71,31 @@ struct Fit {
     vectors: Vec<Prototype>,
 }
 
+impl Fit {
+    fn centroid(&self) -> &[f32] {
+        &self
+            .vectors
+            .iter()
+            .find(|p| p.kind == Kind::Centroid)
+            .expect("a fit has a centroid")
+            .vector
+    }
+}
+
 struct Calibration {
     accept_threshold: f32,
     suggest_only: bool,
     impostor_p95: Option<f32>,
     probe_count: usize,
+    weakest_replay_margin: f32,
 }
 
-fn view_crops(image: &RgbImage, bbox: [f32; 4]) -> Vec<RgbImage> {
+fn view_crops(image: &RgbImage, mask: &GrayImage, bbox: [f32; 4]) -> Vec<RgbImage> {
     let [x, y, w, h] = bbox;
-    let width = image.width() as f32;
-    let height = image.height() as f32;
-    let [x, y, w, h] = [x * width, y * height, w * width, h * height];
     if w < 2.0 || h < 2.0 {
         return Vec::new();
     }
-    let full = [x, y, w, h];
-    let Some(primary) = crop::crop_with_padding(image, full, CROP_PADDING)
+    let Some(primary) = crop::cutout(image, mask, bbox, CROP_PADDING)
         .filter(|view| view.width() >= 2 && view.height() >= 2)
     else {
         return Vec::new();
@@ -93,12 +108,26 @@ fn view_crops(image: &RgbImage, bbox: [f32; 4]) -> Vec<RgbImage> {
         views.extend(
             [[x, y, w * 0.6, h], [x + w * 0.4, y, w * 0.6, h]]
                 .into_iter()
-                .filter_map(|partial| crop::crop_with_padding(image, partial, 0.0))
+                .filter_map(|partial| crop::cutout(image, mask, partial, 0.0))
                 .filter(|view| view.width() >= 2 && view.height() >= 2)
                 .filter(|view| view.width() < primary_width),
         );
     }
     views
+}
+
+fn encode_training_cutout(image: &RgbImage) -> image::ImageResult<Vec<u8>> {
+    let resized;
+    let image = if image.width().max(image.height()) > TRAINING_CUTOUT_MAX_SIDE {
+        let (width, height) = crop::fit_dimensions(image, TRAINING_CUTOUT_MAX_SIDE);
+        resized = image::imageops::resize(image, width, height, FilterType::Triangle);
+        &resized
+    } else {
+        image
+    };
+    let mut png = Cursor::new(Vec::new());
+    image.write_to(&mut png, ImageFormat::Png)?;
+    Ok(png.into_inner())
 }
 
 fn normalize(vector: &mut [f32]) -> anyhow::Result<()> {
@@ -147,7 +176,7 @@ fn source_groups(frames: &[FrameViews]) -> Vec<Vec<usize>> {
 
 fn select_prototypes(mut frames: Vec<FrameViews>) -> anyhow::Result<Fit> {
     ensure!(
-        (1..=8).contains(&frames.len()),
+        (1..=15).contains(&frames.len()),
         "invalid number of fitting frames"
     );
     let dim = frames[0].primary.len();
@@ -178,7 +207,7 @@ fn select_prototypes(mut frames: Vec<FrameViews>) -> anyhow::Result<Fit> {
         })
         .collect::<Vec<_>>();
 
-    // There are at most eight groups, so compare every eligible set of medoids.
+    // Compare every set of four medoids across at most fifteen groups.
     // Each group contributes one vote to coverage.
     let count = groups.len().min(4);
     let similarity: Vec<Vec<_>> = group_medoids
@@ -288,9 +317,54 @@ fn select_prototypes(mut frames: Vec<FrameViews>) -> anyhow::Result<Fit> {
     })
 }
 
-fn calibrate(
+fn closest_probes<'a>(
+    gallery: impl IntoIterator<Item = &'a CachedBundle>,
+    centroid: &[f32],
+    product_id: Uuid,
+) -> Vec<(&'a CachedBundle, &'a [f32])> {
+    let mut closest = gallery
+        .into_iter()
+        .filter(|sku| sku.product_id != product_id)
+        .filter_map(|sku| Some((sku.score(centroid, false)?.similarity, sku)))
+        .collect::<Vec<_>>();
+    closest.sort_unstable_by(|(a, left), (b, right)| {
+        b.total_cmp(a)
+            .then_with(|| left.product_id.cmp(&right.product_id))
+    });
+
+    let mut selected = Vec::new();
+    let mut distinct = HashSet::new();
+    for (_, sku) in closest
+        .into_iter()
+        .filter(|(_, sku)| distinct.insert(sku.product_id))
+        .take(5)
+    {
+        let mut probes: Vec<&[f32]> = Vec::new();
+        for vector in sku
+            .real_medoids
+            .iter()
+            .chain(&sku.centroid)
+            .chain(&sku.margin_prototype)
+        {
+            if probes
+                .iter()
+                .any(|probe| dot(probe, vector) >= DUPLICATE_COSINE)
+            {
+                continue;
+            }
+            probes.push(vector);
+            selected.push((sku, vector.as_slice()));
+            if probes.len() == 4 {
+                break;
+            }
+        }
+    }
+    selected
+}
+
+fn calibrate<'a>(
     fit: &Fit,
-    gallery: &[CachedBundle],
+    gallery: impl IntoIterator<Item = &'a CachedBundle>,
     product_id: Uuid,
     global_threshold: f32,
 ) -> Calibration {
@@ -302,56 +376,31 @@ fn calibrate(
         real_medoids: Vec::new(),
         centroid: None,
         partial_medoids: Vec::new(),
+        margin_prototype: None,
     };
     for prototype in &fit.vectors {
         match prototype.kind {
             Kind::RealMedoid => candidate.real_medoids.push(prototype.vector.clone()),
             Kind::Centroid => candidate.centroid = Some(prototype.vector.clone()),
             Kind::PartialMedoid => {}
+            Kind::MarginPrototype => candidate.margin_prototype = Some(prototype.vector.clone()),
         }
     }
-    let centroid = candidate.centroid.as_ref().expect("a fit has a centroid");
-    let mut closest = gallery
-        .iter()
-        .filter(|sku| sku.product_id != product_id)
-        .filter_map(|sku| Some((sku.score(centroid, false)?.similarity, sku)))
-        .collect::<Vec<_>>();
-    closest.sort_unstable_by(|(a, left), (b, right)| {
-        b.total_cmp(a)
-            .then_with(|| left.product_id.cmp(&right.product_id))
-    });
-
     let mut suggest_only = fit.groups < 2;
     let mut scores = Vec::new();
-    let mut distinct = HashSet::new();
-    for (_, sku) in closest
-        .into_iter()
-        .filter(|(_, sku)| distinct.insert(sku.product_id))
-        .take(5)
-    {
-        let mut probes: Vec<&[f32]> = Vec::new();
-        for vector in sku.real_medoids.iter().chain(&sku.centroid) {
-            if probes
-                .iter()
-                .any(|probe| dot(probe, vector) >= DUPLICATE_COSINE)
-            {
-                continue;
-            }
-            probes.push(vector);
-            let score = candidate
-                .score(vector, false)
-                .expect("a fit has real medoids")
-                .similarity;
-            let old_score = sku
-                .score(vector, false)
-                .expect("probe belongs to this SKU")
-                .similarity;
-            suggest_only |= score >= old_score;
-            scores.push(score);
-            if probes.len() == 4 {
-                break;
-            }
-        }
+    let mut weakest_replay_margin = f32::INFINITY;
+    for (sku, vector) in closest_probes(gallery, fit.centroid(), product_id) {
+        let score = candidate
+            .score(vector, false)
+            .expect("a fit has real medoids")
+            .similarity;
+        let old_score = sku
+            .score(vector, false)
+            .expect("probe belongs to this SKU")
+            .similarity;
+        suggest_only |= score >= old_score;
+        weakest_replay_margin = weakest_replay_margin.min(old_score - score);
+        scores.push(score);
     }
 
     scores.sort_unstable_by(f32::total_cmp);
@@ -367,7 +416,56 @@ fn calibrate(
         suggest_only,
         impostor_p95,
         probe_count,
+        weakest_replay_margin,
     }
+}
+
+async fn legacy_prototypes(
+    conn: &mut PgConnection,
+    store_id: Uuid,
+    model_key: &str,
+    target: Uuid,
+    centroid: &[f32],
+    gallery: &[CachedBundle],
+) -> anyhow::Result<Vec<CachedBundle>> {
+    let column = embedding_column(centroid.len())?;
+    let staged: Vec<_> = gallery.iter().map(|sku| sku.product_id).collect();
+    let sql = sqlx::AssertSqlSafe(format!(
+        "SELECT p.id, proto.{column} FROM product_prototypes proto
+         JOIN products p ON p.id=proto.product_id AND p.store_id=proto.store_id AND NOT p.archived
+         WHERE proto.store_id=$1 AND proto.model=$2 AND p.id<>$3 AND p.id<>ALL($4)
+           AND vector_norm(proto.{column}) > 0
+         ORDER BY proto.{column} <=> $5::vector, p.id LIMIT 5"
+    ));
+    let rows: Vec<(Uuid, Vector)> = sqlx::query_as(sql)
+        .bind(store_id)
+        .bind(model_key)
+        .bind(target)
+        .bind(staged)
+        .bind(Vector::from(centroid.to_vec()))
+        .fetch_all(conn)
+        .await?;
+    rows.into_iter()
+        .map(|(product_id, vector)| {
+            let mut vector: Vec<f32> = vector.into();
+            normalize(&mut vector)?;
+            Ok(CachedBundle {
+                product_id,
+                bundle_id: 0,
+                accept_threshold: 1.0,
+                suggest_only: false,
+                real_medoids: vec![vector],
+                centroid: None,
+                partial_medoids: Vec::new(),
+                margin_prototype: None,
+            })
+        })
+        .collect()
+}
+
+struct RemoteFit {
+    epoch: Option<i64>,
+    response: FinetuneStoreResponse,
 }
 
 #[derive(sqlx::FromRow)]
@@ -383,6 +481,7 @@ struct Claim {
 }
 
 pub struct Fitter {
+    state: AppState,
     pool: PgPool,
     embedder: ModelHolder<dyn Embedder>,
     temp_storage: Arc<dyn ObjectStore>,
@@ -395,6 +494,7 @@ pub struct Fitter {
 impl Fitter {
     pub fn new(state: &AppState, config: WorkerConfig) -> Option<Self> {
         Some(Self {
+            state: state.clone(),
             pool: state.postgres.clone()?,
             embedder: state.embedding_holder()?,
             temp_storage: state.temp_storage.clone()?,
@@ -558,24 +658,46 @@ impl Fitter {
         let model_key = embedder.model().to_owned();
         let dim = embedder.dim();
         ensure!(matches!(dim, 384 | 768), "invalid embedder dimension");
+        let segmenter = self
+            .state
+            .model_point_segmenter()
+            .await
+            .map_err(|error| {
+                anyhow::anyhow!("enrollment segmentation unavailable: {}", error.code)
+            })?
+            .context("enrollment segmentation is not configured")?;
         let mut views = Vec::with_capacity(frames.len());
+        let mut samples = Vec::with_capacity(frames.len());
         for (key, bbox) in frames {
             let bbox = <[f32; 4]>::try_from(bbox)
                 .ok()
                 .context("invalid import bbox")?;
             let bytes = self.temp_storage.get(&key).await?;
             let model = embedder.clone();
+            let segmenter = segmenter.clone();
             let permit = self.inference_slots.clone().acquire_owned().await?;
-            let frame =
-                tokio::task::spawn_blocking(move || -> anyhow::Result<Option<FrameViews>> {
+            let (frame, cutout) =
+                tokio::task::spawn_blocking(move || -> anyhow::Result<(FrameViews, Vec<u8>)> {
                     let _permit = permit;
-                    let Ok(image) = crop::decode_limited(&bytes) else {
-                        return Ok(None);
+                    let image = crop::decode_limited(&bytes)
+                        .map_err(anyhow::Error::msg)?
+                        .into_rgb8();
+                    let (width, height) = (image.width() as f32, image.height() as f32);
+                    let [x, y, w, h] = bbox;
+                    let bbox = [x * width, y * height, w * width, h * height];
+                    let prompt = PointPrompt {
+                        x: bbox[0] + bbox[2] * 0.5,
+                        y: bbox[1] + bbox[3] * 0.5,
+                        label: 1,
                     };
-                    let crops = view_crops(&image.into_rgb8(), bbox);
-                    if crops.is_empty() {
-                        return Ok(None);
-                    }
+                    let encoding = segmenter.encode(&bytes)?;
+                    let foreground = segmenter.decode_points(&encoding, &[prompt])?;
+                    ensure!(
+                        bbox_iou(bbox, foreground.segment.bbox) > 0.0,
+                        "enrollment segmentation missed the prompted object"
+                    );
+                    let crops = view_crops(&image, &foreground.mask, foreground.segment.bbox);
+                    ensure!(!crops.is_empty(), "missing enrollment foreground");
                     let embeddings = model.embed_crops(&crops)?;
                     ensure!(
                         embeddings.len() == crops.len(),
@@ -586,20 +708,83 @@ impl Fitter {
                         "invalid import embedding dimensions"
                     );
                     let mut vectors = embeddings.into_iter();
-                    let primary = vectors.next().expect("one embedding per crop");
-                    Ok(Some(FrameViews {
-                        primary,
-                        partials: vectors.collect(),
-                    }))
+                    let mut primary = vectors.next().expect("one embedding per crop");
+                    normalize(&mut primary)?;
+                    Ok((
+                        FrameViews {
+                            primary,
+                            partials: vectors.collect(),
+                        },
+                        encode_training_cutout(&crops[0])?,
+                    ))
                 })
                 .await??;
-            views.extend(frame);
+            samples.push((cutout, frame.primary.clone()));
+            views.push(frame);
         }
         let fit = select_prototypes(views)?;
         drop(embedder);
 
-        let epoch = self.publish(claim, &model_key, dim, fit).await?;
+        let remote_fit = self.try_remote_fit(claim, &model_key, &fit, &samples).await;
+        let epoch = self
+            .publish(claim, &model_key, dim, fit, samples, remote_fit)
+            .await?;
         Ok(epoch.map(|epoch| (model_key, epoch)))
+    }
+
+    async fn try_remote_fit(
+        &self,
+        claim: &Claim,
+        model_key: &str,
+        fit: &Fit,
+        samples: &[(Vec<u8>, Vec<f32>)],
+    ) -> Option<RemoteFit> {
+        let remote = self.state.remote_models.as_ref()?;
+        let product_id = claim.product_id?;
+        let attempt = async {
+            let gallery = self
+                .gallery_cache
+                .load_or_refresh(&self.pool, claim.store_id, model_key)
+                .await?;
+            let active = gallery.as_ref().map_or(&[][..], |g| g.bundles.as_slice());
+            let mut conn = self.pool.acquire().await?;
+            let legacy = legacy_prototypes(
+                &mut conn,
+                claim.store_id,
+                model_key,
+                product_id,
+                fit.centroid(),
+                active,
+            )
+            .await?;
+            drop(conn);
+            let negatives =
+                closest_probes(active.iter().chain(&legacy), fit.centroid(), product_id)
+                    .into_iter()
+                    .map(|(_, probe)| probe.to_vec())
+                    .collect();
+            let response = remote
+                .v2_finetune_store(&FinetuneStoreRequest {
+                    model_key: model_key.to_owned(),
+                    dim: fit.centroid().len(),
+                    positives: samples.iter().map(|(_, vector)| vector.clone()).collect(),
+                    negatives,
+                    min_threshold: self.state.recognition.match_floor,
+                })
+                .await?;
+            Ok::<_, anyhow::Error>(RemoteFit {
+                epoch: gallery.as_ref().map(|g| g.epoch),
+                response,
+            })
+        }
+        .await;
+        match attempt {
+            Ok(fit) => Some(fit),
+            Err(error) => {
+                crate::error::log_anyhow_error!(warn, &error, import_id=%claim.id, "worker fine-tuning failed; using CPU fit");
+                None
+            }
+        }
     }
 
     async fn publish(
@@ -607,7 +792,9 @@ impl Fitter {
         claim: &Claim,
         model_key: &str,
         dim: usize,
-        fit: Fit,
+        mut fit: Fit,
+        samples: Vec<(Vec<u8>, Vec<f32>)>,
+        remote_fit: Option<RemoteFit>,
     ) -> anyhow::Result<Option<i64>> {
         let Some(mut tx) = self.begin_active_claim(claim).await? else {
             return Ok(None);
@@ -626,9 +813,49 @@ impl Fitter {
             "recognition fit dimension does not match active gallery"
         );
         let active = gallery.as_ref().map_or(&[][..], |g| g.bundles.as_slice());
-        let calibration = calibrate(&fit, active, product_id, self.global_threshold);
+        let legacy = legacy_prototypes(
+            &mut tx,
+            claim.store_id,
+            model_key,
+            product_id,
+            fit.centroid(),
+            active,
+        )
+        .await?;
+        let remote = remote_fit.filter(|fit| fit.epoch == gallery.as_ref().map(|g| g.epoch));
+        let (source, threshold) = match remote {
+            Some(remote) => {
+                fit.vectors.push(Prototype {
+                    kind: Kind::MarginPrototype,
+                    source_group: 0,
+                    vector: remote.response.prototype,
+                });
+                let source = if remote.response.provider == "cuda" {
+                    "worker_cuda"
+                } else {
+                    "worker_cpu"
+                };
+                (source, Some(remote.response.accept_threshold))
+            }
+            None => ("local_cpu", None),
+        };
+        let mut calibration = calibrate(
+            &fit,
+            active.iter().chain(&legacy),
+            product_id,
+            self.global_threshold,
+        );
+        if let Some(threshold) = threshold {
+            calibration.suggest_only |=
+                calibration.weakest_replay_margin < self.state.recognition.match_margin;
+            let replay_floor = calibration.impostor_p95.map_or(0.0, |score| score + 0.02);
+            calibration.accept_threshold = threshold
+                .max(replay_floor)
+                .clamp(self.state.recognition.match_floor, 1.0);
+        }
         let recipe = json!({
-            "version": 1,
+            "version": 2,
+            "fit_source": source,
             "positive_groups": fit.groups,
             "impostor_p95": calibration.impostor_p95,
             "negative_probes": calibration.probe_count,
@@ -652,6 +879,19 @@ impl Fitter {
             ).bind(claim.store_id).bind(bundle_id).bind(ordinal as i16)
                 .bind(prototype.kind.as_str()).bind(prototype.source_group)
                 .bind(Vector::from(prototype.vector)).execute(&mut *tx).await?;
+        }
+        for (ordinal, (cutout, embedding)) in samples.into_iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO recognition_import_samples (store_id,bundle_id,ordinal,cutout,embedding)
+                 VALUES ($1,$2,$3,$4,$5)",
+            )
+            .bind(claim.store_id)
+            .bind(bundle_id)
+            .bind(ordinal as i16)
+            .bind(cutout)
+            .bind(Vector::from(embedding))
+            .execute(&mut *tx)
+            .await?;
         }
         let epoch: i64 = sqlx::query_scalar(
             "INSERT INTO recognition_store_state (store_id,model_key,epoch,is_serving)
@@ -1030,16 +1270,16 @@ mod tests {
         .unwrap();
         assert_eq!(separate.groups, 2);
 
-        let frames = (0..8)
+        let frames = (0..15)
             .map(|i| {
-                let mut vector = vec![0.0; 8];
+                let mut vector = vec![0.0; 15];
                 vector[i] = 1.0;
                 let partial = vector.iter().map(|v| -v).collect::<Vec<_>>();
                 frame(&vector, &[&partial])
             })
             .collect();
         let fit = select_prototypes(frames).unwrap();
-        assert_eq!(fit.groups, 8);
+        assert_eq!(fit.groups, 15);
         assert_eq!(fit.vectors.len(), 7);
         let kinds = fit.vectors.iter().map(|p| &p.kind).collect::<Vec<_>>();
         assert_eq!(kinds.iter().filter(|&&p| *p == Kind::RealMedoid).count(), 4);
@@ -1051,20 +1291,28 @@ mod tests {
     }
 
     #[test]
-    fn crops_use_normalized_bbox_and_skip_degenerate_views() {
+    fn crops_mask_all_views_and_skip_degenerate_boxes() {
         let photo = RgbImage::from_fn(100, 80, |x, y| image::Rgb([x as u8, y as u8, 0]));
-        let views = view_crops(&photo, [0.25, 0.25, 0.5, 0.5]);
+        let mask = GrayImage::from_fn(100, 80, |x, y| {
+            image::Luma([if (25..75).contains(&x) && (20..60).contains(&y) {
+                255
+            } else {
+                0
+            }])
+        });
+        let views = view_crops(&photo, &mask, [25.0, 20.0, 50.0, 40.0]);
         assert_eq!(views.len(), 3);
         assert_eq!(views[0].dimensions(), (58, 48));
-        assert_eq!(*views[0].get_pixel(0, 0), image::Rgb([21, 16, 0]));
+        assert_eq!(*views[0].get_pixel(0, 0), crop::CUTOUT_BACKGROUND);
+        assert_eq!(*views[0].get_pixel(4, 4), image::Rgb([25, 20, 0]));
         assert!(views[1..].iter().all(|v| v.width() < views[0].width()));
         assert_ne!(views[1].get_pixel(0, 0), views[2].get_pixel(0, 0));
         for bbox in [
-            [0.0, 0.0, 0.0, 0.5],
-            [0.0, 0.0, 0.01, 0.5],
-            [f32::NAN, 0.0, 0.5, 0.5],
+            [0.0, 0.0, 0.0, 50.0],
+            [0.0, 0.0, 1.0, 50.0],
+            [f32::NAN, 0.0, 50.0, 50.0],
         ] {
-            assert!(view_crops(&photo, bbox).is_empty());
+            assert!(view_crops(&photo, &mask, bbox).is_empty());
         }
     }
 
@@ -1097,6 +1345,7 @@ mod tests {
             real_medoids: real.iter().map(|v| v.to_vec()).collect(),
             centroid: centroid.map(<[f32]>::to_vec),
             partial_medoids: vec![],
+            margin_prototype: None,
         }
     }
 

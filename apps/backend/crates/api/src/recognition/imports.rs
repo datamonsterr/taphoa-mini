@@ -24,7 +24,7 @@ use uuid::Uuid;
 
 const IMPORTS: &str = "/v1/recognition/imports";
 const MAX_FRAME_BYTES: i32 = 1_048_576;
-const MAX_IMPORT_BYTES: i32 = 8_388_608;
+const MAX_IMPORT_BYTES: i32 = 16_777_216;
 const MAX_UPLOAD_BODY_BYTES: usize = MAX_FRAME_BYTES as usize + 1024;
 
 pub(crate) fn router() -> Router<AppState> {
@@ -57,9 +57,9 @@ struct ManifestFrame {
 
 impl Manifest {
     fn validate(&mut self) -> ApiResult<()> {
-        if !(1..=15_000).contains(&self.capture_ms) || !(3..=8).contains(&self.frames.len()) {
+        if !(1..=20_000).contains(&self.capture_ms) || !(3..=15).contains(&self.frames.len()) {
             return Err(ApiError::validation_failed(
-                "expected capture_ms within 1 to 15000 and 3 to 8 frames",
+                "expected capture_ms within 1 to 20000 and 3 to 15 frames",
             ));
         }
         for (index, frame) in self.frames.iter_mut().enumerate() {
@@ -91,7 +91,7 @@ impl Manifest {
             frame.sha256.make_ascii_lowercase();
         }
         if self.frames.iter().map(|frame| frame.bytes).sum::<i32>() > MAX_IMPORT_BYTES {
-            return Err(ApiError::validation_failed("import exceeds 8 MiB"));
+            return Err(ApiError::validation_failed("import exceeds 16 MiB"));
         }
         Ok(())
     }

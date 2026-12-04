@@ -72,19 +72,21 @@ pub fn cutout(image: &RgbImage, mask: &GrayImage, bbox: [f32; 4], pad: f32) -> O
         return None;
     }
     let (x, y, width, height) = padded_box(image, bbox, pad)?;
-    let mut out = image::imageops::crop_imm(image, x, y, width, height).to_image();
+    let mut out = RgbImage::from_pixel(width, height, CUTOUT_BACKGROUND);
     let scale_x = f64::from(mask.width()) / f64::from(image.width());
     let scale_y = f64::from(mask.height()) / f64::from(image.height());
     let last_x = mask.width() - 1;
     let last_y = mask.height() - 1;
+    let mut has_foreground = false;
     for (dx, dy, pixel) in out.enumerate_pixels_mut() {
-        let mx = (f64::from(x + dx) * scale_x).floor() as u32;
-        let my = (f64::from(y + dy) * scale_y).floor() as u32;
-        if mask.get_pixel(mx.min(last_x), my.min(last_y))[0] < 128 {
-            *pixel = CUTOUT_BACKGROUND;
+        let mx = ((f64::from(x + dx) + 0.5) * scale_x).floor() as u32;
+        let my = ((f64::from(y + dy) + 0.5) * scale_y).floor() as u32;
+        if mask.get_pixel(mx.min(last_x), my.min(last_y))[0] >= 128 {
+            *pixel = *image.get_pixel(x + dx, y + dy);
+            has_foreground = true;
         }
     }
-    Some(out)
+    has_foreground.then_some(out)
 }
 
 /// Exact square resize used for both local tensors and remote RGB transport.
