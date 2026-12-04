@@ -227,6 +227,12 @@ mod tests {
     #[test]
     #[ignore = "requires an ONNX Runtime dynamic library"]
     fn onnx_scorer_matches_the_cpu_dot_products() {
+        if !std::env::var_os("ORT_DYLIB_PATH")
+            .is_some_and(|path| std::path::Path::new(&path).is_file())
+        {
+            eprintln!("SKIP ONNX scorer: set ORT_DYLIB_PATH to an ONNX Runtime library file");
+            return;
+        }
         let provider = Provider::from_env().unwrap();
         let mut session = scorer(provider).unwrap();
         let scores = score_onnx(
