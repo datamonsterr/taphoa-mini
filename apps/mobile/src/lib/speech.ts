@@ -10,6 +10,7 @@ import { retryAfterMs } from './api/errors';
 import { newUuid } from './uuid';
 
 const CACHE_LIMIT = 24;
+const TTS_REQUEST_TIMEOUT_MS = 8000;
 type CachedAudio = { uri: string; file?: File };
 type Cooldown = { until: number; minBlockedLength: number };
 const cache = new Map<string, CachedAudio>();
@@ -18,6 +19,7 @@ let nativeCache: Directory | undefined;
 let generation = 0;
 let pending: AbortController | undefined;
 let releasePlayer: (() => void) | undefined;
+let finishSpeech: (() => void) | undefined;
 
 function closePlayer() {
   const release = releasePlayer;
@@ -55,6 +57,7 @@ export function stopSpeech(): void {
   pending = undefined;
   closePlayer();
   void Speech.stop().catch(() => {});
+  finishSpeech?.();
 }
 
 function nativeCacheDirectory() {
@@ -102,11 +105,18 @@ async function cacheAudio(response: Response): Promise<CachedAudio> {
   }
 }
 
-function playCached(audio: CachedAudio, fallback: () => void) {
+function playCached(
+  audio: CachedAudio,
+  fallback: () => void,
+  finished: () => void,
+) {
   if (Platform.OS === 'web') {
     const player = new Audio(audio.uri);
     const ended = () => {
-      if (releasePlayer === release) closePlayer();
+      if (releasePlayer === release) {
+        closePlayer();
+        finished();
+      }
     };
     const release = () => {
       player.removeEventListener('ended', ended);
@@ -133,7 +143,10 @@ function playCached(audio: CachedAudio, fallback: () => void) {
   releasePlayer = release;
   subscription = player.addListener('playbackStatusUpdate', (status) => {
     if (status.error) fallback();
-    else if (status.didJustFinish && releasePlayer === release) closePlayer();
+    else if (status.didJustFinish && releasePlayer === release) {
+      closePlayer();
+      finished();
+    }
   });
   player.play();
 }
@@ -155,11 +168,30 @@ function requestBackend(text: string, storeId: string, signal: AbortSignal) {
   });
 }
 
-/** Speak in Vietnamese, replacing any utterance and falling back to the device voice. */
-export function speakVietnamese(text: string): void {
+/** Speak in Vietnamese. `onFinish` runs once when playback ends or is interrupted. */
+export function speakVietnamese(text: string, onFinish?: () => void): void {
   stopSpeech();
+  const complete = () => {
+    if (finishSpeech !== complete) return;
+    finishSpeech = undefined;
+    onFinish?.();
+  };
+  finishSpeech = complete;
   const storeId = currentStoreId();
-  const device = () => Speech.speak(text, { language: 'vi-VN' });
+  const device = () => {
+    try {
+      Speech.speak(text, {
+        language: 'vi-VN',
+        ...(onFinish && {
+          onDone: complete,
+          onError: complete,
+          onStopped: complete,
+        }),
+      });
+    } catch {
+      complete();
+    }
+  };
   if (
     !storeId ||
     !apiConfigured() ||
@@ -183,7 +215,7 @@ export function speakVietnamese(text: string): void {
   };
   const play = (audio: CachedAudio) => {
     try {
-      playCached(audio, fallback);
+      playCached(audio, fallback, complete);
     } catch {
       fallback();
     }
@@ -216,10 +248,17 @@ export function speakVietnamese(text: string): void {
 
   const controller = new AbortController();
   pending = controller;
+  const timeout = setTimeout(() => {
+    controller.abort();
+    fallback();
+  }, TTS_REQUEST_TIMEOUT_MS);
+  controller.signal.addEventListener('abort', () => clearTimeout(timeout), {
+    once: true,
+  });
   void (async () => {
     try {
       const response = await requestBackend(text, storeId, controller.signal);
-      if (mine !== generation) return;
+      if (mine !== generation || controller.signal.aborted) return;
       if (response.status === 429) {
         const header = response.headers.get('Retry-After');
         const delay = retryAfterMs(response);
@@ -240,7 +279,7 @@ export function speakVietnamese(text: string): void {
         return;
       }
       const audio = await cacheAudio(response);
-      if (mine !== generation) {
+      if (mine !== generation || controller.signal.aborted) {
         discard(audio);
         return;
       }
@@ -249,6 +288,7 @@ export function speakVietnamese(text: string): void {
     } catch {
       fallback();
     } finally {
+      clearTimeout(timeout);
       if (pending === controller) pending = undefined;
     }
   })();

@@ -52,12 +52,19 @@ export const styles = StyleSheet.create({
   },
   liveEnrollCount: { ...typography.label, color: colors.cameraInk },
   liveDock: {
-    height: '26%',
     marginHorizontal: space[3],
+  },
+  liveSearchDock: {
+    height: 220,
     backgroundColor: `${colors.surface}dc`,
     borderRadius: radius.md,
     paddingHorizontal: space[3],
     paddingVertical: space[2],
+  },
+  liveAgent: {
+    position: 'absolute',
+    left: space[3],
+    right: space[3],
   },
   liveSearchHeader: {
     flexDirection: 'row',

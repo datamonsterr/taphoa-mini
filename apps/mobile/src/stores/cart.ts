@@ -1,5 +1,7 @@
 import { create } from 'zustand';
 
+import type { BBox } from '@/lib/bbox';
+
 export type CartLine = {
   productId: string;
   unitId?: string;
@@ -20,6 +22,8 @@ export type CartLine = {
   manual: boolean;
   /** Training labels from the scan that produced the line; sent back with the sale. */
   detectionId?: string;
+  proposalId?: string;
+  detectionBbox?: [...BBox];
   /** Top-1 candidate shown for the detection; differs from `productId` after a correction. */
   suggestedProductId?: string;
   scanId?: string;
@@ -57,6 +61,8 @@ export const useCartStore = create<CartState>()((set) => ({
       if (exists) {
         const {
           detectionId,
+          proposalId,
+          detectionBbox,
           suggestedProductId,
           scanId,
           cropUri,
@@ -72,6 +78,8 @@ export const useCartStore = create<CartState>()((set) => ({
                   ...(l.detectionId === undefined && detectionId
                     ? {
                         detectionId,
+                        proposalId,
+                        detectionBbox,
                         suggestedProductId,
                         scanId,
                         ...(cropUri && { cropUri }),

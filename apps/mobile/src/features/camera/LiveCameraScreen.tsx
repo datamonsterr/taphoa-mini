@@ -16,13 +16,20 @@ import { createScan } from '@/lib/api/images';
 import type { Detection } from '@/lib/api/types';
 import { mapBox, type Size } from '@/lib/bbox';
 import { useT } from '@/lib/i18n';
+import { newUuid } from '@/lib/uuid';
 import { cartLineKey, useCartStore, type CartLine } from '@/stores/cart';
 import { useSettingsStore } from '@/stores/settings';
 import { space } from '@/theme';
 
 import { CatalogSearch } from '../voice/CatalogSearch';
 import type { DraftProduct } from '../voice/draft';
+import { AgentChatOverlay } from './AgentChatOverlay';
 import { LiveCameraControls } from './CameraControls';
+import { CameraSegmentationOverlay } from './CameraSegmentationOverlay';
+import {
+  requestCameraSegmentation,
+  type CameraPointSegmentation,
+} from './cameraSegmentation';
 import {
   discardProbePhoto,
   takePhoto,
@@ -30,13 +37,17 @@ import {
   type PictureTaker,
 } from './capture';
 import { styles } from './cameraStyles';
-import { toCartLines } from './detections';
 import {
   isNativeObjectDetectorAvailable,
   LivePreview,
   useNativeCameraEnabled,
 } from './LivePreview';
 import type { ClientFeedbackEvent } from './liveMode';
+import {
+  detectionBbox,
+  resolveLiveDetections,
+  type LiveScan,
+} from './liveScanDetections';
 import { ONE_TRIP_ANGLE_TIPS, ONE_TRIP_SHOTS, parseNamePrice } from './oneTrip';
 import { PermissionPrompt } from './PermissionPrompt';
 import { selectCurrent, useQuickEnrollStore } from './quickEnroll';
@@ -47,8 +58,10 @@ import {
 } from './SegmentedCartList';
 import { strings } from './strings';
 import { useAutoCapture } from './useAutoCapture';
+import { useLiveAgent } from './useLiveAgent';
 import { useOneTripCapture } from './useOneTripCapture';
 import { useQuickCapture } from './useQuickCapture';
+import { useScanFeedback } from './useScanFeedback';
 import {
   logScanTiming,
   SCAN_FAILED_MESSAGE,
@@ -65,16 +78,17 @@ export type LiveCameraScreenProps = {
   onFeedbackEdit?: (event: ClientFeedbackEvent) => void;
 };
 
-type Search = { query: string; item?: CartLine };
+type Search = {
+  query: string;
+  item?: CartLine;
+  detection?: PendingCartDetection;
+};
+type MissedItem = {
+  id: string;
+  segmentation: CameraPointSegmentation | null;
+  productId?: string;
+};
 const noop = () => {};
-
-const liveAlternatives = ({ candidates }: Detection, unnamed: string) =>
-  candidates.map((candidate) => ({
-    id: candidate.product_id,
-    name: candidate.name ?? unnamed,
-    price: candidate.price,
-    imageUrl: candidate.thumbnail_url,
-  }));
 
 function swapProduct(item: CartLine, product: DraftProduct) {
   useCartStore.setState((state) => {
@@ -146,14 +160,53 @@ export function LiveCameraScreen({
   const sceneCounts = useRef(new Map<string, number>());
   const pendingRef = useRef<PendingCartDetection[]>([]);
   const [pending, setPending] = useState<PendingCartDetection[]>([]);
+  const [latest, setLatest] = useState<LiveScan>();
+  const [highlightedId, setHighlightedId] = useState<string>();
+  const [missed, setMissed] = useState<MissedItem>();
+  const [segmenting, setSegmenting] = useState(false);
+  const segmentRequest = useRef<AbortController | null>(null);
+  const clearSegmentation = useCallback(() => {
+    segmentRequest.current?.abort();
+    segmentRequest.current = null;
+    setSegmenting(false);
+    setMissed(undefined);
+    setHighlightedId(undefined);
+  }, []);
   const updatePending = useCallback((detections: PendingCartDetection[]) => {
     pendingRef.current = detections;
     setPending(detections);
   }, []);
   const clearScene = useCallback(() => {
+    generation.current += 1;
     sceneCounts.current = new Map();
     updatePending([]);
-  }, [updatePending]);
+    setLatest(undefined);
+    clearSegmentation();
+  }, [clearSegmentation, updatePending]);
+  const applyDetections = useCallback(
+    (
+      scene: LiveScan,
+      visible: Detection[],
+      acceptMatches: boolean,
+      preserveMissed?: string,
+    ) => {
+      const resolved = resolveLiveDetections(
+        scene,
+        visible,
+        acceptMatches,
+        unnamed,
+      );
+      const { add } = useCartStore.getState();
+      resolved.cart.forEach(add);
+      sceneCounts.current = resolved.counts;
+      updatePending([
+        ...resolved.pending,
+        ...pendingRef.current.filter(({ id }) => id === preserveMissed),
+      ]);
+      setLatest(resolved.scene);
+    },
+    [unnamed, updatePending],
+  );
 
   const nativeCamera = useNativeCameraEnabled();
   const canDetect = nativeCamera && isNativeObjectDetectorAvailable();
@@ -200,11 +253,65 @@ export function LiveCameraScreen({
   const [search, setSearch] = useState<Search>();
   const language = useSettingsStore((state) => state.language);
   const lines = useCartStore((state) => state.lines);
+  const sendFeedback = useScanFeedback(onFeedbackEdit);
+  const emitFeedback = (event: ClientFeedbackEvent) => {
+    const detection =
+      latest?.scan.id === event.scanId
+        ? latest?.scan.detections.find(({ id }) => id === event.detectionId)
+        : undefined;
+    const line = lines.find(
+      (item) =>
+        item.scanId === event.scanId &&
+        item.detectionId === event.detectionId &&
+        item.productId === event.originalProductId,
+    );
+    sendFeedback({
+      ...event,
+      proposalId:
+        event.proposalId ?? detection?.proposal_id ?? line?.proposalId,
+      bbox: event.bbox ?? detectionBbox(detection?.bbox) ?? line?.detectionBbox,
+    });
+  };
+  const { message, submitUtterance, selectCount, dismiss, isSpeaking } =
+    useLiveAgent({
+      scan: latest?.scan,
+      onSelectCount: (selected, source, quantity) => {
+        if (!latest) return;
+        const selectedIds = new Set(selected.map(({ id }) => id));
+        const feedbackSource = source === 'voice' ? 'voice_glm' : 'ui_list';
+        if (source === 'voice')
+          sendFeedback({
+            type: 'voice_glm',
+            scanId: latest.scan.id,
+            source: feedbackSource,
+            quantity,
+          });
+        for (const detection of latest.visible) {
+          if (!selectedIds.has(detection.id) && !latest.added.has(detection.id))
+            emitFeedback({
+              type: 'remove_fp',
+              scanId: latest.scan.id,
+              detectionId: detection.id,
+              originalProductId: detection.candidates[0]?.product_id,
+              source: feedbackSource,
+            });
+        }
+        if (
+          highlightedId &&
+          highlightedId !== missed?.id &&
+          !selectedIds.has(highlightedId)
+        )
+          setHighlightedId(undefined);
+        applyDetections(latest, selected, true, missed?.id);
+      },
+    });
   const voicePurpose = useRef<'live' | 'catalog' | 'enroll' | undefined>(
     undefined,
   );
   const searchCatalog = (text: string) =>
-    setSearch((current) => (current?.item ? current : { query: text }));
+    setSearch((current) =>
+      current?.item || current?.detection ? current : { query: text },
+    );
   const {
     available: voiceAvailable,
     start: startVoice,
@@ -215,7 +322,8 @@ export function LiveCameraScreen({
   } = useVoiceInput({
     language,
     onUtterance: (text) => {
-      if (voicePurpose.current === 'live') searchCatalog(text);
+      if (voicePurpose.current === 'live' && !isSpeaking)
+        void submitUtterance(text);
     },
     onFinal: (text) => {
       if (voicePurpose.current === 'enroll') {
@@ -226,7 +334,28 @@ export function LiveCameraScreen({
   });
 
   const liveActive = focused && requested && !enrolling;
-  const autoEnabled = canDetect && liveActive && ready && !holding;
+  const autoEnabled = canDetect && liveActive && ready && !holding && !search;
+  const pausedForReply = useRef(false);
+  useEffect(() => {
+    if (voicePurpose.current !== 'live' || !(liveActive || holding)) {
+      pausedForReply.current = false;
+      return;
+    }
+    if (isSpeaking) {
+      pausedForReply.current = true;
+      cancelVoice();
+    } else if (pausedForReply.current && voiceAvailable) {
+      pausedForReply.current = false;
+      void startVoice();
+    }
+  }, [
+    isSpeaking,
+    liveActive,
+    holding,
+    voiceAvailable,
+    cancelVoice,
+    startVoice,
+  ]);
   useEffect(
     () => () => {
       generation.current += 1;
@@ -234,6 +363,7 @@ export function LiveCameraScreen({
     [autoEnabled, focused],
   );
   useEffect(() => () => cancelVoice(), [cancelVoice]);
+  useEffect(() => () => segmentRequest.current?.abort(), []);
   useEffect(
     () => () => {
       if (useQuickEnrollStore.getState().active && enrolling)
@@ -245,7 +375,6 @@ export function LiveCameraScreen({
   const capture = useCallback(
     async (trackTap = false) => {
       const mine = generation.current;
-      const previous = sceneCounts.current;
       const started = performance.now();
       let timeout: ReturnType<typeof setTimeout> | undefined;
       let uri: string | undefined;
@@ -273,41 +402,20 @@ export function LiveCameraScreen({
         ]);
         if (mine !== generation.current) return false as const;
         if (trackTap) logScanTiming(started, true, scan.detections.length);
-        const selected = Object.fromEntries(
-          scan.detections.map(({ id, match }) => [id, match === 'matched']),
+        clearSegmentation();
+        applyDetections(
+          {
+            scan,
+            imageSize: { width: photo.width, height: photo.height },
+            previewMirrored: photo.previewMirrored,
+            visible: scan.detections,
+            previous: sceneCounts.current,
+            added: new Map(),
+            products: new Map(),
+          },
+          scan.detections,
+          scan.detections.length === 1,
         );
-        const byId = new Map(
-          scan.detections.map((detection) => [detection.id, detection]),
-        );
-        const { add } = useCartStore.getState();
-        const counts = new Map<string, number>();
-        for (const line of toCartLines(scan, selected, {}, unnamed)) {
-          const count = (counts.get(line.productId) ?? 0) + 1;
-          counts.set(line.productId, count);
-          if (count <= (previous.get(line.productId) ?? 0)) continue;
-          const detection = byId.get(line.detectionId!)!;
-          add({
-            ...line,
-            cropUri: detection.crop_url ?? undefined,
-            alternatives: liveAlternatives(detection, unnamed),
-          });
-        }
-        if (sceneCounts.current === previous) {
-          sceneCounts.current = counts;
-          updatePending(
-            scan.detections
-              .filter(
-                ({ match, candidates }) =>
-                  match === 'ambiguous' && candidates.length,
-              )
-              .map((detection) => ({
-                id: detection.id,
-                scanId: scan.id,
-                cropUri: detection.crop_url ?? undefined,
-                alternatives: liveAlternatives(detection, unnamed),
-              })),
-          );
-        }
       } catch (error) {
         if (mine === generation.current) {
           if (trackTap) logScanTiming(started, false, 0);
@@ -324,7 +432,7 @@ export function LiveCameraScreen({
         if (uri) discardProbePhoto(uri);
       }
     },
-    [unnamed, updatePending],
+    [applyDetections, clearSegmentation],
   );
   const { onFrame, status, stableProgress, resetScene } = useAutoCapture({
     enabled: autoEnabled,
@@ -365,6 +473,7 @@ export function LiveCameraScreen({
   const finishLive = () => {
     generation.current += 1;
     resetScene();
+    dismiss();
     setRequested(false);
     setFrame(undefined);
     setNotice('');
@@ -400,9 +509,18 @@ export function LiveCameraScreen({
   const startHold = () => {
     setHolding(true);
     generation.current += 1;
+    if (message?.kind === 'ask_count' && (liveActive || voiceAvailable)) {
+      if (!liveActive) {
+        cancelVoice();
+        voicePurpose.current = 'live';
+        if (isSpeaking) pausedForReply.current = true;
+        else void startVoice();
+      }
+      return;
+    }
     if (canEnroll || !liveActive) {
       cancelVoice();
-      voicePurpose.current = canEnroll ? 'enroll' : 'catalog';
+      voicePurpose.current = canEnroll ? 'enroll' : latest ? 'live' : 'catalog';
       if (voiceAvailable) void startVoice();
     }
     if (!canEnroll) {
@@ -422,7 +540,7 @@ export function LiveCameraScreen({
   };
   const endHold = () => {
     setHolding(false);
-    if (voicePurpose.current !== 'live') stopVoice();
+    if (voicePurpose.current !== 'live' || !liveActive) stopVoice();
   };
   const closeEnrollment = () => {
     enrollmentGeneration.current += 1;
@@ -442,12 +560,92 @@ export function LiveCameraScreen({
     router.push('/pay');
   };
 
+  const replaceProduct = (item: CartLine, product: DraftProduct) => {
+    if (item.productId === product.id) return;
+    swapProduct(item, product);
+    setLatest((current) => {
+      if (!current) return current;
+      const products = new Map(current.products);
+      for (const [id, productId] of products) {
+        if (
+          id === item.detectionId ||
+          (!item.unitId && productId === item.productId)
+        ) {
+          products.set(id, product.id);
+        }
+      }
+      return { ...current, products };
+    });
+    if (!item.unitId) {
+      setMissed((current) =>
+        current?.productId === item.productId
+          ? { ...current, productId: product.id }
+          : current,
+      );
+    }
+  };
+
+  const confirmDetection = (
+    detection: PendingCartDetection,
+    product: DraftProduct,
+  ) => {
+    if (!latest || !pendingRef.current.includes(detection)) return;
+    const { id, scanId, cropUri, alternatives } = detection;
+    const fromCamera = missed?.id === id;
+    const original = latest.scan.detections.find((item) => item.id === id);
+    const suggestedProductId = original && alternatives[0]?.id;
+    const bbox = fromCamera
+      ? detectionBbox(missed.segmentation?.bbox)
+      : detectionBbox(original?.bbox);
+    updatePending(pendingRef.current.filter((item) => item !== detection));
+    sceneCounts.current.set(
+      product.id,
+      (sceneCounts.current.get(product.id) ?? 0) + 1,
+    );
+    useCartStore.getState().add({
+      productId: product.id,
+      name: product.name,
+      price: product.price,
+      imageUrl: product.imageUrl,
+      scanId,
+      detectionId: original?.id,
+      proposalId: original?.proposal_id ?? undefined,
+      suggestedProductId,
+      detectionBbox: bbox,
+      cropUri,
+      alternatives,
+      source: 'multi_photo',
+    });
+    setLatest(
+      (current) =>
+        current && {
+          ...current,
+          added: new Map(current.added).set(id, product.id),
+          products: new Map(current.products).set(id, product.id),
+        },
+    );
+    if (fromCamera) setMissed({ ...missed, productId: product.id });
+    setHighlightedId(id);
+    emitFeedback({
+      type: fromCamera ? 'add_missed' : 'tap_add',
+      scanId,
+      detectionId: original?.id,
+      bbox,
+      originalProductId: suggestedProductId,
+      selectedProductId: product.id,
+      quantity: 1,
+      source: fromCamera ? 'camera_tap' : 'ui_list',
+    });
+  };
+
   const pick = (product: DraftProduct) => {
-    if (search?.item) {
+    if (search?.detection) {
+      confirmDetection(search.detection, product);
+    } else if (search?.item) {
       const item = search.item;
-      swapProduct(item, product);
+      replaceProduct(item, product);
       if (item.productId !== product.id)
-        onFeedbackEdit?.({
+        emitFeedback({
           type: 'swap',
           scanId: item.scanId,
           detectionId: item.detectionId,
@@ -463,8 +661,9 @@ export function LiveCameraScreen({
         imageUrl: product.imageUrl,
         source: 'voice',
       });
-      onFeedbackEdit?.({
+      emitFeedback({
         type: 'tap_add',
+        scanId: latest?.scan.id,
         selectedProductId: product.id,
         quantity: 1,
         source: 'ui_list',
@@ -475,40 +674,79 @@ export function LiveCameraScreen({
   const requestSwap = useCallback((item: CartLine) => {
     setSearch({ query: '', item });
   }, []);
-  const confirmDetection = (
-    detection: PendingCartDetection,
-    product: DraftProduct,
-  ) => {
-    if (!pendingRef.current.includes(detection)) return;
-    updatePending(pendingRef.current.filter((item) => item !== detection));
-    const { scanId, id: detectionId, cropUri, alternatives } = detection;
-    const suggestedProductId = alternatives[0]!.id;
-    sceneCounts.current.set(
-      product.id,
-      (sceneCounts.current.get(product.id) ?? 0) + 1,
-    );
-    useCartStore.getState().add({
-      productId: product.id,
-      name: product.name,
-      price: product.price,
-      imageUrl: product.imageUrl,
-      scanId,
-      detectionId,
-      suggestedProductId,
-      cropUri,
-      alternatives,
-      source: 'multi_photo',
-    });
-    onFeedbackEdit?.({
-      type: 'tap_add',
-      scanId,
-      detectionId,
-      originalProductId: suggestedProductId,
-      selectedProductId: product.id,
-      quantity: 1,
-      source: 'ui_list',
-    });
+  const requestProduct = (detection: PendingCartDetection) => {
+    setHighlightedId(detection.id);
+    setSearch({ query: '', detection });
   };
+  const onCameraTap: React.ComponentProps<
+    typeof CameraSegmentationOverlay
+  >['onTap'] = ({ detection, point, segmentation }) => {
+    if (!latest) return;
+    if (detection) {
+      setHighlightedId(detection.id);
+      return;
+    }
+    if (segmentation && missed) {
+      setHighlightedId(missed.id);
+      return;
+    }
+    const { scan, imageSize } = latest;
+    if (!scan.image.id) return;
+    segmentRequest.current?.abort();
+    const controller = new AbortController();
+    segmentRequest.current = controller;
+    const id = newUuid();
+    const showMissed = (result: CameraPointSegmentation | null) => {
+      if (controller.signal.aborted) return;
+      segmentRequest.current = null;
+      setSegmenting(false);
+      setMissed({ id, segmentation: result });
+      setHighlightedId(id);
+      updatePending([
+        ...pendingRef.current.filter((item) => item.id !== missed?.id),
+        { id, scanId: scan.id, alternatives: [] },
+      ]);
+    };
+    if (!canEnroll) {
+      showMissed(null);
+      return;
+    }
+    setSegmenting(true);
+    void requestCameraSegmentation(
+      scan.image,
+      point.pixel,
+      controller.signal,
+      imageSize,
+    ).then(showMissed, () => showMissed(null));
+  };
+
+  const getDetectionProduct = (id: string) =>
+    lines.find((item) => item.detectionId === id) ??
+    lines.find(
+      (item) =>
+        !item.unitId &&
+        item.productId ===
+          (id === missed?.id ? missed.productId : latest?.products.get(id)),
+    );
+  const highlightRow = (id: string) => {
+    const matches = (detectionId: string) => {
+      const item = getDetectionProduct(detectionId);
+      return !!item && cartLineKey(item) === id;
+    };
+    const detection = latest?.visible.find((item) => matches(item.id));
+    setHighlightedId(
+      detection?.id ?? (missed && matches(missed.id) ? missed.id : id),
+    );
+  };
+  const highlightedProduct =
+    highlightedId && getDetectionProduct(highlightedId);
+  const highlightedRow = pending.some(({ id }) => id === highlightedId)
+    ? highlightedId
+    : highlightedProduct
+      ? cartLineKey(highlightedProduct)
+      : lines.some((item) => cartLineKey(item) === highlightedId)
+        ? highlightedId
+        : undefined;
 
   const inventorySwipeEnabled =
     focused &&
@@ -535,17 +773,19 @@ export function LiveCameraScreen({
     notice ||
     (enrolling && oneTripCapturing
       ? 'Đang ghi hình sản phẩm…'
-      : stillScanning || (liveActive && status === 'capturing')
-        ? 'Đang nhận diện…'
-        : holding || (liveActive && listening)
-          ? partial || 'Đang nghe…'
-          : liveActive && status === 'stabilizing'
-            ? 'Giữ máy ổn định'
-            : liveActive
-              ? 'Đang quét trực tiếp'
-              : ready
-                ? 'Sẵn sàng quét'
-                : '');
+      : segmenting
+        ? 'Đang tách sản phẩm…'
+        : stillScanning || (liveActive && status === 'capturing')
+          ? 'Đang nhận diện…'
+          : holding || (liveActive && listening)
+            ? partial || 'Đang nghe…'
+            : liveActive && status === 'stabilizing'
+              ? 'Giữ máy ổn định'
+              : liveActive
+                ? 'Đang quét trực tiếp'
+                : ready
+                  ? 'Sẵn sàng quét'
+                  : '');
 
   return (
     <View testID="live-camera-screen" style={styles.liveScreen}>
@@ -554,7 +794,7 @@ export function LiveCameraScreen({
         <View
           testID="live-camera-finder"
           style={styles.liveFinder}
-          accessible={inventorySwipeEnabled}
+          accessible={inventorySwipeEnabled && !latest}
           accessibilityLabel={
             inventorySwipeEnabled ? 'Khung máy ảnh' : undefined
           }
@@ -629,6 +869,25 @@ export function LiveCameraScreen({
                 })
               : null}
           </View>
+          {focused && permission?.granted && latest && !enrolling ? (
+            <CameraSegmentationOverlay
+              scan={{ ...latest.scan, detections: latest.visible }}
+              imageSize={latest.imageSize}
+              mirrored={latest.previewMirrored}
+              viewSize={viewSize}
+              selectedDetectionId={highlightedId}
+              segmentation={missed?.segmentation ?? undefined}
+              segmentationSelected={!!missed && highlightedId === missed.id}
+              segmentationLabel={missed && getDetectionProduct(missed.id)?.name}
+              disabled={stillScanning || !!search}
+              getLabel={(detection) =>
+                getDetectionProduct(detection.id)?.name ??
+                detection.candidates[0]?.name ??
+                unnamed
+              }
+              onTap={onCameraTap}
+            />
+          ) : null}
           {video ? (
             <VideoEnrollOverlay
               state={video.state}
@@ -660,6 +919,13 @@ export function LiveCameraScreen({
           ) : null}
         </View>
       ) : null}
+      {focused && !enrolling && !search ? (
+        <AgentChatOverlay
+          message={message}
+          onSelectCount={selectCount}
+          style={[styles.liveAgent, { top: insets.top + 52 }]}
+        />
+      ) : null}
       {enrolling && oneTripCapturing ? (
         <View pointerEvents="none" style={styles.liveEnrollGuide}>
           <Text style={styles.liveEnrollCount}>
@@ -688,7 +954,10 @@ export function LiveCameraScreen({
           </View>
         </View>
       ) : null}
-      <View testID="live-camera-cart" style={styles.liveDock}>
+      <View
+        testID="live-camera-cart"
+        style={[styles.liveDock, search && styles.liveSearchDock]}
+      >
         {search ? (
           <>
             <View style={styles.liveSearchHeader}>
@@ -714,12 +983,15 @@ export function LiveCameraScreen({
             items={lines}
             pending={pending}
             onConfirm={confirmDetection}
+            onRequestProduct={requestProduct}
+            highlightedId={highlightedRow}
+            onHighlight={highlightRow}
             listening={liveActive}
-            onSwap={swapProduct}
+            onSwap={replaceProduct}
             onRequestSwap={requestSwap}
             onSetQty={setQuantity}
             onRemove={removeProduct}
-            onFeedbackEdit={onFeedbackEdit}
+            onFeedbackEdit={emitFeedback}
           />
         )}
       </View>

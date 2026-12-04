@@ -290,3 +290,39 @@ test('uses a cached object URL with web Audio playback', async () => {
     else Reflect.deleteProperty(globalThis, 'Audio');
   }
 });
+
+test('notifies speech completion only once after native playback or interruption', async () => {
+  const onFinish = jest.fn();
+  speakVietnamese('Số món đã chọn', onFinish);
+  await waitFor(() => expect(player()?.play).toHaveBeenCalled());
+  const [, status] = jest.mocked(player()!.addListener).mock.calls[0]!;
+  status({ didJustFinish: true } as Parameters<typeof status>[0]);
+  expect(onFinish).toHaveBeenCalledTimes(1);
+  stopSpeech();
+  expect(onFinish).toHaveBeenCalledTimes(1);
+
+  process.env.EXPO_PUBLIC_ELEVENLABS_TTS = '0';
+  speakVietnamese('Bạn có mấy món?', onFinish);
+  const [, device] = jest.mocked(Speech.speak).mock.calls.at(-1)!;
+  stopSpeech();
+  device?.onDone?.();
+  expect(onFinish).toHaveBeenCalledTimes(2);
+});
+
+test('switches to the device voice when the TTS connection hangs', async () => {
+  jest.useFakeTimers();
+  try {
+    transport.mockImplementation(() => new Promise<Response>(() => {}));
+    const finish = jest.fn();
+    speakVietnamese('Trợ lý đang đợi âm thanh', finish);
+    await waitFor(() => expect(transport).toHaveBeenCalled());
+    await jest.advanceTimersByTimeAsync(8000);
+    const request = transport.mock.calls[0]![0] as Request;
+    expect(request.signal.aborted).toBe(true);
+    const [, device] = jest.mocked(Speech.speak).mock.calls.at(-1)!;
+    device?.onDone?.();
+    expect(finish).toHaveBeenCalledTimes(1);
+  } finally {
+    jest.useRealTimers();
+  }
+});

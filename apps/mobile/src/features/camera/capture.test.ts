@@ -18,6 +18,23 @@ describe('takePhoto', () => {
     await expect(takePhoto(null)).rejects.toThrow('camera not ready');
   });
 
+  it('identifies a mirrored web preview without mirroring the scan image', async () => {
+    const platform = jest.replaceProperty(Platform, 'OS', 'web');
+    try {
+      const takePictureAsync = jest.fn().mockResolvedValue({
+        uri: 'data:image/jpeg;base64,AQ==',
+        width: 600,
+        height: 400,
+        exif: { facingMode: 'user' },
+      });
+      expect(await takePhoto({ takePictureAsync })).toMatchObject({
+        previewMirrored: true,
+      });
+    } finally {
+      platform.restore();
+    }
+  });
+
   it('throws when the camera returns nothing', async () => {
     await expect(
       takePhoto({ takePictureAsync: jest.fn().mockResolvedValue(undefined) }),
