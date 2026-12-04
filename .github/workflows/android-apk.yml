@@ -75,10 +75,18 @@ jobs:
           BACKEND: ${{ inputs.backend }}
         run: |
           if [ "$BACKEND" = production ]; then
-            echo "EXPO_PUBLIC_API_URL=https://backend-production-5f5c.up.railway.app" >> "$GITHUB_ENV"
-            echo "EXPO_PUBLIC_ENVIRONMENT=production" >> "$GITHUB_ENV"
+            # Same flags as the production profile in apps/mobile/eas.json.
+            {
+              echo "EXPO_PUBLIC_API_URL=https://backend-production-5f5c.up.railway.app"
+              echo "EXPO_PUBLIC_ENVIRONMENT=production"
+              echo "EXPO_PUBLIC_NATIVE_CAMERA=1"
+              echo "EXPO_PUBLIC_ONE_TRIP_ENROLL=1"
+              echo "EXPO_PUBLIC_VIDEO_ENROLL=1"
+              echo "EXPO_PUBLIC_LIVE_CAMERA=1"
+            } >> "$GITHUB_ENV"
+            echo "Flags on: EXPO_PUBLIC_NATIVE_CAMERA=1, EXPO_PUBLIC_ONE_TRIP_ENROLL=1, EXPO_PUBLIC_VIDEO_ENROLL=1, EXPO_PUBLIC_LIVE_CAMERA=1" >> "$GITHUB_STEP_SUMMARY"
           else
-            # Test builds only; production keeps the three flags unset. Same flags as the test profile in apps/mobile/eas.json.
+            # Same flags as the test profile in apps/mobile/eas.json.
             {
               echo "EXPO_PUBLIC_API_URL=https://backend-test-70c2.up.railway.app"
               echo "EXPO_PUBLIC_ENVIRONMENT=test"
