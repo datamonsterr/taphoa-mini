@@ -57,7 +57,9 @@ test.describe('live camera', () => {
     await expectLiveVideo(page);
     await payPill(page).click();
     await expect(page).toHaveURL(/\/pay/);
-    await expect(page.getByText(coca.name, { exact: true })).toBeVisible();
+    await expect(
+      page.getByLabel('Món trong đơn').getByText(coca.name, { exact: true }),
+    ).toBeVisible();
   });
 
   test('the same button starts another multi scan while the preview stays live', async ({

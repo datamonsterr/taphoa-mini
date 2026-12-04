@@ -29,7 +29,11 @@ import {
   typography,
 } from '@/theme';
 
-import { ProductForm, type ProductValues } from './ProductForm';
+import {
+  ProductForm,
+  type ProductPhoto,
+  type ProductValues,
+} from './ProductForm';
 
 import { barcodeConflict } from './barcodeConflict';
 
@@ -143,8 +147,8 @@ export function EnrollScreen() {
   const [preparing, setPreparing] = useState(
     () => (!!photoUri && !!cropRect) || remoteCrop,
   );
-  const [photos, setPhotos] = useState<string[]>(() =>
-    photoUri && !cropRect ? [photoUri] : [],
+  const [photos, setPhotos] = useState<ProductPhoto[]>(() =>
+    photoUri && !cropRect ? [{ id: newUuid(), uri: photoUri }] : [],
   );
   useEffect(() => {
     let job: Promise<string> | null = null;
@@ -157,7 +161,9 @@ export function EnrollScreen() {
     let cancelled = false;
     job
       .then((uri) => {
-        if (!cancelled) setPhotos((list) => [uri, ...list]);
+        if (cancelled) return;
+        const photo = { id: newUuid(), uri };
+        setPhotos((list) => [photo, ...list]);
       })
       .catch(() => undefined)
       .finally(() => {
@@ -187,7 +193,8 @@ export function EnrollScreen() {
   const openCapture = useCallback(() => setCapturing(true), []);
   const closeCapture = useCallback(() => setCapturing(false), []);
   const onCaptured = useCallback((uri: string) => {
-    setPhotos((list) => (list.length < MAX_PHOTOS ? [...list, uri] : list));
+    const photo = { id: newUuid(), uri };
+    setPhotos((list) => (list.length < MAX_PHOTOS ? [...list, photo] : list));
     setCapturing(false);
   }, []);
 
@@ -199,19 +206,19 @@ export function EnrollScreen() {
       setBarcodeError('');
       try {
         const imageIds: string[] = [];
-        for (const [index, uri] of photos.entries()) {
-          let id = uploaded.get(uri);
+        for (const [index, photo] of photos.entries()) {
+          let id = uploaded.get(photo.id);
           if (!id) {
             const image = await upload.mutateAsync({
               file: {
-                uri,
+                uri: photo.uri,
                 name: `enroll-${index + 1}.jpg`,
                 type: 'image/jpeg',
               },
               purpose: 'enrollment',
             });
             id = image.id;
-            uploaded.set(uri, id);
+            uploaded.set(photo.id, id);
           }
           imageIds.push(id);
         }
@@ -305,7 +312,7 @@ export function EnrollScreen() {
 
   return (
     <ProductForm
-      photos={photos.map((uri) => ({ id: uri, uri }))}
+      photos={photos}
       maxPhotos={MAX_PHOTOS}
       onAddPhoto={openCapture}
       onSave={onSave}

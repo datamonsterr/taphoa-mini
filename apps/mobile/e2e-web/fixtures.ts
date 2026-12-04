@@ -6,6 +6,7 @@ import {
   test as base,
   type Browser,
   type BrowserContext,
+  type ConsoleMessage,
   type Locator,
   type Page,
   type Request,
@@ -508,6 +509,17 @@ export const test = base.extend<Fixtures & Options>({
   consoleGuard: [
     async ({ page }, use) => {
       const problems: string[] = [];
+      const consoleErrors: ConsoleMessage[] = [];
+      const expectedUnavailable = new Set<string>();
+      page.on('response', (response) => {
+        if (
+          response.status() === 503 &&
+          (isBusyScan(response) ||
+            (isCall(response, 'POST', '/v1/voice/tts') &&
+              response.headers()['x-tts-fallback'] === 'device'))
+        )
+          expectedUnavailable.add(response.url());
+      });
       page.on('pageerror', (error) =>
         problems.push(`pageerror: ${error.message}`),
       );
@@ -530,9 +542,19 @@ export const test = base.extend<Fixtures & Options>({
             /Failed to load resource: net::ERR_/.test(message.text())
           )
         )
-          problems.push(`console.error: ${message.text()}`);
+          consoleErrors.push(message);
       });
       await use();
+      for (const message of consoleErrors) {
+        if (
+          expectedUnavailable.has(message.location().url) &&
+          /^Failed to load resource: the server responded with a status of 503\b/.test(
+            message.text(),
+          )
+        )
+          continue;
+        problems.push(`console.error: ${message.text()}`);
+      }
       expect(problems, 'browser errors').toEqual([]);
     },
     { auto: true },
@@ -639,6 +661,14 @@ function isCall(
   return matches(pattern, new URL(response.url()).pathname);
 }
 
+function isBusyScan(response: Response): boolean {
+  return (
+    response.status() === 503 &&
+    response.headers()['retry-after'] !== undefined &&
+    isCall(response, 'POST', '/v1/recognition/scans')
+  );
+}
+
 /** The JSON body the browser reports for this exact request, or undefined. */
 const jsonPostData = (request: Request): unknown => {
   const text = request.postDataBuffer()?.toString('utf8');
@@ -711,9 +741,19 @@ export async function waitForApi<T = any>(
   route: string | RegExp,
   expectedStatus: number | 'ok' = 'ok',
 ): Promise<ApiCall<T>> {
-  const response = await page.waitForResponse((r) => isCall(r, method, route), {
-    timeout: 30_000,
-  });
+  let sawBusyScan = false;
+  const response = await page.waitForResponse(
+    (r) => {
+      if (!isCall(r, method, route)) return false;
+      // createScan retries this response once with the same photo.
+      if (expectedStatus !== 503 && !sawBusyScan && isBusyScan(r)) {
+        sawBusyScan = true;
+        return false;
+      }
+      return true;
+    },
+    { timeout: 30_000 },
+  );
   const call = await describeCall<T>(response);
   if (expectedStatus === 'ok')
     expect(

@@ -6,7 +6,7 @@ pub const VOTES_PER_PRODUCT: usize = 3;
 pub const DEFAULT_EMBED_KNN: usize = 20;
 pub const KNN_OVERFETCH: usize = 8;
 pub const KNN_OVERFETCH_FLOOR: usize = 32;
-pub const MAX_PRODUCT_REFERENCE_VECTORS: usize = 8 * 2 * 7;
+pub const MAX_PRODUCT_REFERENCE_VECTORS: usize = crate::catalog::model::MAX_IMAGES * 2 * 7;
 
 pub fn embed_knn() -> usize {
     std::env::var("EMBED_KNN")
@@ -385,7 +385,7 @@ mod tests {
     #[test]
     fn overfetch_reserves_capacity_for_distinct_augmented_products() {
         let (fetch, votes) = search_limits(5, DEFAULT_EMBED_KNN);
-        assert!(fetch >= 5 * 112);
+        assert!(fetch >= 5 * 210);
         assert_eq!(votes, 20);
         assert_eq!(search_limits(10, 7).1, 30);
     }

@@ -374,7 +374,9 @@ async fn index_product(w: &World, id: Uuid) {
 #[ignore = "requires DATABASE_URL"]
 async fn quick_enroll_reference_validation() {
     let w = world().await;
-    let refs = references(&w, 9, "validation").await;
+    let refs = references(&w, 3, "validation").await;
+    let mut overflow = refs.clone();
+    overflow.resize(16, refs[0].clone());
     for (body, status, code) in [
         (
             json!({"references": &refs[..2]}),
@@ -382,7 +384,7 @@ async fn quick_enroll_reference_validation() {
             "validation_failed",
         ),
         (
-            json!({"references": refs}),
+            json!({"references": overflow}),
             StatusCode::CONFLICT,
             "image_limit",
         ),
@@ -584,15 +586,15 @@ async fn quick_enroll_pending_persistence_worker_and_duplicate_semantics() {
     assert_eq!(forced["index_status"], "pending");
 }
 
-/// Video keyframes (epic #437) ride the 3..8 `references` payload. Eight references
+/// Video keyframes ride the `references` payload. All 15 references
 /// must all be stored in order, all be embedded by the index job (crop and cutout each),
 /// feed one prototype, and be searchable: the last frame identifies the product even
 /// though only the first reference is embedded while the request is handled.
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
-async fn quick_enroll_eight_video_references_are_all_indexed_and_identifiable() {
+async fn quick_enroll_fifteen_video_references_are_all_indexed_and_identifiable() {
     let w = world().await;
-    let refs = references(&w, 8, "video").await;
+    let refs = references(&w, 15, "video").await;
     let id = Uuid::now_v7();
     let p = ok(
         &w.app,
@@ -605,7 +607,7 @@ async fn quick_enroll_eight_video_references_are_all_indexed_and_identifiable() 
     )
     .await;
     assert_eq!(p["index_status"], "pending");
-    assert_eq!(p["images"].as_array().unwrap().len(), 8);
+    assert_eq!(p["images"].as_array().unwrap().len(), 15);
     let pool = w.state.postgres.as_ref().unwrap();
     let positions: Vec<i16> = sqlx::query_scalar(
         "SELECT position FROM product_images WHERE product_id=$1 ORDER BY position",
@@ -614,7 +616,7 @@ async fn quick_enroll_eight_video_references_are_all_indexed_and_identifiable() 
     .fetch_all(pool)
     .await
     .unwrap();
-    assert_eq!(positions, (0..8).collect::<Vec<i16>>());
+    assert_eq!(positions, (0..15).collect::<Vec<i16>>());
     // Request handling embeds only the first reference for the duplicate check.
     assert_eq!(
         count(
@@ -634,7 +636,7 @@ async fn quick_enroll_eight_video_references_are_all_indexed_and_identifiable() 
             id
         )
         .await,
-        16,
+        30,
         "one crop and one cutout embedding per reference"
     );
     assert_eq!(
@@ -644,7 +646,7 @@ async fn quick_enroll_eight_video_references_are_all_indexed_and_identifiable() 
             id
         )
         .await,
-        8
+        15
     );
     assert_eq!(
         count(
@@ -653,14 +655,14 @@ async fn quick_enroll_eight_video_references_are_all_indexed_and_identifiable() 
             id
         )
         .await,
-        8
+        15
     );
 
     // Identify: a later frame (never the one embedded at enroll time) finds the product.
-    // The new request's first cutout has the same bytes as frame 8's cutout.
+    // The new request's first cutout has the same bytes as frame 15's cutout.
     let probe = json!([
         {"image_id": upload(&w, &w.lead, "probe-photo-0").await,
-         "cutout_image_id": upload(&w, &w.lead, "video-cutout-7").await,
+         "cutout_image_id": upload(&w, &w.lead, "video-cutout-14").await,
          "bbox": [0.0, 0.0, 2.0, 2.0]},
         {"image_id": upload(&w, &w.lead, "probe-photo-1").await,
          "cutout_image_id": upload(&w, &w.lead, "probe-cutout-1").await,
@@ -1419,11 +1421,30 @@ async fn create_product_happy_authz_validation_idempotency_events() {
         "unauthorized",
     )
     .await;
-    // validation: no images, 6 images, negative price, unknown image
-    let six: Vec<_> = (0..6).map(|_| Uuid::now_v7().to_string()).collect();
+    let mut images = Vec::new();
+    for position in 0..15 {
+        images.push(upload(&w, &w.lead, &format!("angle-{position}")).await);
+    }
+    let created = ok(
+        &w.app,
+        "POST",
+        "/v1/products",
+        "/v1/products",
+        &w.lead,
+        json!({"id": Uuid::now_v7(), "price": 1, "image_ids": images, "force_new": true}),
+        StatusCode::CREATED,
+    )
+    .await;
+    let stored = created["images"].as_array().unwrap();
+    assert_eq!(stored.len(), 15);
+    for (position, (image, id)) in stored.iter().zip(&images).enumerate() {
+        assert_eq!(image["image_id"], *id);
+        assert_eq!(image["position"], position);
+    }
+    images.push(Uuid::now_v7().to_string());
     for bad in [
         json!({"id": Uuid::now_v7(), "price": 1, "image_ids": []}),
-        json!({"id": Uuid::now_v7(), "price": 1, "image_ids": six}),
+        json!({"id": Uuid::now_v7(), "price": 1, "image_ids": images}),
         json!({"id": Uuid::now_v7(), "price": -1, "image_ids": [img2]}),
     ] {
         let (status, v) = call(&w.app, "POST", "/v1/products", Some(&w.lead), bad).await;
@@ -2168,7 +2189,7 @@ async fn product_images_add_remove_limits() {
     let base = format!("/v1/products/{pid}/images");
     let first = p["images"][0]["image_id"].as_str().unwrap().to_string();
     let mut added = vec![];
-    for i in 1..8 {
+    for i in 1..15 {
         let img = upload(&w, &w.lead, &format!("pepsi{i}")).await;
         let created = ok(
             &w.app,
@@ -2191,15 +2212,15 @@ async fn product_images_add_remove_limits() {
             pid.parse().unwrap()
         )
         .await,
-        8
+        15
     );
-    let ninth = upload(&w, &w.lead, "pepsi8").await;
+    let overflow = upload(&w, &w.lead, "pepsi15").await;
     expect_code(
         &w.app,
         "POST",
         &base,
         Some(&w.lead),
-        json!({"image_id": ninth}),
+        json!({"image_id": overflow}),
         StatusCode::CONFLICT,
         "image_limit",
     )
@@ -2209,7 +2230,7 @@ async fn product_images_add_remove_limits() {
         "POST",
         &base,
         Some(&w.seller),
-        json!({"image_id": ninth}),
+        json!({"image_id": overflow}),
         StatusCode::FORBIDDEN,
         "forbidden",
     )
@@ -2241,7 +2262,7 @@ async fn product_images_add_remove_limits() {
             pid.parse().unwrap()
         )
         .await,
-        7
+        14
     );
     for img in &added[1..] {
         ok(

@@ -22,9 +22,14 @@ use serde_json::json;
 use sqlx::PgPool;
 use std::{
     collections::{HashMap, HashSet},
+    sync::Arc,
     time::{Duration, Instant},
 };
-use taphoa_recognition::{Embedder, Segmenter, crop::cutout, work::WorkControl};
+use taphoa_recognition::{
+    Embedder, Segmenter,
+    crop::{crop_with_padding, cutout},
+    work::WorkControl,
+};
 use uuid::Uuid;
 
 /// Public segmenter id recorded on scans while phase one runs MobileSAM.
@@ -32,6 +37,7 @@ pub(crate) const SCAN_SEGMENTER: &str = "mobilesam-onnx@1";
 /// Remaining fraction of every crop edge grown before embedding (architecture 5.3).
 pub(crate) const CROP_PADDING: f32 = 0.08;
 pub(crate) const MAX_EXTRA_VIEWS_PER_SCAN: usize = 4;
+const LEGACY_LOOKUP_BUDGET: Duration = Duration::from_millis(900);
 const PERSIST_RESERVE_MS: u64 = 250;
 const THUMBNAIL_QUALITY: u8 = 80;
 const THUMBNAIL_MAX_SIDE: u32 = 256;
@@ -100,7 +106,7 @@ pub(crate) struct BlockedDetection {
 }
 
 pub(crate) struct BlockingResult {
-    pub image: RgbImage,
+    pub image: Arc<RgbImage>,
     pub detections: Vec<BlockedDetection>,
     pub segment_ms: f64,
     pub embed_ms: f64,
@@ -188,7 +194,7 @@ pub(crate) fn block_pipeline(
     drop(crops);
     let embed_ms = started_embed.elapsed().as_secs_f64() * 1000.0;
     Ok(BlockingResult {
-        image: decoded,
+        image: Arc::new(decoded),
         detections: std::iter::zip(segments, std::iter::zip(vectors, thumbnails))
             .map(
                 |((segment, mask), (embedding, thumbnail))| BlockedDetection {
@@ -229,9 +235,128 @@ fn partial_view_deadline(
     (deadline > now).then_some(deadline)
 }
 
+/// Legacy catalog vectors include background. Try the padded rectangle for uncertain
+/// proposals, retaining masked evidence as competition and leaving clear matches alone.
+pub(crate) async fn resolve_legacy_matches(
+    work: &BlockingResult,
+    search: &mut ScanSearch,
+    store_id: Uuid,
+    embedder: ModelLease<dyn Embedder>,
+    state: &AppState,
+    purpose: ScanPurpose,
+    limit: usize,
+) {
+    let (Some(index), Some(pool)) = (&state.vector_index, &state.postgres) else {
+        return;
+    };
+    let config = state.recognition;
+    let matched = |hits: &[VectorHit]| {
+        config.classify_candidate(
+            hits.first().map(|hit| hit.similarity),
+            hits.get(1).map(|hit| hit.similarity),
+            purpose == ScanPurpose::Enrollment,
+            None,
+        ) == MatchClass::Matched
+    };
+    let mut pending: Vec<_> = work
+        .detections
+        .iter()
+        .zip(&search.hits)
+        .enumerate()
+        .filter(|(_, (_, hits))| !hits.is_empty() && !matched(hits))
+        .map(|(position, (detection, _))| (position, detection.area, detection.bbox))
+        .collect();
+    if pending.is_empty() {
+        return;
+    }
+    pending.sort_by_key(|&(_, area, _)| std::cmp::Reverse(area));
+    pending.truncate(MAX_EXTRA_VIEWS_PER_SCAN);
+    let Some(deadline) = partial_view_deadline(
+        Instant::now(),
+        LEGACY_LOOKUP_BUDGET,
+        crate::inference::current_deadline(),
+    ) else {
+        return;
+    };
+    let Ok(permit) = state.inference_slots.clone().try_acquire_owned() else {
+        return;
+    };
+    let permit = crate::inference::admit(permit);
+    let model = embedder.model().to_owned();
+    let image = work.image.clone();
+    let control = WorkControl::new(deadline);
+    let task = crate::inference::spawn_blocking(move || {
+        let _permit = permit;
+        let (positions, crops): (Vec<_>, Vec<_>) = pending
+            .into_iter()
+            .take_while(|_| control.check().is_ok())
+            .filter_map(|(position, _, bbox)| {
+                crop_with_padding(&image, bbox, CROP_PADDING).map(|crop| (position, crop))
+            })
+            .unzip();
+        let vectors = embedder.embed_crops_with_control(&crops, &control).ok()?;
+        (positions.len() == vectors.len()).then_some((positions, vectors))
+    });
+    let result = tokio::time::timeout_at(deadline.into(), async {
+        let (positions, vectors) = task.await.ok()??;
+        let queries: Vec<_> = vectors.iter().map(Vec::as_slice).collect();
+        let legacy = index
+            .search_for_scan(pool, store_id, &model, &queries, limit)
+            .await
+            .ok()?;
+        Some((positions, legacy))
+    })
+    .await;
+    let Ok(Some((positions, legacy))) = result else {
+        return;
+    };
+    if search.catalog.epoch != legacy.catalog.epoch {
+        return;
+    }
+    for (position, legacy_hits) in positions.into_iter().zip(legacy.hits) {
+        if !matched(&legacy_hits) {
+            continue;
+        }
+        let primary = &mut search.hits[position];
+        let mut combined = primary.clone();
+        for legacy in legacy_hits {
+            if let Some(hit) = combined
+                .iter_mut()
+                .find(|hit| hit.product_id == legacy.product_id)
+            {
+                hit.similarity = hit.similarity.max(legacy.similarity);
+            } else {
+                combined.push(legacy);
+            }
+        }
+        combined.sort_unstable_by(|a, b| {
+            b.similarity
+                .total_cmp(&a.similarity)
+                .then_with(|| a.product_id.cmp(&b.product_id))
+        });
+        if matched(&combined) {
+            combined.truncate(limit);
+            *primary = combined;
+        }
+    }
+    let existing: HashSet<_> = search
+        .catalog
+        .products
+        .iter()
+        .map(|product| product.id)
+        .collect();
+    search.catalog.products.extend(
+        legacy
+            .catalog
+            .products
+            .into_iter()
+            .filter(|product| !existing.contains(&product.id)),
+    );
+}
+
 /// Optional checkout refinement. Only SKUs supported by the padded view can gain score.
 pub(crate) async fn refine_partial_views(
-    image: RgbImage,
+    image: Arc<RgbImage>,
     detections: &[BlockedDetection],
     hits: &mut [Vec<VectorHit>],
     store_id: Uuid,
@@ -1592,7 +1717,7 @@ mod tests {
         ];
 
         refine_partial_views(
-            RgbImage::new(100, 100),
+            Arc::new(RgbImage::new(100, 100)),
             &detections,
             &mut hits,
             store_id,
@@ -1642,7 +1767,7 @@ mod tests {
         let mut hits = original.clone();
 
         refine_partial_views(
-            RgbImage::new(100, 100),
+            Arc::new(RgbImage::new(100, 100)),
             &detections,
             &mut hits,
             store_id,
