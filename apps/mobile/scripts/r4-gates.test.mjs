@@ -128,13 +128,24 @@ test('C1 rejects 6 valid video samples plus 4 fallback enrolls', () => {
   assert.equal(mixed[0].pass, false);
 });
 
-test('C1 ignores video samples outside the 3..8 keyframe range', () => {
+test('C1 accepts 3..15 keyframes and ignores video samples outside that range', () => {
+  const inRange = gates({
+    enroll: Array(10).fill(5000),
+    video: [
+      ...Array.from({ length: 8 }, () => validVideoSample(5000, 6)),
+      validVideoSample(5000, 3),
+      validVideoSample(5000, 15),
+    ],
+    scan: [],
+  });
+  assert.equal(inRange[0].pass, true);
+
   const outOfRange = gates({
     enroll: Array(12).fill(5000),
     video: [
       ...Array.from({ length: 9 }, () => validVideoSample(5000, 6)),
       validVideoSample(5000, 2),
-      validVideoSample(5000, 9),
+      validVideoSample(5000, 16),
     ],
     scan: [],
   });

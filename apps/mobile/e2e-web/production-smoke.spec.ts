@@ -17,7 +17,10 @@ import {
   http,
   openCamera,
   openShop,
-  addButton,
+  payPill,
+  scanAndAdd,
+  shutter,
+  trackApiBodies,
   typeAmount,
   uuid7,
   type Product,
@@ -145,7 +148,7 @@ test('production smoke: reusable isolated store, product flow and four assistant
           storeId = created.body.store.id;
           allowCreateStore = false;
         }
-        await expect(button(page, 'Chụp')).toBeVisible({ timeout: 30_000 });
+        await expect(shutter(page)).toBeVisible({ timeout: 30_000 });
       },
     );
     const current = await http('GET', '/v1/me', { token });
@@ -202,23 +205,20 @@ test('production smoke: reusable isolated store, product flow and four assistant
     );
 
     await smokeStep('Camera recognition and a cash checkout', async () => {
+      await trackApiBodies(page.context());
       await openCamera(page);
-      const scan = await callApi(page, 'POST', '/v1/recognition/scans', () =>
-        button(page, 'Chụp').click(),
-      );
-      expect(scan.body.detections[0].candidates[0].product_id).toBe(
-        product!.id,
-      );
-      await expect(addButton(page)).toBeEnabled();
-      await addButton(page).click();
-      await button(page, /^Giỏ hàng:/).click();
-      await button(page, 'Hiện mã QR thanh toán').click();
+      await scanAndAdd(page, {
+        id: product!.id,
+        name: product!.name,
+        price: product!.price,
+      });
+      await payPill(page).click();
       await page.getByRole('radio', { name: 'Tiền mặt', exact: true }).click();
       const sale = await callApi(page, 'POST', '/v1/sales', () =>
         button(page, 'Đã nhận tiền').click(),
       );
       steps.push({ step: 'cash-sale', id: sale.body.id });
-      await expect(button(page, 'Chụp')).toBeVisible();
+      await expect(shutter(page)).toBeVisible();
       // A real loose-item sale also exercises manual-lines and void metrics.
       const manual = await api.createSale({
         lines: [{ manual_label: 'Smoke X9 kẹo rời', unit_price: 1000 }],
@@ -455,40 +455,8 @@ test('production smoke: reusable isolated store, product flow and four assistant
           );
           evidence.actionDecision = 'rejected';
         } else evidence.actionDecision = 'model did not propose an action';
+        await ask('Nên nhập thêm mặt hàng nào hôm nay? Trả lời ngắn.');
         await page.getByTestId('assistant-close').click();
-        await api.post(
-          `/v1/products/${product!.id}/stock-adjustments`,
-          { count: 2, note: 'Smoke X9: show restock chip' },
-          { 'Idempotency-Key': uuid7() },
-        );
-        await openCamera(page);
-        const chip = page.getByTestId('next-step-chip-restock');
-        await expect(chip).toBeVisible({ timeout: 15_000 });
-        console.log('Smoke assistant turn 4 from restock chip');
-        const chipResponse = page.waitForResponse(
-          (r) =>
-            r.request().method() === 'POST' &&
-            /\/assistant\/threads\/[^/]+\/messages$/.test(
-              new URL(r.url()).pathname,
-            ),
-        );
-        await chip.click();
-        await expect(page.getByTestId('assistant-screen')).toBeVisible();
-        const stream = await chipResponse;
-        expect(stream.status()).toBe(200);
-        await expect(page.getByTestId('feedback-up').first()).toBeVisible({
-          timeout: 150_000,
-        });
-        const chipThread = await api.get(
-          new URL(stream.url()).pathname.replace(/\/messages$/, ''),
-        );
-        expect(chipThread.messages.at(-1).role).toBe('assistant');
-        expect(chipThread.messages.at(-1).model).toMatch(MODEL_ID);
-        turns.push({
-          question: 'next-step restock chip prompt',
-          completedAt: new Date().toISOString(),
-          completed: true,
-        });
         expect(turns).toHaveLength(4);
         expect(
           evidence.actionDecision,

@@ -12,6 +12,7 @@ import {
   type Response,
 } from '@playwright/test';
 
+import type { Scan } from '../src/lib/api/types';
 import { formatVnd } from '../src/lib/format';
 import {
   createClerkUser,
@@ -357,8 +358,7 @@ type Options = {
 const apiOfPage = new WeakMap<Page, Api>();
 
 /** The shop home: only a signed-in member with a store sees it. */
-export const shopHome = (page: Page) =>
-  page.getByRole('button', { name: 'Chụp', exact: true });
+export const shopHome = (page: Page) => page.getByTestId('live-camera-screen');
 
 /** The screen of a signed-in user without a store. */
 export const welcomeScreen = (page: Page) =>
@@ -842,15 +842,9 @@ export async function goOffline(page: Page) {
   await page.context().setOffline(true);
 }
 
-export const shutter = (page: Page) => button(page, 'Chụp');
-export const enrollTag = (page: Page) => button(page, 'Thêm vào kho với giá');
-export const reshoot = (page: Page) => button(page, 'Chụp lại');
-export const addButton = (page: Page) =>
-  page.getByRole('button', { name: /^Thêm (vào|tất cả vào) giỏ$/ });
-export const cartPill = (page: Page) =>
-  page.getByRole('button', { name: /^Giỏ hàng/ });
-export const detectionBoxes = (page: Page) =>
-  page.getByRole('button', { name: /, (đã chọn|bỏ chọn|chưa có trong kho)$/ });
+export const shutter = (page: Page) => button(page, 'Chụp để quét');
+export const cartPill = (page: Page) => button(page, /^Giỏ hàng:/);
+export const payPill = (page: Page) => button(page, /^Thanh toán, \d+ món,/);
 
 /** Waits until a <video> in the scope plays the fake webcam. */
 export async function expectLiveVideo(scope: Page | Locator) {
@@ -865,12 +859,39 @@ export async function expectLiveVideo(scope: Page | Locator) {
     .toBe(true);
 }
 
-/** Opens the camera home and waits for the live preview: the shutter enables once the camera is ready. */
-export async function openCamera(page: Page) {
-  await page.goto('/');
-  await hydrate(page, button(page, 'Chụp'));
-  await expect(button(page, 'Chụp')).toBeEnabled();
-  await expectLiveVideo(page);
+/** Opens camera home and waits for the camera to accept input. */
+export async function openCamera(page: Page, path: '/' | `/?${string}` = '/') {
+  await page.goto(path);
+  await hydrate(page, shopHome(page));
+  await expect(shutter(page)).toBeEnabled();
+  await expectLiveVideo(page.getByTestId('live-camera-finder'));
+}
+
+export async function swipeToShop(page: Page) {
+  const finder = page.getByTestId('live-camera-finder');
+  await expect(finder).toBeVisible();
+  const bounds = (await finder.boundingBox())!;
+  const x = bounds.x + bounds.width / 2;
+  await page.mouse.move(x, bounds.y + bounds.height * 0.48);
+  await page.mouse.down();
+  await page.mouse.move(x, bounds.y + bounds.height * 0.16, { steps: 12 });
+  await page.mouse.up();
+  await expect(page).toHaveURL(/\/inventory/);
+}
+
+/** Hold until the enrollment guide appears. Releasing ends voice input while capture continues. */
+export async function startGuidedEnrollment(page: Page) {
+  const record = shutter(page);
+  await expect(record).toBeEnabled();
+  await record.hover();
+  await page.mouse.down();
+  try {
+    await expect(
+      page.getByRole('progressbar', { name: 'Tiến độ chụp các góc' }),
+    ).toHaveAttribute('aria-valuemax', '15');
+  } finally {
+    await page.mouse.up();
+  }
 }
 
 /**
@@ -919,48 +940,33 @@ export const callInference = <T = any>(
   withScanSlot(() => callApi<T>(page, method, route, action, expectedStatus));
 
 /**
- * Taps the shutter: the photo is uploaded to the real recognition pipeline (SAM + DINO), and the
- * frozen result shows. Returns the POST /v1/recognition/scans call.
+ * Taps the scan button and waits for the camera to be ready again after the real multi scan.
+ * Returns the POST /v1/recognition/scans call.
  */
-export async function shoot(page: Page, mode: 'single' | 'multi' = 'single') {
+export async function shoot(page: Page) {
   const call = await withScanSlot(() =>
-    callApi(page, 'POST', '/v1/recognition/scans', () => shutter(page).click()),
+    callApi<Scan>(page, 'POST', '/v1/recognition/scans', () =>
+      shutter(page).click(),
+    ),
   );
   expect(call.requestBody.multipart).toMatchObject({
-    mode,
+    mode: 'multi',
     purpose: 'checkout',
     image: { type: expect.stringMatching(/^image\/(jpeg|png)$/) },
   });
-  await expect(reshoot(page)).toBeVisible();
-  await expect(detectionBoxes(page).first()).toBeVisible();
+  await expect(shutter(page)).toBeEnabled();
   return call;
 }
-
-/** After enrolling the camera may still show the frozen photo: shoot again until it is live. */
-export async function backToLive(page: Page) {
-  await expect(reshoot(page).or(shutter(page))).toBeVisible();
-  if (await reshoot(page).isVisible()) await reshoot(page).click();
-  await expect(shutter(page)).toBeEnabled();
-}
-
-/** The "?" pill of an unknown detection. */
-export const unknownPill = (page: Page) =>
-  button(page, 'Chưa có trong kho, nhập giá');
-
-/** The price pill of a matched detection: "<name> <price>, xem món khác". */
-export const pricePill = (page: Page) =>
-  page.getByRole('button', { name: /xem món khác$/ });
 
 /** The enroll sheet's save button. */
 export const saveProduct = (page: Page) =>
   button(page, 'Lưu vào kho và thêm vào giỏ');
 
-/** Names and prices the product being enrolled; waits for the cut-out photo first. */
+/** Names and prices the product after the enrollment photo loads. */
 export async function fillEnroll(
   page: Page,
   product: { name?: string; price: number },
 ) {
-  // the crop is cut in the browser before the photo shows: wait for it
   await expect(page.getByText('1/5')).toBeVisible();
   if (product.name)
     await page
@@ -992,22 +998,6 @@ export async function saveEnroll(page: Page, photos = 1) {
   return { images, product };
 }
 
-/**
- * Enrolls the product on the photo: shoot (unknown), open enroll from the "?" pill, name and
- * price it on the keypad, save. Back on the camera with the product in the cart.
- */
-export async function enrollFromCamera(
-  page: Page,
-  product: { name: string; price: number },
-) {
-  const scan = await shoot(page);
-  await unknownPill(page).click();
-  await expect(page).toHaveURL(/\/enroll/);
-  await fillEnroll(page, product);
-  const saved = await saveEnroll(page);
-  return { scan, ...saved };
-}
-
 /** The product the fake camera shows, seeded through the API: a scan of it is a match. */
 export async function seedScannableProduct(
   api: Api,
@@ -1018,75 +1008,30 @@ export async function seedScannableProduct(
   return created;
 }
 
-/** Accept one real point-prompted photo of the red pack in product.mjpeg. */
-export async function acceptQuickAngle(page: Page) {
-  await expectLiveVideo(page);
-  const uploaded = await callApi(page, 'POST', '/v1/images', () =>
-    shutter(page).click(),
-  );
-  expect(uploaded.requestBody.multipart.purpose).toBe('enrollment');
-  const canvas = page.getByTestId('point-overlay-canvas');
-  await expect(canvas).toBeEnabled();
-  await expect(button(page, 'Tiếp')).toBeDisabled();
-  // The 4:3 fixture has a small logo at its centre. Tap the pack's upper red panel,
-  // accounting for the contained photo's letterboxing, so SAM selects the product.
-  const bounds = (await canvas.boundingBox())!;
-  const photoHeight = Math.min(bounds.width / 4, bounds.height / 3) * 3;
-  const segmented = await callInference(
-    page,
-    'POST',
-    '/v1/segment/points',
-    () =>
-      canvas.click({
-        position: {
-          x: bounds.width / 2,
-          y: bounds.height / 2 - photoHeight / 4,
-        },
-      }),
-  );
-  expect(segmented.requestBody).toMatchObject({
-    image_id: uploaded.body.id,
-    points: [{ x: expect.any(Number), y: expect.any(Number), label: 1 }],
-  });
-  expect(segmented.body.mask.png_base64).toBeTruthy();
-  await expect(page.getByTestId('point-overlay-mask')).toBeVisible();
-  await expect(button(page, 'Tiếp')).toBeEnabled();
-  await button(page, 'Tiếp').click();
-  await expect(canvas).toHaveCount(0);
-  return {
-    image_id: uploaded.body.id,
-    cutout_image_id: segmented.body.cutout_image_id,
-    bbox: segmented.body.bbox,
-  };
-}
-
 /**
- * Shoot, check the server matched the seeded product, tap + : the line is in the cart.
- * Returns the scan call.
+ * Scans a seeded product and verifies the match was added to the live cart automatically.
  */
 export async function scanAndAdd(
   page: Page,
   product: { id: string; name: string; price: number },
 ) {
   const scan = await shoot(page);
-  const detection = scan.body.detections[0];
-  expect(detection.match).toBe('matched');
-  expect(detection.candidates[0].product_id).toBe(product.id);
-  await expect(pricePill(page)).toHaveAccessibleName(
-    `${product.name} ${formatVnd(product.price)}, xem món khác`,
+  const detection = scan.body.detections.find(
+    (item) =>
+      item.match === 'matched' && item.candidates[0]?.product_id === product.id,
   );
-  await addButton(page).click();
-  // X5: a single confirmed scan with empty cart opens Pay directly with cash.
-  // When Pay opens, return to camera so callers have the item in the cart on the live camera.
-  const back = page.getByRole('button', { name: 'Quay lại giỏ hàng' });
-  await Promise.race([
-    back.waitFor({ state: 'visible', timeout: 3000 }).then(async () => {
-      await back.click();
-    }),
-    shutter(page).waitFor({ state: 'visible', timeout: 3000 }),
-  ]).catch(() => {});
-  await expect(shutter(page)).toBeVisible();
-  return scan;
+  expect(detection?.match).toBe('matched');
+  expect(detection?.candidates[0]).toMatchObject({
+    name: product.name,
+    price: product.price,
+  });
+  await expect(
+    page
+      .getByTestId('live-camera-cart')
+      .getByText(product.name, { exact: true }),
+  ).toBeVisible();
+  await expect(payPill(page)).toBeVisible();
+  return { ...scan, detection: detection! };
 }
 
 /** The day's report as the server computed it, against the stat tiles on the dashboard. */

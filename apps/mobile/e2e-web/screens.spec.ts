@@ -6,7 +6,6 @@ import {
   cartPill,
   createNewcomer,
   expect,
-  fillEnroll,
   formatVnd,
   goOffline,
   goShop,
@@ -14,18 +13,19 @@ import {
   keypad,
   openCamera,
   openShop,
-  pricePill,
+  payPill,
   scanAndAdd,
   seedScannableProduct,
   seedTradingDay,
   shoot,
   signInAs,
   signInScreen,
+  startGuidedEnrollment,
   test,
   typeAmount,
-  unknownPill,
   uuid7,
   welcomeScreen,
+  withScanSlot,
 } from './fixtures';
 
 /**
@@ -70,43 +70,48 @@ test.describe('board screenshots', () => {
     await capture(page, testInfo, 'Main');
   });
 
-  test('Match: one item recognised', async ({ page, store }, testInfo) => {
-    await seedScannableProduct(store.api);
-    await openCamera(page);
-    await shoot(page);
-    await expect(pricePill(page)).toBeVisible();
-    await capture(page, testInfo, 'Match');
-  });
-
-  test('Multi: every detection boxed', async ({ page, store }, testInfo) => {
-    await seedScannableProduct(store.api);
-    await openCamera(page);
-    await button(page, 'Nhiều món').click();
-    await shoot(page, 'multi');
-    await capture(page, testInfo, 'Multi');
-  });
-
-  test('Unknown: nothing in the catalog matches', async ({
+  test('Match: recognised item in the live cart', async ({
     page,
+    store,
   }, testInfo) => {
-    await openCamera(page);
-    await shoot(page);
-    await expect(unknownPill(page)).toBeVisible();
-    await capture(page, testInfo, 'Unknown');
-  });
-
-  test('Enroll: price a new product', async ({ page }, testInfo) => {
-    await openCamera(page);
-    await shoot(page);
-    await unknownPill(page).click();
-    await fillEnroll(page, { name: 'Kẹo dừa', price: 15_000 });
-    await capture(page, testInfo, 'Enroll');
-  });
-
-  test('Cart: lines and QR button', async ({ page, store }, testInfo) => {
     const coca = await seedScannableProduct(store.api);
     await openCamera(page);
     await scanAndAdd(page, coca);
+    await expect(payPill(page)).toBeVisible();
+    await capture(page, testInfo, 'Match');
+  });
+
+  test('Unknown: the live cart stays empty', async ({ page }, testInfo) => {
+    await openCamera(page);
+    const scan = await shoot(page);
+    expect(scan.body.detections).toEqual(
+      expect.arrayContaining([expect.objectContaining({ match: 'unknown' })]),
+    );
+    await expect(payPill(page)).toHaveCount(0);
+    await capture(page, testInfo, 'Unknown');
+  });
+
+  test('Enroll: price a new product after guided capture', async ({
+    page,
+  }, testInfo) => {
+    await openCamera(page);
+    const sheet = page.getByTestId('quick-enroll-sheet');
+    await withScanSlot(async () => {
+      await startGuidedEnrollment(page);
+      await expect(sheet).toBeVisible({ timeout: 20_000 });
+      await sheet
+        .getByRole('textbox', { name: 'Tên (không bắt buộc)' })
+        .fill('Kẹo dừa');
+      await typeAmount(sheet, 15_000);
+      await capture(page, testInfo, 'Enroll');
+      await button(sheet, 'Đóng').click();
+    });
+  });
+
+  test('Cart: lines and QR button', async ({ page, store }, testInfo) => {
+    const coca = await store.api.createProduct(COCA);
+    await openShop(page, '/inventory');
+    await button(page, `Thêm ${coca.name} vào giỏ`).click();
     await cartPill(page).click();
     await button(page, 'Thêm một').click();
     await expect(page.getByLabel('Số lượng 2')).toBeVisible();
@@ -118,8 +123,7 @@ test.describe('board screenshots', () => {
     const coca = await seedScannableProduct(store.api);
     await openCamera(page);
     await scanAndAdd(page, coca);
-    await cartPill(page).click();
-    await button(page, 'Hiện mã QR thanh toán').click();
+    await payPill(page).click();
     await expect(
       page.getByRole('img', { name: /Mã VietQR/ }).locator('svg'),
     ).toBeVisible();

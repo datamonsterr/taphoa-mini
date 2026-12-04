@@ -8,20 +8,24 @@ appId: com.datamonsterr.taphoamini
     env:
       STORE_NAME: 'Tạp hóa Kho'
       OWNER_NAME: 'Cô Ba'
-- tapOn: 'Vuốt lên: cửa hàng'
+- swipe:
+    start: '50%,48%'
+    end: '50%,16%'
 - extendedWaitUntil:
     visible: 'Chưa có sản phẩm'
     timeout: 20000
 - takeScreenshot: inventory-01-empty
 - tapOn: 'Mở camera'
 - extendedWaitUntil:
-    visible: 'Chụp'
+    visible: '(Chụp để quét|Bắt đầu quét trực tiếp)'
     timeout: 20000
 - runFlow:
     file: subflows/enroll-product.yaml
     env:
       PRODUCT_NAME: 'Kẹo dừa'
-- tapOn: 'Vuốt lên: cửa hàng'
+- swipe:
+    start: '50%,48%'
+    end: '50%,16%'
 - extendedWaitUntil:
     visible: 'Kẹo dừa, 15.000đ'
     timeout: 20000

@@ -4,13 +4,12 @@ import { join } from 'node:path';
 import type { Page } from '@playwright/test';
 
 import {
-  addButton,
   button,
-  cartPill,
   expect,
   goShop,
   openCamera,
   openShop,
+  payPill,
   seedScannableProduct,
   shutter,
   test,
@@ -152,10 +151,8 @@ function frameStats(stamps: number[]): Frames {
   };
 }
 
-const box =
-  '[aria-label$=", đã chọn"],[aria-label$=", bỏ chọn"],[aria-label$=", chưa có trong kho"]';
-const pillLabel = (page: Page) => cartPill(page).getAttribute('aria-label');
-/** Grid tiles are named "<name>, <price>"; the camera's cart pill ("Giỏ hàng: ...đ") is not one. */
+const paySelector = '[role="button"][aria-label^="Thanh toán,"]';
+/** Grid tiles are named "<name>, <price>"; the inventory cart pill has its own label. */
 const tiles = '[role="button"][aria-label$="đ"]:not([aria-label^="Giỏ hàng"])';
 /** The tab is selected and its screen's own heading is laid out (inactive screens stay mounted). */
 const tabShown = (tab: string, screenHeading: string) =>
@@ -225,56 +222,20 @@ async function runFlow(page: Page, cpuRate: number, shop: Shop): Promise<Run> {
   }
   // Let hydration, the font swap and the video start settle so they do not leak into the samples.
   await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 500)));
-  // X5: the first item of an empty cart opens Pay instead of updating the pill. Put one item in
-  // the cart (unmeasured) and come back, so the measured adds below each change the pill.
-  if ((await pillLabel(page)) === 'Giỏ hàng trống') {
-    await shutter(page).click();
-    await expect(page.locator(box).first()).toBeVisible();
-    await addButton(page).click();
-    await expect(page).toHaveURL(/\/pay/);
-    await page.getByRole('button', { name: 'Quay lại giỏ hàng' }).click();
-    await expect(cartPill(page)).not.toHaveAccessibleName('Giỏ hàng trống');
-  }
   const rec = new Recorder(page);
 
-  for (const index of [1, 2]) {
+  for (const count of [1, 2]) {
     await rec.measure(
-      'scan-single',
+      'scan-multi',
       () => shutter(page).click(),
-      `!!document.querySelector('${box}')`,
+      `document.querySelector('${paySelector}')?.getAttribute('aria-label')?.startsWith('Thanh toán, ${count} món,')`,
     );
-    const before = await pillLabel(page);
-    await rec.measure(
-      'add-to-cart',
-      () => addButton(page).click(),
-      `document.querySelector('[aria-label^="Giỏ hàng"]')?.getAttribute('aria-label') !== ${JSON.stringify(before)}`,
-    );
-    expect(await pillLabel(page), `add ${index}`).not.toBe(before);
   }
-
-  await rec.measure(
-    'mode-toggle',
-    () => button(page, 'Nhiều món').click(),
-    `!!document.querySelector('[aria-label="Nhiều món"][aria-selected="true"]')`,
-    { frames: true },
-  );
-  await rec.measure(
-    'scan-multi',
-    () => shutter(page).click(),
-    `!!document.querySelector('${box}')`,
-  );
-  await expect(addButton(page)).toBeEnabled();
-
-  await rec.measure(
-    'cart-open',
-    () => cartPill(page).click(),
-    `!!document.querySelector('[data-testid^="cart-line-"]')`,
-    { frames: true },
-  );
   await rec.measure(
     'qr-open',
-    () => button(page, 'Hiện mã QR thanh toán').click(),
+    () => payPill(page).click(),
     `!!document.querySelector('[role="img"][aria-label^="Mã VietQR"] svg')`,
+    { frames: true },
   );
 
   await openShop(page, '/inventory');

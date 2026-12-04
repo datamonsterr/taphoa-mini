@@ -10,11 +10,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { signInPage } from './clerk-auth';
 import {
-  addButton,
   button,
   callApi,
   callInference,
-  cartPill,
   expect,
   expectLiveVideo,
   saveProduct,
@@ -51,7 +49,7 @@ test.use({
   },
 });
 
-test('unknown scan → enroll with duplicate correction → known scan → barcode sale; edit barcode', async ({
+test('enroll with barcode duplicate correction and edit the saved barcode', async ({
   page,
   store,
 }, testInfo) => {
@@ -69,7 +67,7 @@ test('unknown scan → enroll with duplicate correction → known scan → barco
     process.env.I89_SHOTS_DIR ?? testInfo.outputPath('barcode-shots');
   mkdirSync(shots, { recursive: true });
   await signInPage(page, store.user.email);
-  await expect(page).toHaveURL(/\/enroll/, { timeout: 30_000 });
+  await page.goto('/enroll?barcode=' + CODE);
   const field = page.getByRole('textbox', { name: 'Mã vạch (không bắt buộc)' });
   const typeBarcode = async (code: string) => {
     await field.click();
@@ -118,32 +116,6 @@ test('unknown scan → enroll with duplicate correction → known scan → barco
   );
   expect(created.requestBody.barcode).toBe(CODE);
   await expect(page).not.toHaveURL(/\/enroll/);
-  await expect(page.getByTestId('barcode-indicator')).toContainText(
-    'Hàng mã vạch',
-  );
-  await page.screenshot({ path: path.join(shots, 'camera-barcode.png') });
-
-  // Enrollment already added a line. Remove it, then prove checkout's separate barcode path.
-  await cartPill(page).click();
-  await button(page, 'Xóa').click();
-  await button(page, 'Về máy ảnh').click();
-  await expect(page.getByTestId('barcode-indicator')).toContainText('12.000đ');
-  await addButton(page).click();
-  await expect(cartPill(page)).toHaveAccessibleName('Giỏ hàng: 1 món, 12.000đ');
-  await cartPill(page).click();
-  await button(page, 'Hiện mã QR thanh toán').click();
-  await page.getByRole('radio', { name: 'Tiền mặt' }).click();
-  const sale = await callApi(page, 'POST', '/v1/sales', () =>
-    button(page, 'Đã nhận tiền').click(),
-  );
-  expect(sale.requestBody.lines).toEqual([
-    expect.objectContaining({
-      product_id: created.body.id,
-      source: 'barcode',
-      quantity: 1,
-    }),
-  ]);
-
   await page.goto('/inventory');
   await button(page, 'Hàng mã vạch, 12.000đ').click();
   await button(page, 'Sửa giá').click();

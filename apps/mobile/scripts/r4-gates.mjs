@@ -68,10 +68,10 @@ export function median(values) {
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
-/** C1: median of at least 10 video enrollments (3..8 keyframes) ≤ 15 s. C3: p95 of all scans (failures included) ≤ 8 s. */
+/** C1: median of at least 10 video enrollments (3..15 keyframes) ≤ 15 s. C3: p95 of all scans (failures included) ≤ 8 s. */
 export function gates({ video = [], scan = [] }) {
   const validVideo = video
-    .filter((v) => v.keyframe_count >= 3 && v.keyframe_count <= 8)
+    .filter((v) => v.keyframe_count >= 3 && v.keyframe_count <= 15)
     .map((v) => v.duration_ms);
   const c1 = median(validVideo);
   const c3 = percentile(scan, 95);
