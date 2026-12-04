@@ -1,7 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react-native';
 
 import { SegmentedCartList, type SegmentedCartItem } from './SegmentedCartList';
-import { liveCameraEnabled } from './liveMode';
 
 const tea = {
   id: 'tea',
@@ -104,18 +103,4 @@ test('quantity and delete actions call the cart and emit feedback', async () => 
 test('shows a compact listening state before the first product', async () => {
   await setup([]);
   expect(screen.getByText('Đang chờ sản phẩm…')).toBeOnTheScreen();
-});
-
-test('enables live mode through the build flag or explicit route parameter', () => {
-  const env = process.env.EXPO_PUBLIC_LIVE_CAMERA;
-  try {
-    delete process.env.EXPO_PUBLIC_LIVE_CAMERA;
-    expect(liveCameraEnabled()).toBe(false);
-    expect(liveCameraEnabled('1')).toBe(true);
-    process.env.EXPO_PUBLIC_LIVE_CAMERA = '1';
-    expect(liveCameraEnabled('0')).toBe(true);
-  } finally {
-    if (env === undefined) delete process.env.EXPO_PUBLIC_LIVE_CAMERA;
-    else process.env.EXPO_PUBLIC_LIVE_CAMERA = env;
-  }
 });

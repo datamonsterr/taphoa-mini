@@ -17,71 +17,51 @@ import { PRODUCT_IDS, setMockScenario } from '@/test/mock';
 import { useCartStore } from '@/stores/cart';
 import { act, fireEvent, renderApp, screen, waitFor } from '@/test/router';
 
+jest.mock('@/features/camera/oneTrip', () => ({
+  ...jest.requireActual('@/features/camera/oneTrip'),
+  ONE_TRIP_GAP_MS: 0,
+}));
+
 const press = (name: string | RegExp, role = 'button') =>
   fireEvent.press(screen.getByRole(role, { name }));
 
 /** Full-screen app at the camera, with the upload made Node-safe. */
 async function openCamera() {
   uploadPartsAsBlobs();
-  const real = images.uploadImage;
-  jest
-    .spyOn(images, 'uploadImage')
-    .mockImplementation((_file, purpose) =>
-      real(new Blob(['x'], { type: 'image/jpeg' }), purpose),
-    );
   await renderApp('/');
   expect(screen).toHavePathname('/');
 }
 
-async function shoot() {
-  await press('Chụp');
-  await waitFor(() => expect(screen.queryByTestId('scan-busy')).toBeNull());
-}
-
 async function swipeToShop() {
   await act(async () => {
-    fireGestureHandler(getByGestureTestId('swipe-handle-pan'), [
-      { state: 2 },
-      { translationY: -90, velocityY: -300, state: 4 },
-      { translationY: -90, velocityY: -300, state: 5 },
+    fireGestureHandler(getByGestureTestId('live-camera-inventory-pan'), [
+      { translationY: -20 },
+      { translationY: -90, velocityY: -300 },
     ]);
   });
   await waitFor(() => expect(screen).toHavePathname('/inventory'));
 }
 
-/** Photographs the top match and adds it, leaving the camera with a cart pill. */
 async function addTopMatch() {
   const create = jest.spyOn(images, 'createScan');
-  await shoot();
-  await screen.findByRole('button', { name: /đã chọn$/ });
-  const top = (await create.mock.results[0]!.value).detections[0].candidates[0];
-  await press('Thêm vào giỏ');
-  return top as { product_id: string; price: number };
+  await fireEvent.press(
+    await screen.findByRole('button', { name: 'Chụp để quét' }),
+  );
+  await waitFor(() => expect(useCartStore.getState().lines).toHaveLength(1));
+  return (await create.mock.results[0]!.value).detections[0].candidates[0];
 }
 
 afterEach(() => jest.restoreAllMocks());
 
 describe('journey', () => {
-  it('(a) capture, add, cart, change qty, transfer QR, received -> sale stored', async () => {
+  it('(a) capture, edit quantity, transfer QR, received -> sale stored', async () => {
     setMockScenario('match');
     await openCamera();
     const top = await addTopMatch();
 
-    // Direct single-item pay flow; merchant returns to camera to adjust cart
-    await press('Quay lại giỏ hàng');
-    expect(screen).toHavePathname('/');
-
-    const pill = await screen.findByRole('button', {
-      name: `Giỏ hàng: 1 món, ${formatVnd(top.price)}`,
-    });
-    await fireEvent.press(pill);
-    expect(screen).toHavePathname('/cart');
-
-    await press('Thêm một');
+    await press(`Tăng ${top.name}`);
     const total = top.price * 2;
-    expect(await screen.findByText(formatVnd(total))).toBeOnTheScreen();
-
-    await press('Hiện mã QR thanh toán');
+    await press(`Thanh toán, 2 món, ${formatVnd(total)}`);
     expect(screen).toHavePathname('/pay');
     expect(
       await screen.findByLabelText(`Mã VietQR ${formatVnd(total)}`),
@@ -96,17 +76,16 @@ describe('journey', () => {
     );
     expect(sale).toMatchObject({ status: 'completed' });
     expect(useCartStore.getState().lines).toEqual([]);
-    expect(
-      await screen.findByRole('button', { name: 'Giỏ hàng trống' }),
-    ).toBeOnTheScreen();
-    expect(screen.getByRole('button', { name: 'Chụp' })).toBeEnabled();
+    expect(await screen.findByText('Giỏ hàng trống')).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Chụp để quét' })).toBeEnabled();
   });
 
   it('(b) cash with a note shows the change, then received', async () => {
     setMockScenario('match');
     await openCamera();
     const top = await addTopMatch();
-    // With X5: single confirmed item opens Pay directly with cash preselected!
+    await press(/^Thanh toán, 1 món/);
+    await press('Tiền mặt', 'radio');
     await fireEvent.press(screen.getByText('100.000'));
     expect(screen.getByLabelText('Tiền thối')).toHaveTextContent(
       formatVnd(100000 - top.price),
@@ -120,36 +99,27 @@ describe('journey', () => {
     ).toMatchObject({ cash_received: 100000, status: 'completed' });
   });
 
-  it('(c) unknown item: tag, enroll with a keypad price, product and cart line exist', async () => {
+  it('(c) holds to capture and enrolls an unknown product with a keypad price', async () => {
     setMockScenario('unknown');
     await openCamera();
-    await shoot();
-    await fireEvent.press(
-      await screen.findByRole('button', {
-        name: 'Chưa có trong kho, nhập giá',
-      }),
-    );
-    expect(screen).toHavePathname('/enroll');
-
+    const record = await screen.findByRole('button', { name: 'Chụp để quét' });
+    await fireEvent(record, 'pressIn');
+    await fireEvent(record, 'longPress');
+    await fireEvent(record, 'pressOut');
+    await screen.findByLabelText('15 trên 15 ảnh');
     await fireEvent.changeText(
       screen.getByLabelText('Tên (không bắt buộc)'),
       'Bánh quy',
     );
     for (const key of ['1', '5', '000']) await press(key);
-    await press('Lưu vào kho và thêm vào giỏ');
-    await waitFor(() => expect(screen).toHavePathname('/'));
+    await press('Lưu sản phẩm');
+    await screen.findByText('Đã thêm Bánh quy');
+    expect(screen).toHavePathname('/');
 
     const { items } = await listProducts({ q: 'Bánh quy' });
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({ name: 'Bánh quy', price: 15000 });
-    expect(useCartStore.getState().lines).toMatchObject([
-      { productId: items[0]!.id, price: 15000, qty: 1 },
-    ]);
-    expect(
-      await screen.findByRole('button', {
-        name: `Giỏ hàng: 1 món, ${formatVnd(15000)}`,
-      }),
-    ).toBeOnTheScreen();
+    expect(useCartStore.getState().lines).toEqual([]);
   });
 
   it('(d) swipe to the shop, edit a price, return with the camera FAB', async () => {

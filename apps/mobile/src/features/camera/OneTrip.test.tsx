@@ -5,12 +5,15 @@ import {
   requestRecordingPermissionsAsync,
 } from 'expo-audio';
 import { createElement as mockCreateElement } from 'react';
+import { Alert } from 'react-native';
 
 import { setApiTransport } from '@/lib/api';
+import type { CreateProductRequest } from '@/lib/api/types';
 import * as downsize from '@/lib/api/downsize';
 import * as multipart from '@/lib/api/multipart';
 import { audioMock } from '@/test/audio';
 import { createMockFetch, resetMockDb } from '@/test/mock';
+import { createProduct as createMockProduct } from '@/test/mock/db';
 import { useSettingsStore } from '@/stores/settings';
 import { createTestQueryClient, renderWithProviders } from '@/test/render';
 
@@ -58,6 +61,11 @@ jest.mock('./LivePreview', () => {
 type Call = { method: string; path: string; body?: unknown };
 let calls: Call[] = [];
 
+function createWithFifteen(body: CreateProductRequest) {
+  const { product, created } = createMockProduct(body);
+  return Response.json(product, { status: created ? 201 : 200 });
+}
+
 beforeEach(() => {
   audioMock.reset();
   resetMockDb();
@@ -69,11 +77,10 @@ beforeEach(() => {
     const json =
       request.method === 'POST' &&
       (path === '/v1/products' || path === '/v1/segment/points');
-    calls.push({
-      method: request.method,
-      path,
-      body: json ? await request.clone().json() : undefined,
-    });
+    const body = json ? await request.clone().json() : undefined;
+    calls.push({ method: request.method, path, body });
+    if (path === '/v1/products' && body?.references?.length === 15)
+      return createWithFifteen(body);
     return mockFetch(request);
   });
   useQuickEnrollStore.setState(initialQuickEnroll);
@@ -100,24 +107,31 @@ afterEach(() => {
 const posts = (path: string) =>
   calls.filter((c) => c.method === 'POST' && c.path === path);
 
+const fullGallery = () => screen.findByLabelText('15 trên 15 ảnh');
+
+async function holdRecord() {
+  const button = await screen.findByRole('button', {
+    name: /Chụp để quét|Bắt đầu quét trực tiếp/,
+  });
+  await waitFor(() => expect(button).toBeEnabled());
+  await fireEvent(button, 'pressIn');
+  await fireEvent(button, 'longPress');
+  await fireEvent(button, 'pressOut');
+}
+
 async function startOneTrip(queryClient = createTestQueryClient()) {
   const camera = await renderWithProviders(<CameraScreen />, queryClient);
-  await fireEvent.press(screen.getByLabelText('Thêm vào kho với giá'));
-  await fireEvent.press(screen.getByRole('button', { name: 'Chụp' }));
+  await holdRecord();
   return camera;
 }
 
-it('one shutter press takes three angles, segments each at the centre and opens the sheet', async () => {
+it('one hold captures fifteen angles, segments each at the centre and opens the sheet', async () => {
   await startOneTrip();
   await screen.findByTestId('quick-enroll-sheet');
-  await waitFor(() =>
-    expect(
-      screen.getByRole('header', { name: 'Thêm hàng nhanh · 3/3' }),
-    ).toBeOnTheScreen(),
-  );
-  expect(posts('/v1/images')).toHaveLength(3);
+  expect(await fullGallery()).toHaveTextContent('15/15');
+  expect(posts('/v1/images')).toHaveLength(15);
   const segments = posts('/v1/segment/points');
-  expect(segments).toHaveLength(3);
+  expect(segments).toHaveLength(15);
   for (const { body } of segments) {
     const { points } = body as {
       points: { x: number; y: number; label: number }[];
@@ -129,10 +143,10 @@ it('one shutter press takes three angles, segments each at the centre and opens 
   expect(screen.queryByTestId('point-overlay-canvas')).toBeNull();
 });
 
-it('voice fills name and price; save sends three references and logs the enrollment time', async () => {
+it('voice fills name and price; save sends all fifteen references and logs the enrollment time', async () => {
   const info = jest.spyOn(console, 'info').mockImplementation(() => {});
   await startOneTrip();
-  await screen.findByRole('header', { name: 'Thêm hàng nhanh · 3/3' });
+  await fullGallery();
   await fireEvent.press(screen.getByRole('button', { name: 'Nói tên và giá' }));
   await waitFor(() =>
     expect(screen.getByLabelText('Tên (không bắt buộc)')).toHaveDisplayValue(
@@ -149,13 +163,13 @@ it('voice fills name and price; save sends three references and logs the enrollm
     references: expect.any(Array),
   });
   expect((created!.body as { references: unknown[] }).references).toHaveLength(
-    3,
+    15,
   );
   expect(info).toHaveBeenCalledWith(
     'enroll.one_trip_completed',
     expect.objectContaining({
       duration_ms: expect.any(Number),
-      shot_count: 3,
+      shot_count: 15,
       voice_used: true,
     }),
   );
@@ -164,7 +178,7 @@ it('voice fills name and price; save sends three references and logs the enrollm
 it('typing still works without voice', async () => {
   const info = jest.spyOn(console, 'info').mockImplementation(() => {});
   await startOneTrip();
-  await screen.findByRole('header', { name: 'Thêm hàng nhanh · 3/3' });
+  await fullGallery();
   await fireEvent.changeText(
     screen.getByLabelText('Tên (không bắt buộc)'),
     'Kẹo',
@@ -175,22 +189,14 @@ it('typing still works without voice', async () => {
   await screen.findByText('Đã thêm Kẹo');
   expect(info).toHaveBeenCalledWith(
     'enroll.one_trip_completed',
-    expect.objectContaining({ shot_count: 3, voice_used: false }),
+    expect.objectContaining({ shot_count: 15, voice_used: false }),
   );
-});
-
-it('without the flag the shutter keeps the point-prompt flow', async () => {
-  mockParams = {};
-  await startOneTrip();
-  await screen.findByTestId('point-overlay-canvas');
-  expect(posts('/v1/images')).toHaveLength(1);
-  expect(screen.queryByTestId('quick-enroll-sheet')).toBeNull();
 });
 
 it('a clip with no speech keeps the form empty and says to type', async () => {
   mockParams = { one_trip: '1', fixture: 'no-speech.m4a' };
   await startOneTrip();
-  await screen.findByRole('header', { name: 'Thêm hàng nhanh · 3/3' });
+  await fullGallery();
   await fireEvent.press(screen.getByRole('button', { name: 'Nói tên và giá' }));
   expect(
     await screen.findByText('Chưa nghe rõ. Nói lại hoặc gõ tay.'),
@@ -217,7 +223,7 @@ it('the one-trip sheet starts recording when microphone permission was granted',
     screen.getByRole('button', { name: 'Nói tên và giá' }),
   ).toBeOnTheScreen();
   expect(audioMock.recorder.record).toHaveBeenCalledTimes(1);
-  await screen.findByRole('header', { name: 'Thêm hàng nhanh · 3/3' });
+  await fullGallery();
   await fireEvent.press(screen.getByLabelText('Lưu sản phẩm'));
   await screen.findByText('Đã thêm Mì hảo hảo');
 });
@@ -280,7 +286,7 @@ it.each([
     expect(screen.getByLabelText('Giá bán')).toHaveTextContent('3.000đ');
     expect(screen.getByLabelText('Mã vạch (không bắt buộc)')).toBe(barcode);
     expect(barcode).toHaveDisplayValue('8934567890123');
-    await screen.findByRole('header', { name: 'Thêm hàng nhanh · 3/3' });
+    await fullGallery();
     await fireEvent.press(screen.getByLabelText('Lưu sản phẩm'));
     await screen.findByText(`Đã thêm ${name}`);
     expect(posts('/v1/products')[0]!.body).toMatchObject({
@@ -293,7 +299,7 @@ it.each([
 
 it('keeps the existing spoken price when the next transcript has no price', async () => {
   await startOneTrip();
-  await screen.findByRole('header', { name: 'Thêm hàng nhanh · 3/3' });
+  await fullGallery();
   const first = deferTranscript();
   await fireEvent.press(screen.getByRole('button', { name: 'Nói tên và giá' }));
   await first.respond('mì hảo hảo năm nghìn');
@@ -316,18 +322,18 @@ it.each(['recording', 'transcribing'] as const)(
     const voice = deferTranscript();
     await startOneTrip();
     const stop = await screen.findByRole('button', { name: 'Xong' });
-    await screen.findByRole('header', { name: 'Thêm hàng nhanh · 3/3' });
+    await fullGallery();
     now.mockReturnValue(2300);
     if (phase === 'transcribing') {
       await fireEvent.press(stop);
       await waitFor(() => expect(voice.upload).toHaveBeenCalledTimes(1));
     }
+    await fireEvent.press(screen.getByLabelText('Xóa ảnh 15'));
     await fireEvent.press(screen.getByLabelText('Thêm ảnh góc khác'));
     expect(screen.queryByTestId('quick-enroll-sheet')).toBeNull();
     expect(audioMock.recorder.stop).toHaveBeenCalledTimes(1);
     await voice.respond('mì hảo hảo năm nghìn');
 
-    await fireEvent.press(screen.getByRole('button', { name: 'Chụp' }));
     const canvas = await screen.findByTestId('point-overlay-canvas');
     await waitFor(() => expect(canvas).toBeEnabled());
     await fireEvent(canvas, 'layout', {
@@ -338,7 +344,7 @@ it.each(['recording', 'transcribing'] as const)(
     });
     await screen.findByTestId('point-overlay-mask');
     await fireEvent.press(screen.getByLabelText('Tiếp'));
-    await screen.findByRole('header', { name: 'Thêm hàng nhanh · 4/3' });
+    await fullGallery();
     expect(screen.getByLabelText('Tên (không bắt buộc)')).toHaveDisplayValue(
       '',
     );
@@ -447,9 +453,9 @@ it('cut-outs take turns for the single inference slot and retry when it is busy'
     }
   });
   await startOneTrip();
-  await screen.findByRole('header', { name: 'Thêm hàng nhanh · 3/3' });
+  await fullGallery();
   expect(maxInFlight).toBe(1);
-  expect(posts('/v1/segment/points')).toHaveLength(4);
+  expect(posts('/v1/segment/points')).toHaveLength(16);
 });
 
 function enableVideo(native: boolean, detector: boolean) {
@@ -464,26 +470,26 @@ it.each([
   [false, false],
   [true, false],
 ])(
-  'starts the R4 burst immediately when native=%s detector=%s',
+  'starts the 15-frame burst immediately when native=%s detector=%s',
   async (native, detector) => {
     enableVideo(native, detector);
     await startOneTrip();
     expect(screen.queryByTestId('video-enroll-overlay')).toBeNull();
-    await screen.findByRole('header', { name: 'Thêm hàng nhanh · 3/3' });
-    expect(posts('/v1/segment/points')).toHaveLength(3);
+    await fullGallery();
+    expect(posts('/v1/segment/points')).toHaveLength(15);
   },
 );
 
-it('falls back to the R4 burst after a bounded search without a lock', async () => {
+it('falls back to the 15-frame burst after a bounded search without a lock', async () => {
   enableVideo(true, true);
   const now = jest.spyOn(performance, 'now').mockReturnValue(0);
   await startOneTrip();
   expect(screen.getByTestId('video-enroll-overlay')).toBeOnTheScreen();
   expect(posts('/v1/images')).toHaveLength(0);
   now.mockReturnValue(VIDEO_SEARCH_LIMIT_MS);
-  await screen.findByRole('header', { name: 'Thêm hàng nhanh · 3/3' });
+  await fullGallery();
   expect(screen.queryByTestId('video-enroll-overlay')).toBeNull();
-  expect(posts('/v1/segment/points')).toHaveLength(3);
+  expect(posts('/v1/segment/points')).toHaveLength(15);
 });
 
 function deferred<T = void>() {
@@ -501,7 +507,10 @@ it.each(['before uploads', 'after an upload starts'])(
     const camera = await renderWithProviders(<CameraScreen />, queryClient);
     const discard = jest.spyOn(capture, 'discardProbePhoto');
     const takePhoto = jest.spyOn(capture, 'takePhoto');
-    const originals = [0, 1, 2].map((i) => `file:///fallback-${i}.jpg`);
+    const originals = Array.from(
+      { length: 15 },
+      (_, i) => `file:///fallback-${i}.jpg`,
+    );
     const previews = originals.map((uri) => uri.replace('fallback', 'preview'));
     for (const uri of originals)
       takePhoto.mockResolvedValueOnce({ uri, width: 1080, height: 1440 });
@@ -533,12 +542,11 @@ it.each(['before uploads', 'after an upload starts'])(
     try {
       if (offlineWhen === 'before uploads')
         await act(() => onlineManager.setOnline(false));
-      await fireEvent.press(screen.getByLabelText('Thêm vào kho với giá'));
-      await fireEvent.press(screen.getByRole('button', { name: 'Chụp' }));
+      await holdRecord();
       await screen.findByTestId('quick-enroll-sheet');
-      await waitFor(() => expect(resize).toHaveBeenCalledTimes(3));
+      await waitFor(() => expect(resize).toHaveBeenCalledTimes(15));
       if (offlineWhen === 'after an upload starts') {
-        await waitFor(() => expect(requests).toHaveLength(3));
+        await waitFor(() => expect(requests).toHaveLength(15));
         await act(async () => {
           onlineManager.setOnline(false);
           uploads[0]!.resolve();
@@ -557,7 +565,7 @@ it.each(['before uploads', 'after an upload starts'])(
       expect(discarded.sort()).toEqual([...originals, ...previews].sort());
       expect(aborted).toBe(true);
       expect(posts('/v1/images')).toHaveLength(
-        offlineWhen === 'before uploads' ? 0 : 3,
+        offlineWhen === 'before uploads' ? 0 : 15,
       );
       expect(posts('/v1/segment/points')).toHaveLength(0);
       expect(useQuickEnrollStore.getState().shots).toEqual([]);
@@ -568,7 +576,7 @@ it.each(['before uploads', 'after an upload starts'])(
   },
 );
 
-it('discards late native files and keeps the accepted fallback preview on cancellation', async () => {
+it('discards late native files and accepted previews when enrollment unmounts', async () => {
   const discard = jest.spyOn(capture, 'discardProbePhoto');
   const latePhoto = deferred<Awaited<ReturnType<typeof capture.takePhoto>>>();
   const lateResize =
@@ -590,9 +598,10 @@ it('discards late native files and keeps the accepted fallback preview on cancel
   );
   await waitFor(() => expect(capture.takePhoto).toHaveBeenCalledTimes(3));
   await camera.unmount();
-  expect(discard.mock.calls).toEqual([
-    ['file:///shot-1.jpg'],
-    ['file:///shot-2.jpg'],
+  expect(discard.mock.calls.map(([uri]) => uri).sort()).toEqual([
+    'file:///preview-1.jpg',
+    'file:///shot-1.jpg',
+    'file:///shot-2.jpg',
   ]);
   await act(async () => {
     latePhoto.resolve({ ...photo, uri: 'file:///late-shot.jpg' });
@@ -600,14 +609,12 @@ it('discards late native files and keeps the accepted fallback preview on cancel
   });
   expect(
     discard.mock.calls
-      .slice(2)
+      .slice(3)
       .map(([uri]) => uri)
       .sort(),
   ).toEqual(['file:///late-preview.jpg', 'file:///late-shot.jpg']);
   expect(posts('/v1/segment/points')).toHaveLength(1);
-  expect(useQuickEnrollStore.getState().shots.map(({ uri }) => uri)).toEqual([
-    'file:///preview-1.jpg',
-  ]);
+  expect(useQuickEnrollStore.getState().shots).toEqual([]);
 });
 
 it('aborts stale segmentation and keeps its slot until the request settles', async () => {
@@ -624,12 +631,11 @@ it('aborts stale segmentation and keeps its slot until the request settles', asy
   });
   await startOneTrip();
   await screen.findByTestId('quick-enroll-sheet');
-  await waitFor(() => expect(posts('/v1/images')).toHaveLength(3));
+  await waitFor(() => expect(posts('/v1/images')).toHaveLength(15));
   await waitFor(() => expect(segments).toHaveLength(1));
-  await fireEvent.press(screen.getByLabelText('Thêm vào kho với giá'));
-  await fireEvent.press(screen.getByLabelText('Thêm vào kho với giá'));
-  await fireEvent.press(screen.getByRole('button', { name: 'Chụp' }));
-  await waitFor(() => expect(posts('/v1/images')).toHaveLength(6));
+  await fireEvent.press(screen.getByLabelText('Đóng'));
+  await holdRecord();
+  await waitFor(() => expect(posts('/v1/images')).toHaveLength(30));
   const aborted = segments[0]!.signal.aborted;
   const pendingSegments = segments.length;
   const pendingShots = useQuickEnrollStore.getState().shots;
@@ -637,14 +643,14 @@ it('aborts stale segmentation and keeps its slot until the request settles', asy
   expect(aborted).toBe(true);
   expect(pendingSegments).toBe(1);
   expect(pendingShots).toEqual([]);
-  await screen.findByRole('header', { name: 'Thêm hàng nhanh · 3/3' });
-  expect(segments).toHaveLength(4);
+  await fullGallery();
+  expect(segments).toHaveLength(16);
 });
 
 it('keeps the resize limit across cancellation and a second shutter press', async () => {
   const previousResizes = deferred();
   const takePhoto = jest.spyOn(capture, 'takePhoto');
-  for (let index = 0; index < 6; index++)
+  for (let index = 0; index < 30; index++)
     takePhoto.mockResolvedValueOnce({
       uri: `file:///shot-${index}.jpg`,
       width: 1080,
@@ -653,45 +659,44 @@ it('keeps the resize limit across cancellation and a second shutter press', asyn
   const resize = jest
     .spyOn(downsize, 'downsizeForUpload')
     .mockImplementation(async (uri) => {
-      if (
-        [
-          'file:///shot-0.jpg',
-          'file:///shot-1.jpg',
-          'file:///shot-2.jpg',
-        ].includes(uri)
-      )
+      if (Number(uri.match(/shot-(\d+)/)?.[1]) < 15)
         await previousResizes.promise;
       return { uri, width: 768, height: 1024 };
     });
   await startOneTrip();
   await screen.findByTestId('quick-enroll-sheet');
-  await fireEvent.press(screen.getByLabelText('Thêm vào kho với giá'));
-  await fireEvent.press(screen.getByLabelText('Thêm vào kho với giá'));
-  await fireEvent.press(screen.getByRole('button', { name: 'Chụp' }));
-  await waitFor(() => expect(takePhoto).toHaveBeenCalledTimes(6));
+  await fireEvent.press(screen.getByLabelText('Đóng'));
+  await holdRecord();
+  await waitFor(() => expect(takePhoto).toHaveBeenCalledTimes(30));
   const blocked = resize.mock.calls.map(([uri]) => uri);
   await act(async () => previousResizes.resolve());
-  await screen.findByRole('header', { name: 'Thêm hàng nhanh · 3/3' });
+  await fullGallery();
   expect(blocked).toEqual(['file:///shot-0.jpg', 'file:///shot-1.jpg']);
-  expect(resize.mock.calls.slice(2).map(([uri]) => uri)).toEqual([
-    'file:///shot-3.jpg',
-    'file:///shot-4.jpg',
-    'file:///shot-5.jpg',
-  ]);
-  expect(posts('/v1/images')).toHaveLength(3);
+  expect(resize.mock.calls.slice(2).map(([uri]) => uri)).toEqual(
+    Array.from({ length: 15 }, (_, i) => `file:///shot-${i + 15}.jpg`),
+  );
+  expect(posts('/v1/images')).toHaveLength(15);
 });
 
-it('bounds video resize, overlaps uploads and saves each keyframe in selection order', async () => {
+it('keeps partial tracked keyframes in order and fills the remaining slots with stills', async () => {
   enableVideo(true, true);
   const now = jest.spyOn(performance, 'now').mockReturnValue(0);
   const info = jest.spyOn(console, 'info').mockImplementation(() => {});
   const captures = Array.from(
-    { length: 6 },
+    { length: 15 },
     (_, i) => `file:///capture-${i}.jpg`,
   );
   const payloads = captures.map((_, i) => `file:///resized-${i}.jpg`);
   const resized = captures.map(() => deferred());
-  const order = [0, 3, 5, 1, 2, 4];
+  const order = [
+    0,
+    3,
+    5,
+    1,
+    2,
+    4,
+    ...Array.from({ length: 9 }, (_, i) => i + 6),
+  ];
   const takePhoto = jest.spyOn(capture, 'takePhoto');
   for (const uri of captures)
     takePhoto.mockResolvedValueOnce({ uri, width: 1080, height: 1440 });
@@ -751,9 +756,15 @@ it('bounds video resize, overlaps uploads and saves each keyframe in selection o
       references.push({ image_id: body.image_id, cutout_image_id, bbox });
       return response;
     }
+    if (path === '/v1/products' && body?.references?.length === 15)
+      return createWithFifteen(body);
     return mockFetch(request);
   });
   await startOneTrip();
+
+  await fireEvent(screen.getByTestId('live-camera-finder'), 'layout', {
+    nativeEvent: { layout: { width: 360, height: 800 } },
+  });
 
   const frame = async (time: number, angle: number) => {
     now.mockReturnValue(time);
@@ -776,8 +787,10 @@ it('bounds video resize, overlaps uploads and saves each keyframe in selection o
   await frame(10, 0);
   await frame(510, 0);
   expect(screen.getByTestId('video-enroll-locked')).toBeOnTheScreen();
-  expect(screen.getByRole('progressbar')).toBeOnTheScreen();
+  expect(screen.getByTestId('video-enroll-ring')).toBeOnTheScreen();
   for (let angle = 1; angle < 6; angle++) await frame(510 + angle * 300, angle);
+  expect(screen.getByText('Đã chụp 6/15 ảnh')).toBeOnTheScreen();
+  now.mockReturnValue(15_510);
   await screen.findByTestId('quick-enroll-sheet');
 
   await waitFor(() => expect(resize).toHaveBeenCalledTimes(2));
@@ -792,16 +805,16 @@ it('bounds video resize, overlaps uploads and saves each keyframe in selection o
   }
   expect(maxResizes).toBe(2);
   await act(async () => resized[0]!.resolve());
-  await waitFor(() => expect(posts('/v1/images')).toHaveLength(6));
+  await waitFor(() => expect(posts('/v1/images')).toHaveLength(15));
   expect(posts('/v1/images').map(({ body }) => body)).toEqual([
     ...order.slice(1).map((i) => payloads[i]),
     payloads[0],
   ]);
   expect(imageIds.size).toBe(0);
 
-  // All five later uploads settle while the frontal upload is still pending.
+  // All later uploads settle while the frontal upload is still pending.
   await act(async () => order.slice(1).forEach((i) => uploads[i]!.resolve()));
-  await waitFor(() => expect(imageIds.size).toBe(5));
+  await waitFor(() => expect(imageIds.size).toBe(14));
   expect(posts('/v1/segment/points')).toHaveLength(0);
   await act(async () => uploads[0]!.resolve());
   await waitFor(() => expect(posts('/v1/segment/points')).toHaveLength(1));
@@ -824,15 +837,15 @@ it('bounds video resize, overlaps uploads and saves each keyframe in selection o
     expect(useQuickEnrollStore.getState().shots.map(({ uri }) => uri)).toEqual(
       order.slice(0, index).map((i) => payloads[i]),
     );
-    if (index === 3) {
-      await screen.findByRole('header', { name: 'Thêm hàng nhanh · 3/3' });
+    if (index === 3 || index === 14) {
+      await screen.findByLabelText(`${index} trên 15 ảnh`);
       expect(screen.getByLabelText('Lưu sản phẩm')).toBeDisabled();
       await fireEvent.press(screen.getByLabelText('Lưu sản phẩm'));
       expect(posts('/v1/products')).toHaveLength(0);
     }
     await act(async () => cutout.resolve());
   }
-  await screen.findByRole('header', { name: 'Thêm hàng nhanh · 6/3' });
+  await fullGallery();
   const segments = posts('/v1/segment/points').map(
     ({ body }) =>
       body as {
@@ -841,10 +854,12 @@ it('bounds video resize, overlaps uploads and saves each keyframe in selection o
       },
   );
   expect(segments).toEqual(
-    [442, 398, 370, 427, 413, 384].map((x, index) => ({
-      image_id: imageIds.get(payloads[order[index]!]!),
-      points: [{ x, y: 461, label: 1 }],
-    })),
+    [442, 398, 370, 427, 413, 384, ...Array<number>(9).fill(384)].map(
+      (x, index) => ({
+        image_id: imageIds.get(payloads[order[index]!]!),
+        points: [{ x, y: index < 6 ? 461 : 512, label: 1 }],
+      }),
+    ),
   );
 
   expect(screen.getByLabelText('Tên (không bắt buộc)')).toHaveDisplayValue(
@@ -853,7 +868,7 @@ it('bounds video resize, overlaps uploads and saves each keyframe in selection o
   expect(screen.getByLabelText('Mã vạch (không bắt buộc)')).toHaveDisplayValue(
     '8934567890123',
   );
-  now.mockReturnValue(6_300);
+  now.mockReturnValue(18_300);
   await fireEvent.press(screen.getByLabelText('Lưu sản phẩm'));
   await screen.findByText('Đã thêm Kẹo gừng');
   expect(posts('/v1/products')[0]!.body).toMatchObject({
@@ -863,9 +878,138 @@ it('bounds video resize, overlaps uploads and saves each keyframe in selection o
     references,
   });
   expect(info).toHaveBeenCalledWith('enroll.video_completed', {
-    duration_ms: 6300,
+    duration_ms: 18300,
     keyframe_count: 6,
-    capture_ms: 2010,
+    capture_ms: 15510,
     voice_used: false,
   });
+});
+
+it('guides all five angle stages and completes the silent burst after early release', async () => {
+  const shots = Array.from({ length: 15 }, () =>
+    deferred<Awaited<ReturnType<typeof capture.takePhoto>>>(),
+  );
+  const takePhoto = jest.spyOn(capture, 'takePhoto');
+  for (const shot of shots) takePhoto.mockReturnValueOnce(shot.promise);
+  await startOneTrip();
+
+  const tips = [
+    'Hướng mặt trước về máy ảnh',
+    'Xoay sang mặt bên trái',
+    'Xoay sang mặt bên phải',
+    'Hướng mặt sau về máy ảnh',
+    'Nghiêng để thấy mặt trên và mặt dưới',
+  ];
+  for (const [i, shot] of shots.entries()) {
+    await waitFor(() => expect(takePhoto).toHaveBeenCalledTimes(i + 1));
+    if (i % 3 === 0) {
+      expect(screen.getByText(`Đã chụp ${i}/15 ảnh`)).toBeOnTheScreen();
+      expect(screen.getByText(tips[i / 3]!)).toBeOnTheScreen();
+      expect(screen.getByRole('progressbar')).toHaveAccessibilityValue({
+        min: 0,
+        max: 15,
+        now: i,
+      });
+    }
+    await act(() =>
+      shot.resolve({
+        uri: `file:///guided-${i}.jpg`,
+        width: 1080,
+        height: 1440,
+      }),
+    );
+  }
+  expect(await fullGallery()).toHaveTextContent('15/15');
+  expect(
+    takePhoto.mock.calls.every(
+      ([, options]) => options?.shutterSound === false,
+    ),
+  ).toBe(true);
+});
+
+it('blocks saving while the last still is being processed', async () => {
+  const last = deferred();
+  const mockFetch = createMockFetch();
+  let segmentCount = 0;
+  let creates = 0;
+  setApiTransport(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    if (
+      new URL(request.url).pathname === '/v1/segment/points' &&
+      ++segmentCount === 15
+    )
+      await last.promise;
+    if (new URL(request.url).pathname === '/v1/products') creates++;
+    return mockFetch(request);
+  });
+  await startOneTrip();
+  await screen.findByLabelText('14 trên 15 ảnh');
+  await fireEvent.press(screen.getByRole('button', { name: '5' }));
+  const save = screen.getByLabelText('Lưu sản phẩm');
+  expect(save).toBeDisabled();
+  await fireEvent.press(save);
+  expect(creates).toBe(0);
+  await act(() => last.resolve());
+  await fullGallery();
+  expect(save).toBeEnabled();
+});
+
+it('retries a legacy image limit with eight references and replays the same body after a lost response', async () => {
+  const info = jest.spyOn(console, 'info').mockImplementation(() => {});
+  const alert = jest.spyOn(Alert, 'alert');
+  const bodies: { id: string; references: unknown[] }[] = [];
+  const mockFetch = createMockFetch();
+  setApiTransport(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    if (
+      request.method !== 'POST' ||
+      new URL(request.url).pathname !== '/v1/products'
+    )
+      return mockFetch(request);
+    const body = await request.clone().json();
+    bodies.push(body);
+    if (body.references.length > 8)
+      return new Response(
+        JSON.stringify({
+          code: 'image_limit',
+          error: 'product supports at most 8 images',
+        }),
+        {
+          status: 409,
+          headers: { 'content-type': 'application/json' },
+        },
+      );
+    const response = await mockFetch(request);
+    if (bodies.length === 2) throw new Error('response lost');
+    return response;
+  });
+  await startOneTrip();
+  await fullGallery();
+  await fireEvent.changeText(
+    screen.getByLabelText('Tên (không bắt buộc)'),
+    'Kẹo cũ',
+  );
+  await fireEvent.press(screen.getByRole('button', { name: '5' }));
+  const save = screen.getByLabelText('Lưu sản phẩm');
+  await fireEvent.press(save);
+  await waitFor(() =>
+    expect(alert).toHaveBeenCalledWith('Không lưu được', expect.any(String)),
+  );
+  expect(bodies.map(({ references }) => references.length)).toEqual([15, 8]);
+  expect(bodies[1]).toEqual({
+    ...bodies[0],
+    references: bodies[0]!.references.slice(0, 8),
+  });
+  expect(useQuickEnrollStore.getState().shots).toHaveLength(15);
+  expect(info).not.toHaveBeenCalledWith(
+    'enroll.one_trip_completed',
+    expect.anything(),
+  );
+  await fireEvent.press(save);
+  await screen.findByText('Đã thêm Kẹo cũ');
+  expect(bodies[2]).toEqual(bodies[1]);
+  expect(info).toHaveBeenCalledWith(
+    'enroll.one_trip_completed',
+    expect.objectContaining({ shot_count: 8 }),
+  );
 });

@@ -3,7 +3,7 @@ import { create, type StoreApi, type UseBoundStore } from 'zustand';
 import { discardProbePhoto } from './capture';
 
 export const MIN_SHOTS = 3;
-export const MAX_SHOTS = 8;
+export const MAX_SHOTS = 15;
 export const MAX_POINTS = 2;
 
 export type QuickPoint = { x: number; y: number; label: 0 | 1 }; // photo pixel coords

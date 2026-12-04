@@ -24,7 +24,7 @@ describe('parseSearchLimit', () => {
   });
 });
 
-it('ends a locked capture after six seconds even when camera frames stop', async () => {
+it('ends a locked capture after fifteen seconds even when camera frames stop', async () => {
   jest.useFakeTimers();
   const info = jest.spyOn(console, 'info').mockImplementation(() => {});
   const hook = await renderHook(() => useVideoKeyframes({ current: null }));
@@ -43,7 +43,7 @@ it('ends a locked capture after six seconds even when camera frames stop', async
       hook.result.current.onFrame(frame);
     });
     expect(hook.result.current.video?.state.phase).toBe('locked');
-    await act(() => jest.advanceTimersByTimeAsync(5999));
+    await act(() => jest.advanceTimersByTimeAsync(14999));
     expect(hook.result.current.video?.state.phase).toBe('locked');
     await act(() => jest.advanceTimersByTimeAsync(1));
     expect(hook.result.current.video).toBeNull();

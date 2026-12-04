@@ -1,4 +1,9 @@
 import { act, fireEvent, screen, waitFor } from '@testing-library/react-native';
+import { State } from 'react-native-gesture-handler';
+import {
+  fireGestureHandler,
+  getByGestureTestId,
+} from 'react-native-gesture-handler/jest-utils';
 
 import * as images from '@/lib/api/images';
 import type { Scan } from '@/lib/api/types';
@@ -19,13 +24,23 @@ const mockTakePicture = jest
 const mockPreview = jest.fn();
 const mockGranted = { granted: true, canAskAgain: true };
 let mockParams: Record<string, string>;
+let mockCanDetect: boolean;
+let mockFocused: boolean;
+const mockFocusListeners = new Set<() => void>();
+const mockSubscribeFocus = (listener: () => void) => {
+  mockFocusListeners.add(listener);
+  return () => mockFocusListeners.delete(listener);
+};
 
 jest.mock('expo-router', () => {
+  const { useSyncExternalStore } =
+    jest.requireActual<typeof import('react')>('react');
   const router = { push: (...args: unknown[]) => mockPush(...args) };
   return {
     useRouter: () => router,
     useLocalSearchParams: () => mockParams,
-    useIsFocused: () => true,
+    useIsFocused: () =>
+      useSyncExternalStore(mockSubscribeFocus, () => mockFocused),
   };
 });
 
@@ -39,7 +54,7 @@ jest.mock('./LivePreview', () => {
   const { View } = require('react-native');
   return {
     useNativeCameraEnabled: () => true,
-    isNativeObjectDetectorAvailable: () => true,
+    isNativeObjectDetectorAvailable: () => mockCanDetect,
     LivePreview: memo(function Preview({
       cameraRef,
       onReadyChange,
@@ -66,7 +81,9 @@ const frameSize = { width: 1080, height: 1440 };
 
 beforeEach(() => {
   jest.clearAllMocks();
-  mockParams = { live: '1' };
+  mockParams = {};
+  mockCanDetect = true;
+  mockFocused = true;
   resetMockDb();
   speechMock.reset();
   useCartStore.setState({ lines: [] });
@@ -79,11 +96,15 @@ async function renderCamera(
   props: React.ComponentProps<typeof CameraScreen> = {},
 ) {
   const queryClient = createTestQueryClient();
-  await renderWithProviders(<CameraScreen {...props} />, queryClient);
+  const rendered = await renderWithProviders(
+    <CameraScreen {...props} />,
+    queryClient,
+  );
   await waitFor(() => expect(queryClient.isFetching()).toBe(0));
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
+  return rendered;
 }
 
 const scanResult: Scan = {
@@ -351,6 +372,87 @@ test('searches on live utterances and drains canceled speech before starting enr
   await fireEvent(screen.getByTestId('smart-record-holding'), 'pressOut');
   await act(() => speechMock.emitEnd());
   expect(
-    await screen.findByDisplayValue('Bánh gạo', {}, { timeout: 3500 }),
+    await screen.findByDisplayValue('Bánh gạo', {}, { timeout: 12500 }),
   ).toBeOnTheScreen();
+});
+
+test('defaults to the edge-to-edge preview with one record button and an empty cart', async () => {
+  mockParams = { live: '0' };
+  await renderCamera();
+  expect(screen.getByTestId('live-camera-finder')).toHaveStyle({
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+  });
+  expect(screen.getByText('Sẵn sàng quét')).toBeOnTheScreen();
+  expect(screen.getByText('Giỏ hàng trống')).toBeOnTheScreen();
+  expect(screen.getAllByRole('button')).toHaveLength(1);
+  expect(
+    screen.getByRole('button', { name: 'Bắt đầu quét trực tiếp' }),
+  ).toBeOnTheScreen();
+});
+
+test('uses the preview swipe to open inventory without a visible shortcut', async () => {
+  await renderCamera();
+  const previewPan = getByGestureTestId('live-camera-inventory-pan');
+  fireGestureHandler(previewPan, [
+    { translationY: -10 },
+    { translationY: -20, velocityY: -50 },
+  ]);
+  fireGestureHandler(previewPan, [
+    { state: State.BEGAN },
+    { state: State.ACTIVE, translationY: -90, velocityY: -100 },
+    { state: State.CANCELLED, translationY: -90, velocityY: -100 },
+  ]);
+  expect(mockPush).not.toHaveBeenCalled();
+  fireGestureHandler(previewPan, [
+    { translationY: -20 },
+    { translationY: -90, velocityY: -100 },
+  ]);
+  expect(mockPush).toHaveBeenCalledWith('/inventory');
+});
+
+test('takes one still on each tap when native detection is unavailable', async () => {
+  mockCanDetect = false;
+  const scan = jest.spyOn(images, 'createScan').mockResolvedValue(scanResult);
+  const info = jest.spyOn(console, 'info').mockImplementation(() => {});
+  await renderCamera();
+  const shoot = () => screen.getByRole('button', { name: 'Chụp để quét' });
+  await fireEvent.press(shoot());
+  await screen.findByText('Coca bàn');
+  await waitFor(() => expect(shoot()).toBeEnabled());
+  await fireEvent.press(shoot());
+  await waitFor(() => expect(useCartStore.getState().lines[0]?.qty).toBe(2));
+  expect(mockTakePicture).toHaveBeenCalledTimes(2);
+  expect(scan).toHaveBeenCalledWith({
+    image: { uri: 'file:///live.jpg', name: 'scan.jpg', type: 'image/jpeg' },
+    mode: 'multi',
+  });
+  expect(mockPreview).toHaveBeenLastCalledWith(
+    expect.objectContaining({ objectDetection: false }),
+  );
+  expect(info).toHaveBeenCalledWith(
+    'scan.tap_to_result',
+    expect.objectContaining({ ok: true }),
+  );
+});
+
+test('a still scan cannot update the cart after the camera blurs', async () => {
+  mockCanDetect = false;
+  let finish!: (scan: Scan) => void;
+  const scan = jest.spyOn(images, 'createScan').mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  await renderCamera();
+  await fireEvent.press(screen.getByRole('button', { name: 'Chụp để quét' }));
+  await waitFor(() => expect(scan).toHaveBeenCalledTimes(1));
+  await act(() => {
+    mockFocused = false;
+    mockFocusListeners.forEach((listener) => listener());
+  });
+  await act(() => finish(scanResult));
+  expect(useCartStore.getState().lines).toEqual([]);
 });

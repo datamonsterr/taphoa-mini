@@ -36,6 +36,8 @@ export type OneTripOptions = {
   spoken?: { name: string; price?: number };
 };
 
+const LEGACY_REFERENCE_LIMIT = 8;
+
 export function QuickEnrollSheet({
   active = true,
   onClose,
@@ -49,6 +51,7 @@ export function QuickEnrollSheet({
   const [barcodeError, setBarcodeError] = useState('');
   const [saving, setSaving] = useState(false);
   const productId = useRef<string | null>(null);
+  const referenceLimit = useRef(MAX_SHOTS);
   const pending = useRef(false);
   const [sheetSpeech, setSheetSpeech] = useState<OneTripOptions['spoken']>();
   const spoken = sheetSpeech ?? oneTrip?.spoken;
@@ -57,17 +60,32 @@ export function QuickEnrollSheet({
   async function save(values: ProductValues, forceNew = false) {
     if (pending.current || oneTrip?.preparing) return;
     const snapshot = useQuickEnrollStore.getState();
-    const references = selectReferences(snapshot);
+    let references = selectReferences(snapshot).slice(
+      0,
+      referenceLimit.current,
+    );
     if (references.length < MIN_SHOTS) return;
     productId.current ??= newUuid();
     pending.current = true;
     setSaving(true);
     try {
-      const product = await create.mutateAsync({
+      const body = {
         id: productId.current,
         ...values,
         references,
         force_new: forceNew,
+      };
+      const product = await create.mutateAsync(body).catch((error: unknown) => {
+        if (
+          references.length <= LEGACY_REFERENCE_LIMIT ||
+          !isApiError(error) ||
+          error.status !== 409 ||
+          error.code !== 'image_limit'
+        )
+          throw error;
+        referenceLimit.current = LEGACY_REFERENCE_LIMIT;
+        references = references.slice(0, LEGACY_REFERENCE_LIMIT);
+        return create.mutateAsync({ ...body, references });
       });
       if (oneTrip)
         finishOneTrip({
@@ -128,7 +146,7 @@ export function QuickEnrollSheet({
         ) : undefined
       }
       testID="quick-enroll-sheet"
-      title={`Thêm hàng nhanh · ${accepted.length}/${MIN_SHOTS}`}
+      title="Thêm hàng nhanh"
       photos={accepted.map((shot) => ({ id: shot.id, uri: shot.uri }))}
       maxPhotos={MAX_SHOTS}
       minPhotos={MIN_SHOTS}

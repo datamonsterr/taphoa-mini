@@ -10,7 +10,7 @@ test('signed out opens sign-in rather than the shop', async () => {
   await signedOut();
   await renderApp('/');
   expect(await screen.findByTestId('auth-email')).toBeOnTheScreen();
-  expect(screen.queryByTestId('camera-screen')).toBeNull();
+  expect(screen.queryByTestId('live-camera-screen')).toBeNull();
 });
 
 test('a Clerk session without memberships opens onboarding', async () => {
@@ -27,12 +27,12 @@ test('a Clerk session without memberships opens onboarding', async () => {
   );
   await renderApp('/');
   expect(await screen.findByTestId('onboarding-create')).toBeOnTheScreen();
-  expect(screen.queryByTestId('camera-screen')).toBeNull();
+  expect(screen.queryByTestId('live-camera-screen')).toBeNull();
 });
 
 test('a Clerk session with membership opens the shop', async () => {
   await renderApp('/');
-  expect(await screen.findByTestId('camera-screen')).toBeOnTheScreen();
+  expect(await screen.findByTestId('live-camera-screen')).toBeOnTheScreen();
 });
 
 test('email then code signs an existing user in with Core 3 finalize', async () => {
@@ -45,7 +45,7 @@ test('email then code signs an existing user in with Core 3 finalize', async () 
   await fireEvent.press(screen.getByRole('button', { name: 'Gửi mã' }));
   await fireEvent.changeText(await screen.findByTestId('auth-code'), '424242');
   await fireEvent.press(screen.getByRole('button', { name: 'Xác nhận' }));
-  expect(await screen.findByTestId('camera-screen')).toBeOnTheScreen();
+  expect(await screen.findByTestId('live-camera-screen')).toBeOnTheScreen();
   expect(clerkMock.signIn.emailCode.sendCode).toHaveBeenCalledWith({
     emailAddress: 'me@example.com',
   });
@@ -68,7 +68,7 @@ test('an unknown identifier signs up with an email code and finalizes', async ()
   await fireEvent.press(screen.getByRole('button', { name: 'Gửi mã' }));
   await fireEvent.changeText(await screen.findByTestId('auth-code'), '424242');
   await fireEvent.press(screen.getByRole('button', { name: 'Xác nhận' }));
-  expect(await screen.findByTestId('camera-screen')).toBeOnTheScreen();
+  expect(await screen.findByTestId('live-camera-screen')).toBeOnTheScreen();
   expect(clerkMock.signUp.create).toHaveBeenCalledWith({
     emailAddress: 'new@example.com',
   });
@@ -151,7 +151,7 @@ test('create store enters the shop immediately after selecting the returned memb
     'Tạp hóa Mẹ',
   );
   await fireEvent.press(screen.getByTestId('create-store-submit'));
-  expect(await screen.findByTestId('camera-screen')).toBeOnTheScreen();
+  expect(await screen.findByTestId('live-camera-screen')).toBeOnTheScreen();
 });
 
 test('join accepts the taphoa deep-link path and enters the shop', async () => {
@@ -162,7 +162,7 @@ test('join accepts the taphoa deep-link path and enters the shop', async () => {
     'K7Q4MZ2P9HXDT3VA',
   );
   await fireEvent.press(screen.getByTestId('join-store-submit'));
-  expect(await screen.findByTestId('camera-screen')).toBeOnTheScreen();
+  expect(await screen.findByTestId('live-camera-screen')).toBeOnTheScreen();
 });
 
 test('onboarding can open join and sign out of only the current session', async () => {
