@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, waitFor } from '@testing-library/react-native';
 
-import { resetMockDb } from '@/test/mock';
+import { resetMockDb, setMockScenario } from '@/test/mock';
 import { useCartStore } from '@/stores/cart';
 import {
   createTestQueryClient,
@@ -48,6 +48,7 @@ beforeEach(() => {
 
 describe('viewfinder isolation', () => {
   it('cart adds and edits never re-render the live camera preview', async () => {
+    setMockScenario('match');
     const queryClient = createTestQueryClient();
     await render(<CameraScreen />, queryClient);
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));

@@ -25,11 +25,23 @@ export type PictureTaker = {
 export async function takePhoto(
   camera: PictureTaker | null,
   options?: { shutterSound: boolean },
-): Promise<Photo> {
+): Promise<Photo & { previewMirrored?: boolean }> {
   if (!camera) throw new Error('camera not ready');
   const picture = await captureStill(camera, { quality: 0.6, ...options });
   if (!picture) throw new Error('no photo');
-  return { uri: picture.uri, width: picture.width, height: picture.height };
+  return {
+    uri: picture.uri,
+    width: picture.width,
+    height: picture.height,
+    ...(Platform.OS === 'web' && {
+      previewMirrored: webPreviewMirrored(picture),
+    }),
+  };
+}
+
+// Expo Camera mirrors a front-facing preview, while its captured canvas is unmirrored.
+function webPreviewMirrored(picture: { exif?: { facingMode?: string } }) {
+  return (picture.exif?.facingMode ?? 'user') === 'user';
 }
 
 export function toUploadFile(photo: Photo): UploadFile {
@@ -96,9 +108,7 @@ export async function takeProbePhoto(
       // mirrors facingMode=user, including the desktop/fake-device fallback
       // when facingMode is absent, even with facing="back" and mirror=false.
       // The captured canvas itself is unmirrored (isImageMirror defaults false).
-      previewMirrored:
-        Platform.OS === 'web' &&
-        (picture.exif?.facingMode ?? 'user') === 'user',
+      previewMirrored: Platform.OS === 'web' && webPreviewMirrored(picture),
     };
   } finally {
     discardProbePhoto(picture.uri);

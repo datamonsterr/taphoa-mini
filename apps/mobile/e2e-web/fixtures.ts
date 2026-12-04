@@ -1025,6 +1025,14 @@ export async function scanAndAdd(
     name: product.name,
     price: product.price,
   });
+  if (scan.body.detections.length > 1) {
+    await button(
+      page.getByTestId('live-camera-cart'),
+      `Thêm ${product.name}, ${formatVnd(product.price)}`,
+    )
+      .first()
+      .click();
+  }
   await expect(
     page
       .getByTestId('live-camera-cart')
