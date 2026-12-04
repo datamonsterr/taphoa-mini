@@ -557,7 +557,7 @@ async fn create_scan(
         .iter()
         .map(|detection| detection.embedding.as_slice())
         .collect();
-    let search = vector_index
+    let mut search = vector_index
         .search_for_scan(
             &pool,
             actor.store_id,
@@ -570,13 +570,13 @@ async fn create_scan(
             crate::error::log_anyhow_error!(error, &error, "vector search failed");
             ApiError::internal()
         })?;
-    let search_ms = search_wall.elapsed().as_secs_f64() * 1000.0;
-    let crop_geometry = work
+    let mut search_ms = search_wall.elapsed().as_secs_f64() * 1000.0;
+    let crop_geometry: Vec<_> = work
         .detections
         .iter()
         .map(|detection| pipeline::crop_geometry(detection, &work.image))
         .collect();
-    let refined = if multi_checkout {
+    let mut refined = if multi_checkout {
         let mut hits = search.hits.clone();
         pipeline::refine_partial_views(
             work.image,
@@ -592,6 +592,58 @@ async fn create_scan(
     } else {
         None
     };
+    if search.catalog.serving_gallery && !embeddings.is_empty() {
+        let gallery_wall = Instant::now();
+        let gallery = state
+            .gallery_cache
+            .load_epoch(
+                &pool,
+                actor.store_id,
+                embedder.model(),
+                search.catalog.epoch,
+            )
+            .await
+            .map_err(|error| {
+                crate::error::log_anyhow_error!(error, &error, "recognition gallery load failed");
+                ApiError::internal()
+            })?;
+        if gallery.dim == embedder.dim() {
+            let queries: Vec<_> = embeddings
+                .iter()
+                .map(|embedding| embedding.to_vec())
+                .collect();
+            let truncated: Vec<_> = crop_geometry
+                .iter()
+                .map(|&geometry| multi_checkout && geometry == 0.0)
+                .collect();
+            let scoring_gallery = gallery.clone();
+            let gallery_hits = tokio::task::spawn_blocking(move || {
+                let queries: Vec<_> = queries.iter().map(Vec::as_slice).collect();
+                scoring_gallery.score_batch_with_floor(
+                    &queries,
+                    &truncated,
+                    lookup_limit,
+                    None,
+                    config.match_floor,
+                )
+            })
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "recognition gallery scoring failed");
+                ApiError::internal()
+            })?;
+            pipeline::merge_gallery_hits(
+                &mut search,
+                refined.as_deref_mut(),
+                &pool,
+                &gallery,
+                gallery_hits,
+            )
+            .await
+            .map_err(pipeline::database_failure)?;
+        }
+        search_ms += gallery_wall.elapsed().as_secs_f64() * 1000.0;
+    }
     let gallery_epoch = search.catalog.epoch;
     let policy_id = search.catalog.policy_id;
     let rated = pipeline::rate_detections(

@@ -8,8 +8,8 @@ use std::{
     time::{Duration, Instant},
 };
 use taphoa_recognition::{
-    EmbedError, Embedder, ImageEncoding, PointPrompt, PointSegment, PointSegmenter, Segment,
-    SegmentError, Segmenter,
+    EmbedError, Embedder, ImageEncoding, MaskedSegment, PointPrompt, PointSegment, PointSegmenter,
+    Segment, SegmentError, Segmenter,
     ocr::{DocumentSignal, OcrError, OcrLine, ReceiptOcr, TextBox, TextDetector},
     wire::{self, *},
 };
@@ -26,6 +26,7 @@ impl Drop for CallDeadline {
 
 const HEALTH_INTERVAL: Duration = Duration::from_secs(15);
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
+const FINETUNE_RETRY_DELAY: Duration = Duration::from_secs(15);
 #[derive(Debug)]
 enum Circuit {
     Closed(u64),
@@ -118,6 +119,7 @@ pub struct RemoteModels {
     token: String,
     client: reqwest::Client,
     circuit: Mutex<Circuit>,
+    finetune_retry_at: tokio::sync::Mutex<Option<Instant>>,
     runtime: tokio::runtime::Handle,
     local: AppState,
     model: String,
@@ -170,6 +172,7 @@ impl RemoteModels {
             token: token.into(),
             client,
             circuit: Mutex::new(Circuit::Open { generation: 0 }),
+            finetune_retry_at: tokio::sync::Mutex::new(None),
             runtime: tokio::runtime::Handle::current(),
             local,
             model: format!("dinov2-vits14-onnx@1/{side}"),
@@ -410,6 +413,44 @@ impl RemoteModels {
         Ok(result)
     }
 
+    pub async fn v2_finetune_store(
+        &self,
+        request: &FinetuneStoreRequest,
+    ) -> Result<FinetuneStoreResponse, RemoteError> {
+        let unavailable = || RemoteError {
+            status: 503,
+            message: "worker fine-tuning temporarily unavailable".into(),
+        };
+        // A single in-flight request also acts as the probe when the cooldown expires.
+        let mut retry_at = self
+            .finetune_retry_at
+            .try_lock()
+            .map_err(|_| unavailable())?;
+        if retry_at.is_some_and(|retry| retry > Instant::now()) {
+            return Err(unavailable());
+        }
+        let result = self
+            .request_v2("finetune-store", Some(request))
+            .await
+            .and_then(|result: FinetuneStoreResponse| {
+                let norm: f32 = result.prototype.iter().map(|v| v * v).sum();
+                if result.model_key != request.model_key
+                    || result.dim != request.dim
+                    || !Self::v2_valid_vector(&result.prototype, request.dim)
+                    || (norm - 1.0).abs() > 1e-3
+                    || !(request.min_threshold..=1.0).contains(&result.accept_threshold)
+                    || !matches!(result.provider.as_str(), "cpu" | "cuda")
+                {
+                    return Err(Self::v2_protocol_error());
+                }
+                Ok(result)
+            });
+        *retry_at = result
+            .is_err()
+            .then(|| Instant::now() + FINETUNE_RETRY_DELAY);
+        result
+    }
+
     async fn v2_model_dim(&self, model_key: &str) -> Result<usize, RemoteError> {
         self.v2_capabilities()
             .await?
@@ -451,6 +492,11 @@ impl RemoteModels {
                 .body(body)
         } else {
             self.client.get(url)
+        };
+        let request = if operation == "finetune-store" {
+            request.timeout(Duration::from_millis(FINETUNE_TIMEOUT_MS))
+        } else {
+            request
         };
         let started = Instant::now();
         let result = self
@@ -748,6 +794,51 @@ impl Segmenter for RemoteModels {
             },
         )
     }
+
+    fn segment_with_masks(
+        &self,
+        image: &[u8],
+        control: Option<&taphoa_recognition::work::WorkControl>,
+    ) -> Result<Vec<MaskedSegment>, SegmentError> {
+        let control = control.cloned().or_else(taphoa_recognition::work::current);
+        if let Some(control) = &control {
+            control.check()?;
+        }
+        taphoa_recognition::work::scope(control.clone(), || {
+            self.call(
+                "segment-masks",
+                || {
+                    let masks: Vec<PointResponse> =
+                        self.image("segment-masks", image)
+                            .map_err(|error| match error {
+                                CallError::Client(remote) if remote.status == 404 => {
+                                    CallError::Unavailable("worker_mask_route")
+                                }
+                                other => other,
+                            })?;
+                    if masks.len() > 64 {
+                        return Err(CallError::Unavailable("worker_mask_count"));
+                    }
+                    masks
+                        .into_iter()
+                        .map(|mask| {
+                            let mask = mask
+                                .into_segment()
+                                .map_err(|_| CallError::Unavailable("worker_mask_shape"))?;
+                            Ok((mask.segment, Some(mask.mask)))
+                        })
+                        .collect()
+                },
+                |local| {
+                    let model = self
+                        .local_lease(local.model_segmenter())
+                        .map_err(|_| Self::unavailable())?
+                        .ok_or_else(Self::unavailable)?;
+                    model.segment_with_masks(image, control.as_ref())
+                },
+            )
+        })
+    }
 }
 impl Embedder for RemoteModels {
     fn model(&self) -> &str {
@@ -979,6 +1070,80 @@ mod tests {
         ocr::{FakeReceiptOcr, FakeTextDetector},
     };
     const TOKEN: &str = "a-unit-test-token-at-least-32-characters";
+
+    #[tokio::test]
+    async fn finetune_client_authenticates_validates_and_opens_its_circuit() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let worker_calls = calls.clone();
+        let app = Router::new().route(
+            "/v2/finetune-store",
+            post(move |headers: axum::http::HeaderMap, bytes: Bytes| {
+                let calls = worker_calls.clone();
+                async move {
+                    assert_eq!(headers[header::AUTHORIZATION], format!("Bearer {TOKEN}"));
+                    assert_eq!(headers[header::CONTENT_TYPE], CONTENT_TYPE_V2);
+                    let request: FinetuneStoreRequest = wire::decode(&bytes).unwrap();
+                    assert_eq!(request.positives.len(), 15);
+                    assert_eq!(request.negatives.len(), 1);
+                    let mut prototype = request.positives[0].clone();
+                    if calls.fetch_add(1, Ordering::SeqCst) == 1 {
+                        prototype[0] = 0.0;
+                    }
+                    (
+                        [(header::CONTENT_TYPE, CONTENT_TYPE_V2)],
+                        wire::encode(&FinetuneStoreResponse {
+                            model_key: request.model_key,
+                            dim: request.dim,
+                            prototype,
+                            accept_threshold: 0.75,
+                            provider: "cuda".into(),
+                        })
+                        .unwrap(),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let remote = ready_remote(&url, TOKEN, AppState::default()).unwrap();
+        let mut positive = vec![0.0; 384];
+        positive[0] = 1.0;
+        let mut negative = vec![0.0; 384];
+        negative[1] = 1.0;
+        let request = FinetuneStoreRequest {
+            model_key: "test-model".into(),
+            dim: 384,
+            positives: vec![positive; 15],
+            negatives: vec![negative],
+            min_threshold: 0.6,
+        };
+        assert_eq!(
+            remote.v2_finetune_store(&request).await.unwrap().provider,
+            "cuda"
+        );
+        assert_eq!(
+            remote
+                .v2_finetune_store(&request)
+                .await
+                .err()
+                .unwrap()
+                .status,
+            502
+        );
+        assert_eq!(
+            remote
+                .v2_finetune_store(&request)
+                .await
+                .err()
+                .unwrap()
+                .status,
+            503
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert!(remote.healthy());
+        server.abort();
+    }
     #[tokio::test]
     async fn v2_client_checks_model_dimensions_and_view_order() {
         let app = Router::new()

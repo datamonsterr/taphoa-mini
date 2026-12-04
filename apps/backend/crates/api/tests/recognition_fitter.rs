@@ -3,7 +3,7 @@ mod common;
 
 use axum::{
     Router,
-    body::Body,
+    body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
 use chrono::{DateTime, Utc};
@@ -23,11 +23,18 @@ use std::{
 use taphoa_api::{
     AppState,
     catalog::index_jobs::WorkerConfig,
-    recognition::fitter::{Fitter, sweep_purges},
+    images::PgImageRepository,
+    recognition::{
+        fitter::{Fitter, sweep_purges},
+        pgvector::PgVectorIndex,
+    },
     router,
     storage::{MemoryObjectStore, ObjectStore, SignedUrl},
 };
-use taphoa_recognition::{EmbedError, Embedder};
+use taphoa_recognition::{
+    EmbedError, Embedder, ImageEncoding, PointPrompt, PointSegment, PointSegmenter, Segment,
+    SegmentError, Segmenter,
+};
 use tokio::sync::{Notify, watch};
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -78,7 +85,10 @@ impl ObjectStore for TempStorage {
     }
 
     async fn presign_get(&self, key: &str, ttl: Duration) -> anyhow::Result<SignedUrl> {
-        self.objects.presign_get(key, ttl).await
+        Ok(SignedUrl {
+            url: format!("https://storage.test/{key}"),
+            expires_at: Utc::now() + chrono::Duration::from_std(ttl)?,
+        })
     }
 }
 
@@ -95,10 +105,81 @@ impl Embedder for ColorEmbedder {
         let rgb = taphoa_recognition::crop::decode_limited(image)
             .map_err(EmbedError::InvalidImage)?
             .into_rgb8();
-        let color = usize::from(rgb.get_pixel(0, 0)[0] > 100);
+        let color = usize::from(rgb.get_pixel(rgb.width() / 2, rgb.height() / 2)[0] > 100);
         let mut vector = vec![0.0; self.0];
         vector[color] = 1.0;
         Ok(vector)
+    }
+}
+
+struct EnrollmentSegmenter;
+
+impl PointSegmenter for EnrollmentSegmenter {
+    fn encode(&self, image: &[u8]) -> Result<Arc<ImageEncoding>, SegmentError> {
+        let rgb = taphoa_recognition::crop::decode_limited(image)
+            .map_err(SegmentError::InvalidImage)?
+            .into_rgb8();
+        Ok(Arc::new(ImageEncoding::external(
+            rgb.width(),
+            rgb.height(),
+            Arc::new(()),
+        )))
+    }
+
+    fn decode_points(
+        &self,
+        encoding: &ImageEncoding,
+        points: &[PointPrompt],
+    ) -> Result<PointSegment, SegmentError> {
+        assert_eq!(
+            points,
+            &[PointPrompt {
+                x: 21.0,
+                y: 20.0,
+                label: 1
+            }]
+        );
+        Ok(PointSegment {
+            segment: Segment {
+                bbox: [6.0, 10.0, 30.0, 20.0],
+                score: 0.9,
+                area: 600,
+            },
+            mask: image::GrayImage::from_fn(encoding.width, encoding.height, |x, y| {
+                image::Luma([if (6..36).contains(&x) && (10..30).contains(&y) {
+                    255
+                } else {
+                    0
+                }])
+            }),
+        })
+    }
+}
+
+impl Segmenter for EnrollmentSegmenter {
+    fn segment(&self, image: &[u8]) -> Result<Vec<Segment>, SegmentError> {
+        Ok(self
+            .segment_with_masks(image, None)?
+            .into_iter()
+            .map(|(segment, _)| segment)
+            .collect())
+    }
+
+    fn segment_with_masks(
+        &self,
+        image: &[u8],
+        _: Option<&taphoa_recognition::work::WorkControl>,
+    ) -> Result<Vec<taphoa_recognition::MaskedSegment>, SegmentError> {
+        let encoding = self.encode(image)?;
+        let foreground = self.decode_points(
+            &encoding,
+            &[PointPrompt {
+                x: 21.0,
+                y: 20.0,
+                label: 1,
+            }],
+        )?;
+        Ok(vec![(foreground.segment, Some(foreground.mask))])
     }
 }
 
@@ -117,11 +198,20 @@ struct Fixture {
 
 impl Fixture {
     async fn staged(pool: PgPool, dim: usize) -> Self {
+        Self::staged_frames(pool, dim, FRAMES).await
+    }
+
+    async fn staged_frames(pool: PgPool, dim: usize, frame_count: usize) -> Self {
         let storage = Arc::new(TempStorage::default());
         let mut state = AppState {
             postgres: Some(pool.clone()),
             embedder: Some(Arc::new(ColorEmbedder(dim))),
+            segmenter: Some(Arc::new(EnrollmentSegmenter)),
+            point_segmenter: Some(Arc::new(EnrollmentSegmenter)),
+            storage: Some(Arc::new(TempStorage::default())),
             temp_storage: Some(storage.clone()),
+            image_repository: Some(Arc::new(PgImageRepository(pool.clone()))),
+            vector_index: Some(Arc::new(PgVectorIndex::new(pool.clone()))),
             ..AppState::default()
         };
         common::clerk::install(&mut state);
@@ -138,7 +228,7 @@ impl Fixture {
         assert_eq!(store.status, StatusCode::CREATED, "{}", store.body);
         let store = serde_json::from_value(store.body["store"]["id"].clone()).unwrap();
         let import = Uuid::new_v4();
-        let bytes: Vec<_> = (0..FRAMES)
+        let bytes: Vec<_> = (0..frame_count)
             .map(|i| {
                 let color = if i < 2 { 10 } else { 200 };
                 let image = image::RgbImage::from_pixel(48, 40, image::Rgb([color, 10, 20]));
@@ -163,7 +253,7 @@ impl Fixture {
             "POST",
             IMPORTS,
             Some(&token),
-            json!({"id":import,"capture_ms":1000,"frames":frames}),
+            json!({"id":import,"capture_ms":(frame_count - 1) * 500,"frames":frames}),
         )
         .await;
         assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
@@ -289,7 +379,7 @@ impl Fixture {
         .await
         .unwrap();
         assert_eq!(rows, 0);
-        for ordinal in 0..FRAMES {
+        for ordinal in 0..self.bytes.len() {
             assert!(!self.storage.exists(&self.key(ordinal)).await.unwrap());
         }
     }
@@ -315,7 +405,7 @@ impl Fixture {
         assert_eq!(
             self.indexed_events().await,
             vec![json!({
-                "product_id":self.product, "index_status":"ready", "reference_count":FRAMES,
+                "product_id":self.product, "index_status":"ready", "reference_count":self.bytes.len(),
             })]
         );
         let gallery = self
@@ -329,6 +419,115 @@ impl Fixture {
         assert_eq!(gallery.bundles.len(), 1);
         assert_eq!(gallery.bundles[0].product_id, self.product);
     }
+
+    async fn scan(&self) -> Value {
+        let mut state = self.state.clone();
+        state.gallery_cache = Arc::default();
+        let mut body = b"--SCAN\r\ncontent-disposition: form-data; name=\"image\"; filename=\"photo.png\"\r\ncontent-type: image/png\r\n\r\n".to_vec();
+        body.extend_from_slice(&self.bytes[0]);
+        body.extend_from_slice(b"\r\n--SCAN--\r\n");
+        let response = router(state)
+            .oneshot(
+                Request::post("/v1/recognition/scans")
+                    .header("content-type", "multipart/form-data; boundary=SCAN")
+                    .header("authorization", format!("Bearer {}", self.token))
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let json: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 128 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(status, StatusCode::CREATED, "{json}");
+        json
+    }
+}
+
+#[sqlx::test(migrator = "taphoa_api::MIGRATOR")]
+#[ignore = "requires DATABASE_URL"]
+async fn all_fifteen_masked_training_samples_survive_raw_media_purge(pool: PgPool) {
+    let f = Fixture::staged_frames(pool, 384, 15).await;
+    f.enqueue().await;
+    assert!(f.fitter().process_next().await.unwrap());
+    f.assert_ready(1).await;
+    f.assert_purged("ready").await;
+    let rows: Vec<(i16, Vec<u8>, Vector)> = sqlx::query_as(
+        "SELECT ordinal, cutout, embedding FROM recognition_import_samples
+         WHERE store_id=$1 ORDER BY ordinal",
+    )
+    .bind(f.store)
+    .fetch_all(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 15);
+    for (i, (ordinal, cutout, embedding)) in rows.into_iter().enumerate() {
+        assert_eq!(usize::try_from(ordinal).unwrap(), i);
+        assert_ne!(cutout, f.bytes[i]);
+        assert!(!f.storage.exists(&f.key(i)).await.unwrap());
+        let image = taphoa_recognition::crop::decode_limited(&cutout)
+            .unwrap()
+            .into_rgb8();
+        assert_eq!(
+            *image.get_pixel(0, 0),
+            taphoa_recognition::crop::CUTOUT_BACKGROUND
+        );
+        assert_eq!(
+            image.get_pixel(image.width() / 2, image.height() / 2)[0],
+            if i < 2 { 10 } else { 200 }
+        );
+        let embedding: Vec<f32> = embedding.into();
+        assert_eq!(embedding.len(), 384);
+        assert_eq!(embedding[usize::from(i >= 2)], 1.0);
+    }
+
+    let scan = f.scan().await;
+    let detection = &scan["detections"][0];
+    assert_eq!(detection["match"], "matched", "{scan}");
+    assert_eq!(
+        detection["candidates"][0]["product_id"],
+        f.product.to_string()
+    );
+    assert!(detection["candidates"][0]["similarity"].as_f64().unwrap() > 0.9);
+    sqlx::query(
+        "UPDATE recognition_sku_bundles SET suggest_only=true WHERE store_id=$1 AND product_id=$2",
+    )
+    .bind(f.store)
+    .bind(f.product)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    let scan = f.scan().await;
+    assert_eq!(scan["detections"][0]["match"], "ambiguous", "{scan}");
+}
+
+#[sqlx::test(migrator = "taphoa_api::MIGRATOR")]
+#[ignore = "requires DATABASE_URL"]
+async fn unreachable_worker_publishes_cpu_fit(pool: PgPool) {
+    let mut f = Fixture::staged(pool, 384).await;
+    f.enqueue().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    f.state.remote_models = Some(Arc::new(
+        taphoa_api::remote_models::RemoteModels::new(
+            &url,
+            "fitter-test-inference-token-0123456789",
+            f.state.clone(),
+        )
+        .unwrap(),
+    ));
+    assert!(f.fitter().process_next().await.unwrap());
+    f.assert_purged("ready").await;
+    let source: String = sqlx::query_scalar(
+        "SELECT fit_recipe->>'fit_source' FROM recognition_sku_bundles WHERE store_id=$1",
+    )
+    .bind(f.store)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(source, "local_cpu");
 }
 
 #[sqlx::test(migrator = "taphoa_api::MIGRATOR")]

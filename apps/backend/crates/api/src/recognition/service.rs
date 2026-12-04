@@ -3,7 +3,7 @@
 //! block the async runtime or add per-detection database round trips.
 use super::{
     bandit::{BanditContext, BanditDecision, BanditMode, BanditPolicy, PresentationAction},
-    gallery_cache::partial_view_boost,
+    gallery_cache::{GalleryHit, StoreGallery, partial_view_boost},
     reranker::{self, CandidateFeatures, RerankerWeights, score_candidate},
 };
 use crate::{
@@ -11,7 +11,7 @@ use crate::{
     auth::Actor,
     images::ImageRow,
     model_holder::ModelLease,
-    recognition::classify::{self, DedupeKey, MatchClass},
+    recognition::classify::{self, DedupeKey, GalleryAcceptance, MatchClass},
     vector::{ScanSearch, VectorHit, VectorIndex},
 };
 use axum::http::StatusCode;
@@ -21,10 +21,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::PgPool;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     time::{Duration, Instant},
 };
-use taphoa_recognition::{Embedder, Segmenter, crop::crop_with_padding, work::WorkControl};
+use taphoa_recognition::{Embedder, Segmenter, crop::cutout, work::WorkControl};
 use uuid::Uuid;
 
 /// Public segmenter id recorded on scans while phase one runs MobileSAM.
@@ -118,47 +118,48 @@ pub(crate) fn block_pipeline(
 ) -> Result<BlockingResult, StageError> {
     let started = std::time::Instant::now();
     let decoded = decode_rgb(image_bytes)?;
-    let segments = match mode {
-        ScanMode::Multi => {
-            segmenter.segment_with_masks(image_bytes, taphoa_recognition::work::current().as_ref())
-        }
-        ScanMode::Single => crate::inference::segment(segmenter, image_bytes).map(|segments| {
-            let (width, height) = decoded.dimensions();
-            vec![(
-                classify::pick_single(&segments, width, height)
-                    .unwrap_or_else(|| classify::whole_image_box(width, height)),
-                None,
-            )]
-        }),
-    }
-    .map_err(|error| match error {
-        taphoa_recognition::SegmentError::InvalidImage(_) => {
-            StageError::InvalidImage(error.to_string())
-        }
-        taphoa_recognition::SegmentError::Remote(error) => StageError::Remote(error),
-        taphoa_recognition::SegmentError::Cancelled(_) => {
-            StageError::Remote(taphoa_recognition::wire::RemoteError {
-                status: 503,
-                message: "request deadline exceeded".into(),
-            })
-        }
-        other => StageError::Inference(other.to_string()),
-    })?;
+    let mut segments: Vec<_> = segmenter
+        .segment_with_masks(image_bytes, taphoa_recognition::work::current().as_ref())
+        .map_err(|error| match error {
+            taphoa_recognition::SegmentError::InvalidImage(_) => {
+                StageError::InvalidImage(error.to_string())
+            }
+            taphoa_recognition::SegmentError::Remote(error) => StageError::Remote(error),
+            taphoa_recognition::SegmentError::Cancelled(_) => {
+                StageError::Remote(taphoa_recognition::wire::RemoteError {
+                    status: 503,
+                    message: "request deadline exceeded".into(),
+                })
+            }
+            other => StageError::Inference(other.to_string()),
+        })?
+        .into_iter()
+        .filter_map(|(segment, mask)| Some((segment, mask?)))
+        .collect();
     let segment_ms = started.elapsed().as_secs_f64() * 1000.0;
     let chosen = match mode {
         ScanMode::Multi => {
-            let mut segments = segments;
             // Keep the strongest boxes when the segmenter reports more than we accept.
             segments.sort_by(|(a, _), (b, _)| b.score.total_cmp(&a.score));
             segments.truncate(max_detections);
             segments
         }
-        ScanMode::Single => segments,
+        ScanMode::Single => {
+            let (width, height) = decoded.dimensions();
+            let boxes: Vec<_> = segments
+                .iter()
+                .map(|(segment, _)| segment.clone())
+                .collect();
+            classify::pick_single(&boxes, width, height)
+                .and_then(|chosen| segments.into_iter().find(|(segment, _)| *segment == chosen))
+                .into_iter()
+                .collect()
+        }
     };
     let started_embed = std::time::Instant::now();
     let mut picks = Vec::with_capacity(chosen.len());
     for (segment, mask) in chosen {
-        let Some(crop) = crop_with_padding(&decoded, segment.bbox, CROP_PADDING) else {
+        let Some(crop) = cutout(&decoded, &mask, segment.bbox, CROP_PADDING) else {
             continue;
         };
         picks.push(((segment, mask), crop));
@@ -196,7 +197,7 @@ pub(crate) fn block_pipeline(
                     area: segment.area,
                     embedding,
                     thumbnail,
-                    mask,
+                    mask: Some(mask),
                 },
             )
             .collect(),
@@ -272,10 +273,16 @@ pub(crate) async fn refine_partial_views(
             .then_with(|| score_b.total_cmp(score_a))
     });
     selected.truncate(MAX_EXTRA_VIEWS_PER_SCAN);
+    let selected: Vec<_> = selected
+        .into_iter()
+        .filter_map(|(position, _, _, bbox)| {
+            Some((position, bbox, detections[position].mask.clone()?))
+        })
+        .collect();
     // A tight view can only help if at least one selected proposal has a supported SKU.
     if Instant::now() >= deadline
-        || !selected.iter().any(|&(position, ..)| {
-            hits[position]
+        || !selected.iter().any(|(position, ..)| {
+            hits[*position]
                 .first()
                 .is_some_and(|hit| hit.similarity >= config.match_floor)
         })
@@ -296,8 +303,8 @@ pub(crate) async fn refine_partial_views(
         let (positions, crops): (Vec<_>, Vec<_>) = selected
             .into_iter()
             .take_while(|_| control.check().is_ok())
-            .filter_map(|(position, _, _, bbox)| {
-                crop_with_padding(&image, bbox, 0.0).map(|crop| (position, crop))
+            .filter_map(|(position, bbox, mask)| {
+                cutout(&image, &mask, bbox, 0.0).map(|crop| (position, crop))
             })
             .unzip();
         if crops.is_empty() || control.check().is_err() {
@@ -471,6 +478,7 @@ struct CooccurrencePair {
 #[derive(sqlx::FromRow)]
 pub(crate) struct ScanCatalog {
     pub epoch: i64,
+    pub serving_gallery: bool,
     pub policy_id: Option<i64>,
     #[sqlx(json(nullable))]
     weights: Option<RerankerWeights>,
@@ -480,6 +488,8 @@ pub(crate) struct ScanCatalog {
     products: Vec<ScanProduct>,
     #[sqlx(json)]
     hits: Vec<ScanHit>,
+    #[sqlx(skip)]
+    gallery_acceptance: HashMap<Uuid, GalleryAcceptance>,
 }
 
 impl ScanCatalog {
@@ -504,7 +514,8 @@ pub(crate) fn scan_catalog_sql(hits_query: &str) -> sqlx::AssertSqlSafe<String> 
         r#"WITH hits AS MATERIALIZED ({hits_query}), product_info AS (
             {PRODUCT_INFO_SQL} AND p.id IN (SELECT product_id FROM hits)
         )
-        SELECT COALESCE(s.epoch, 0) AS epoch, p.id AS policy_id, p.weights, p.gates, p.bandit_config,
+        SELECT COALESCE(s.epoch, 0) AS epoch, COALESCE(s.is_serving, false) AS serving_gallery,
+            p.id AS policy_id, p.weights, p.gates, p.bandit_config,
             COALESCE((SELECT jsonb_agg(to_jsonb(product_info)) FROM product_info), '[]') AS products,
             COALESCE((SELECT jsonb_agg(to_jsonb(hits) ORDER BY ordinality, similarity DESC, product_id)
                       FROM hits WHERE ordinality IS NOT NULL), '[]') AS hits
@@ -515,6 +526,72 @@ pub(crate) fn scan_catalog_sql(hits_query: &str) -> sqlx::AssertSqlSafe<String> 
          AND p.feature_schema_version BETWEEN 1 AND {feature_version}
          AND NOT p.eval_metrics @> '{{"shadow_only":true}}'::jsonb"#
     ))
+}
+
+pub(crate) async fn merge_gallery_hits(
+    search: &mut ScanSearch,
+    refined: Option<&mut [Vec<VectorHit>]>,
+    pool: &PgPool,
+    gallery: &StoreGallery,
+    gallery_hits: Vec<Vec<GalleryHit>>,
+) -> Result<(), sqlx::Error> {
+    let gates = &mut search.catalog.gallery_acceptance;
+    gates.extend(gallery.bundles.iter().map(|sku| {
+        (
+            sku.product_id,
+            GalleryAcceptance {
+                accept_threshold: sku.accept_threshold,
+                suggest_only: sku.suggest_only,
+            },
+        )
+    }));
+    let mut existing: HashSet<_> = search
+        .catalog
+        .products
+        .iter()
+        .map(|product| product.id)
+        .collect();
+    let missing: Vec<_> = gallery_hits
+        .iter()
+        .flatten()
+        .filter_map(|hit| existing.insert(hit.product_id).then_some(hit.product_id))
+        .collect();
+    let metadata = product_metadata(pool, gallery.store_id, missing).await?;
+    search.catalog.products.extend(
+        metadata
+            .into_iter()
+            .map(|(id, info)| ScanProduct { id, info }),
+    );
+    let active: HashSet<_> = search
+        .catalog
+        .products
+        .iter()
+        .map(|product| product.id)
+        .collect();
+    let merge = |batch: &mut [Vec<VectorHit>]| {
+        for (hits, staged) in batch.iter_mut().zip(&gallery_hits) {
+            hits.retain(|hit| !gates.contains_key(&hit.product_id));
+            hits.extend(
+                staged
+                    .iter()
+                    .filter(|hit| active.contains(&hit.product_id))
+                    .map(|hit| VectorHit {
+                        product_id: hit.product_id,
+                        similarity: hit.similarity,
+                    }),
+            );
+            hits.sort_unstable_by(|a, b| {
+                b.similarity
+                    .total_cmp(&a.similarity)
+                    .then_with(|| a.product_id.cmp(&b.product_id))
+            });
+        }
+    };
+    merge(&mut search.hits);
+    if let Some(refined) = refined {
+        merge(refined);
+    }
+    Ok(())
 }
 
 pub(crate) async fn scan_catalog(
@@ -590,17 +667,36 @@ pub(crate) fn rate_detections(
     detections: Vec<BlockedDetection>,
     crop_geometry: Vec<f32>,
     mut search: ScanSearch,
-    refined: Option<Vec<Vec<VectorHit>>>,
+    mut refined: Option<Vec<Vec<VectorHit>>>,
     display_limit: usize,
     purpose: ScanPurpose,
     config: classify::RecognitionConfig,
 ) -> Vec<RatedDetection> {
     let checkout = purpose == ScanPurpose::Checkout;
-    let threshold = if checkout {
-        config.match_threshold
-    } else {
-        config.duplicate_threshold
-    };
+    let gates = search.catalog.gallery_acceptance;
+    if gates.values().any(|sku| sku.suggest_only) {
+        let eligible = |hit: &VectorHit| {
+            gates
+                .get(&hit.product_id)
+                .is_none_or(|sku| !sku.suggest_only)
+        };
+        for (position, hits) in search.hits.iter_mut().enumerate() {
+            let mut existing = hits.iter().filter(|&hit| eligible(hit));
+            if let Some(top) = existing.next()
+                && config.classify_candidate(
+                    Some(top.similarity),
+                    existing.next().map(|hit| hit.similarity),
+                    !checkout,
+                    gates.get(&top.product_id).copied(),
+                ) == MatchClass::Matched
+            {
+                hits.retain(eligible);
+                if let Some(refined) = refined.as_mut() {
+                    refined[position].retain(eligible);
+                }
+            }
+        }
+    }
     let weights = search
         .catalog
         .weights
@@ -639,12 +735,11 @@ pub(crate) fn rate_detections(
         .enumerate()
         .filter_map(|(position, (hits, detection))| {
             let top = hits.first()?;
-            let class = classify::classify(
+            let class = config.classify_candidate(
                 Some(top.similarity),
                 hits.get(1).map(|hit| hit.similarity),
-                threshold,
-                config.match_margin,
-                config.match_floor,
+                !checkout,
+                gates.get(&top.product_id).copied(),
             );
             (checkout && class == MatchClass::Matched && top.similarity >= config.match_floor)
                 .then_some((position, detection.bbox, top.product_id, top.similarity))
@@ -718,12 +813,13 @@ pub(crate) fn rate_detections(
                     features[index].visual_similarity
                 }
             });
-            let class = classify::classify(
+            let class = config.classify_candidate(
                 top,
                 runner,
-                threshold,
-                config.match_margin,
-                config.match_floor,
+                !checkout,
+                order
+                    .first()
+                    .and_then(|&index| gates.get(&raw_hits[index].product_id).copied()),
             );
             let context = BanditContext {
                 top_score: top
@@ -1383,6 +1479,47 @@ mod tests {
     use crate::vector::InMemoryVectorIndex;
     use std::sync::{Arc, Mutex};
 
+    #[test]
+    fn scan_embeddings_are_invariant_to_pixels_outside_the_proposal() {
+        use taphoa_recognition::{MockEmbedder, MockSegmenter, Segment};
+        let segmenter = MockSegmenter {
+            segments: vec![Segment {
+                bbox: [6.0, 6.0, 12.0, 12.0],
+                score: 0.9,
+                area: 144,
+            }],
+        };
+        let photo = |background| {
+            let image = RgbImage::from_fn(24, 24, |x, y| {
+                if (6..18).contains(&x) && (6..18).contains(&y) {
+                    image::Rgb([210, 25, 10])
+                } else {
+                    image::Rgb(background)
+                }
+            });
+            let mut png = std::io::Cursor::new(Vec::new());
+            image.write_to(&mut png, image::ImageFormat::Png).unwrap();
+            png.into_inner()
+        };
+        for mode in [ScanMode::Multi, ScanMode::Single] {
+            let first =
+                block_pipeline(&segmenter, &MockEmbedder, &photo([0, 0, 0]), mode, 4).unwrap();
+            let second =
+                block_pipeline(&segmenter, &MockEmbedder, &photo([255, 255, 255]), mode, 4)
+                    .unwrap();
+            assert_eq!(first.detections.len(), 1);
+            assert_eq!(second.detections.len(), 1);
+            assert_eq!(
+                first.detections[0].embedding,
+                second.detections[0].embedding
+            );
+            assert_eq!(
+                first.detections[0].thumbnail,
+                second.detections[0].thumbnail
+            );
+        }
+    }
+
     struct TightCropEmbedder {
         batches: Mutex<Vec<Vec<(u32, u32)>>>,
         delay: Duration,
@@ -1443,7 +1580,7 @@ mod tests {
                 area: 20 * (20 + i),
                 embedding: vec![0.70, 0.7141428],
                 thumbnail: vec![],
-                mask: None,
+                mask: Some(GrayImage::from_pixel(100, 100, image::Luma([255]))),
             })
             .collect();
         let mut hits = vec![
@@ -1496,7 +1633,7 @@ mod tests {
             area: 900,
             embedding: vec![0.70, 0.7141428],
             thumbnail: vec![],
-            mask: None,
+            mask: Some(GrayImage::from_pixel(100, 100, image::Luma([255]))),
         }];
         let original = vec![vec![VectorHit {
             product_id,

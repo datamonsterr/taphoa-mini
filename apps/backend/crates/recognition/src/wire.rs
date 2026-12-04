@@ -277,3 +277,25 @@ pub struct EmbedViewsResponse {
     pub vectors: Vec<ViewVector>,
     pub timings: TimingsMs,
 }
+
+/// A store-scoped fit assembled by the authenticated API. Negatives are the nearest
+/// prototypes for other SKUs in the same gallery and embedding space.
+#[derive(Serialize, Deserialize)]
+pub struct FinetuneStoreRequest {
+    pub model_key: String,
+    pub dim: usize,
+    pub positives: Vec<Vec<f32>>,
+    pub negatives: Vec<Vec<f32>>,
+    pub min_threshold: f32,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct FinetuneStoreResponse {
+    pub model_key: String,
+    pub dim: usize,
+    pub prototype: Vec<f32>,
+    pub accept_threshold: f32,
+    pub provider: String,
+}
+
+pub const FINETUNE_TIMEOUT_MS: u64 = 1_500;

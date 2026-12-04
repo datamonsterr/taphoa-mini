@@ -83,22 +83,28 @@ async fn scan_suppresses_duplicate_when_only_masks_overlap_enough() {
 
     let mask = |edge_x| {
         let mut mask = image::GrayImage::from_fn(160, 128, |x, y| {
-            image::Luma([u8::from((38..54).contains(&x) && (4..54).contains(&y))])
+            image::Luma([if (38..54).contains(&x) && (4..54).contains(&y) {
+                255
+            } else {
+                0
+            }])
         });
-        mask.put_pixel(edge_x, 4, image::Luma([1]));
+        mask.put_pixel(edge_x, 4, image::Luma([255]));
         mask
     };
     let first = Segment {
         area: 801,
         ..segment([4., 4., 50., 50.], 0.97)
     };
+    // Equal crop sizes keep both candidates in the same match class. The boxes
+    // overlap by only 16 of their 50 columns, while the foreground is nearly identical.
     let second = Segment {
         area: 801,
-        ..segment([38., 4., 22., 50.], 0.93)
+        ..segment([38., 4., 50., 50.], 0.93)
     };
     state.segmenter = Some(Arc::new(MaskSegmenter(vec![
         (first, Some(mask(4))),
-        (second, Some(mask(59))),
+        (second, Some(mask(87))),
     ])));
     let app = router(state);
     let (status, scan, _) = post_scan(&app, &token, Some(&draw_photo()), &[]).await;
@@ -113,7 +119,7 @@ async fn scan_suppresses_duplicate_when_only_masks_overlap_enough() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(observation, (vec![38., 4., 22., 50.], Some(384)));
+    assert_eq!(observation, (vec![38., 4., 50., 50.], Some(384)));
 }
 
 #[tokio::test]

@@ -76,7 +76,7 @@ async fn staged_manifest_upload_and_purge_status() {
     );
     for (field, value) in [
         ("/capture_ms", json!(0)),
-        ("/capture_ms", json!(15_001)),
+        ("/capture_ms", json!(20_001)),
         ("/frames/1/ordinal", json!(0)),
         ("/frames/0/bytes", json!(0)),
         ("/frames/0/bytes", json!(MAX_BYTES + 1)),
@@ -101,18 +101,21 @@ async fn staged_manifest_upload_and_purge_status() {
     let mut capped = body.clone();
     capped["id"] = json!(Uuid::new_v4());
     capped["frames"] = json!(
-        (0..8)
+        (0..15)
             .map(|ordinal| json!({
-                "ordinal": ordinal, "timestamp_ms": 15_000,
+                "ordinal": ordinal, "timestamp_ms": 20_000,
                 "bbox": [0.5, 0.0, 0.5009, 1.0], "bytes": MAX_BYTES,
                 "sha256": "0".repeat(64),
             }))
             .collect::<Vec<_>>()
     );
-    capped["capture_ms"] = json!(15_000);
-    assert_status(&post(capped.clone()).await, StatusCode::CREATED);
-    let mut extra = capped["frames"][7].clone();
-    extra["ordinal"] = json!(8);
+    capped["capture_ms"] = json!(20_000);
+    let max_import = post(capped.clone()).await;
+    assert_status(&max_import, StatusCode::CREATED);
+    assert_eq!(max_import.body["frame_count"], 15);
+    assert_eq!(max_import.body["upload_slots"][14]["ordinal"], 14);
+    let mut extra = capped["frames"][14].clone();
+    extra["ordinal"] = json!(15);
     capped["id"] = json!(Uuid::new_v4());
     capped["frames"].as_array_mut().unwrap().push(extra);
     assert_status(&post(capped).await, StatusCode::BAD_REQUEST);

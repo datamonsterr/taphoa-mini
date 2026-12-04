@@ -21,7 +21,7 @@ use taphoa_api::{
     storage::{S3Store, StorageConfig},
     vector::{InMemoryVectorIndex, VectorIndex},
 };
-use taphoa_recognition::{EmbedError, Embedder, MockSegmenter, Segment};
+use taphoa_recognition::{EmbedError, Embedder, MockSegmenter, Segment, Segmenter, crop};
 use tokio::sync::Semaphore;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -122,6 +122,20 @@ fn segment(bbox: [f32; 4], score: f32) -> Segment {
         score,
         area: bbox[2] as u32 * bbox[3] as u32,
     }
+}
+
+fn expected_crop_embeddings(photo: &[u8], segments: &[Segment]) -> Vec<Vec<f32>> {
+    let image = crop::decode_limited(photo).unwrap().into_rgb8();
+    let segmenter = MockSegmenter {
+        segments: segments.to_vec(),
+    };
+    let crops: Vec<_> = segmenter
+        .segment_with_masks(photo, None)
+        .unwrap()
+        .into_iter()
+        .map(|(segment, mask)| crop::cutout(&image, &mask.unwrap(), segment.bbox, 0.08).unwrap())
+        .collect();
+    TestEmbedder.embed_crops(&crops).unwrap()
 }
 
 /// Scan segments: two red crops overlap (the smaller duplicate must drop),
@@ -422,7 +436,8 @@ async fn assert_persisted(pool: &PgPool, store_id: Uuid, scan_id: &str, red: Uui
 #[tokio::test]
 #[ignore = "real services required; DATABASE_URL, REDIS_URL and all AWS_* storage variables"]
 async fn scan_orders_classes_candidates_and_persists() {
-    let Some((app, state, index)) = build_state(scan_segments()).await else {
+    let segments = scan_segments();
+    let Some((app, state, index)) = build_state(segments.clone()).await else {
         return;
     };
     let pool = state.postgres.clone().unwrap();
@@ -445,7 +460,8 @@ async fn scan_orders_classes_candidates_and_persists() {
     .await
     .unwrap();
 
-    let (status, body, headers) = post_scan(&app, &token, Some(&draw_photo()), &[]).await;
+    let photo = draw_photo();
+    let (status, body, headers) = post_scan(&app, &token, Some(&photo), &[]).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     assert_eq!(headers.get("content-type").unwrap(), "application/json");
     Contract::load().assert_conforms("/v1/recognition/scans", "post", status, &body);
@@ -468,7 +484,17 @@ async fn scan_orders_classes_candidates_and_persists() {
         red.to_string(),
         "candidates are similarity-sorted"
     );
-    approx(red_candidates[0]["similarity"].as_f64().unwrap(), 1.0);
+    let [r, g, b] = RED.map(f32::from);
+    let red_reference = TestEmbedder.colour_vector(r, g, b);
+    let red_similarity = expected_crop_embeddings(&photo, &segments[..1])[0]
+        .iter()
+        .zip(red_reference)
+        .map(|(&query, reference)| f64::from(query) * f64::from(reference))
+        .sum();
+    approx(
+        red_candidates[0]["similarity"].as_f64().unwrap(),
+        red_similarity,
+    );
     assert_eq!(red_candidates[0]["name"], "Nước mắm Phú Quốc");
     assert_eq!(red_candidates[0]["price"], 25_000);
     assert!(red_candidates[0]["default_unit_id"].is_string());
@@ -678,9 +704,10 @@ async fn active_policy_reranks_with_one_basket_signal_and_preserves_the_visual_f
             .find(|candidate| candidate["product_id"] == blue.to_string())
             .unwrap();
         assert_eq!(blue["store_cooccurrence"], 1.0);
+        // The candidate similarity includes any agreement from the tight masked crop.
         let delta = blue["rerank_score"]
             .as_f64()
-            .zip(blue["visual_similarity"].as_f64())
+            .zip(blue["similarity"].as_f64())
             .map(|(score, visual)| score - visual);
         if action == "ask" {
             assert!((delta.unwrap() - 0.02).abs() < 1e-6);
@@ -903,8 +930,9 @@ async fn multi_scan_many_detections_round_trips_unchanged() {
         let pool = state.postgres.clone().unwrap();
         let (store_id, member_id, token) = create_store(&app).await;
         seed_products(&pool, store_id, member_id, &index).await;
-        let (status, body, _) =
-            post_scan(&app, &token, Some(&encode_png(photo)), &[("mode", "multi")]).await;
+        let photo = encode_png(photo);
+        let expected_embeddings = expected_crop_embeddings(&photo, &segments);
+        let (status, body, _) = post_scan(&app, &token, Some(&photo), &[("mode", "multi")]).await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
         let scan_id = body["id"].as_str().unwrap();
         let posted = body["detections"].as_array().unwrap();
@@ -987,10 +1015,9 @@ async fn multi_scan_many_detections_round_trips_unchanged() {
                 );
             }
             assert_eq!(loaded["candidates"], detection["candidates"]);
-            let [r, g, b] = colours[position % colours.len()];
             assert_eq!(
                 embedding.as_ref().unwrap().to_vec(),
-                TestEmbedder.colour_vector(f32::from(r), f32::from(g), f32::from(b)),
+                expected_embeddings[position],
             );
         }
         let crops: i64 = sqlx::query_scalar(

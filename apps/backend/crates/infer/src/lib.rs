@@ -22,9 +22,11 @@ use std::{
 };
 use subtle::ConstantTimeEq;
 use taphoa_recognition::{
-    Embedder, ImageEncoding, PointSegmenter, SegmentError, Segmenter,
-    crop::{crop_with_padding, decode_limited},
+    Embedder, ImageEncoding, PointSegment, PointSegmenter, SegmentError, Segmenter,
+    crop::{crop_with_padding, cutout, decode_limited},
+    finetune::{FinetuneError, PrototypeFitter},
     ocr::{OcrError, OcrLimits, ReceiptOcr, ReceiptOptions, TextDetector},
+    provider::Provider,
     wire::{self, *},
     work::WorkControl,
 };
@@ -56,6 +58,7 @@ struct CachedEncoding {
 struct Engine {
     models: Models,
     encodings: VecDeque<CachedEncoding>,
+    fitter: PrototypeFitter,
 }
 #[derive(Debug)]
 struct Failure(StatusCode, &'static str, String);
@@ -175,7 +178,7 @@ impl Engine {
         let segments = self
             .models
             .segmenter
-            .segment_with_control(&request.image, control)?;
+            .segment_with_masks(&request.image, Some(control))?;
         let segment_ms = elapsed_ms(started);
         let embed_started = Instant::now();
         let mut proposals = Vec::new();
@@ -184,10 +187,10 @@ impl Engine {
             let image = decode_limited(&request.image)
                 .map_err(Failure::bad)?
                 .into_rgb8();
-            for (position, segment) in segments
+            for (segment, mask) in segments
                 .into_iter()
+                .filter_map(|(segment, mask)| Some((segment, mask?)))
                 .take(request.max_proposals.clamp(1, 24))
-                .enumerate()
             {
                 control.check().map_err(|_| Failure::timeout())?;
                 let [x, y, w, h] = segment.bbox;
@@ -200,17 +203,13 @@ impl Engine {
                 ];
                 let mut crops = Vec::new();
                 for (bbox, pad) in boxes.into_iter().take(1 + request.max_extra_views.min(4)) {
-                    let Some(crop) = crop_with_padding(&image, bbox, pad) else {
-                        if crops.is_empty() {
-                            return Err(Failure(
-                                StatusCode::INTERNAL_SERVER_ERROR,
-                                "inference_failed",
-                                "invalid segment bbox".into(),
-                            ));
-                        }
+                    let Some(crop) = cutout(&image, &mask, bbox, pad) else {
                         break;
                     };
                     crops.push(crop);
+                }
+                if crops.is_empty() {
+                    continue;
                 }
                 let views = embed_checked(model, &crops, control)?
                     .into_iter()
@@ -221,7 +220,7 @@ impl Engine {
                     })
                     .collect();
                 proposals.push(ProposalViews {
-                    id: position as u32,
+                    id: proposals.len() as u32,
                     bbox: segment.bbox,
                     quality: segment.score,
                     area: segment.area,
@@ -240,6 +239,27 @@ impl Engine {
                 total_ms: elapsed_ms(started),
             },
         })
+    }
+
+    fn finetune_store(
+        &mut self,
+        request: FinetuneStoreRequest,
+        control: &WorkControl,
+    ) -> Result<Vec<u8>, Failure> {
+        control.check().map_err(|_| Failure::timeout())?;
+        if self.v2_embedder(&request.model_key)?.dim() != request.dim {
+            return Err(Failure::bad("fitting dimension does not match model"));
+        }
+        let response = self.fitter.fit(request).map_err(|error| match error {
+            FinetuneError::Invalid(_) => Failure::bad(error),
+            FinetuneError::Inference(_) => Failure(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "inference_failed",
+                error.to_string(),
+            ),
+        })?;
+        control.check().map_err(|_| Failure::timeout())?;
+        pack(response)
     }
 
     fn embed_views(
@@ -361,7 +381,8 @@ impl Engine {
                         .decode_points(&cached.encoding, &request.points)?,
                 ))
             }
-            "segment" | "encode" | "embed" | "detect-text" | "document-signal" | "read-lines" => {
+            "segment" | "segment-masks" | "encode" | "embed" | "detect-text"
+            | "document-signal" | "read-lines" => {
                 let request: ImageRequest = unpack(bytes)?;
                 let (width, height) = dimensions(&request.image)?;
                 match operation {
@@ -369,6 +390,21 @@ impl Engine {
                         self.models
                             .segmenter
                             .segment_with_control(&request.image, control)?,
+                    ),
+                    "segment-masks" => pack(
+                        self.models
+                            .segmenter
+                            .segment_with_masks(&request.image, Some(control))?
+                            .into_iter()
+                            .filter_map(|(segment, mask)| {
+                                Some(PointSegment {
+                                    segment,
+                                    mask: mask?,
+                                })
+                            })
+                            .take(64)
+                            .map(PointResponse::from_segment)
+                            .collect::<Vec<_>>(),
                     ),
                     "encode" => {
                         let encoding = self.models.points.encode(&request.image)?;
@@ -501,6 +537,7 @@ enum JobInput {
     V1 { operation: String, bytes: Bytes },
     ProposeEmbed(ProposeEmbedRequest),
     EmbedViews(EmbedViewsRequest),
+    FinetuneStore(FinetuneStoreRequest),
 }
 #[derive(Clone)]
 pub struct Service {
@@ -519,6 +556,11 @@ impl Service {
             token.chars().count() >= 32,
             "INFERENCE_TOKEN must contain at least 32 characters"
         );
+        let fit_provider = Provider::parse(
+            Some(provider),
+            std::env::var("INFERENCE_GPU_MEM_MB").ok().as_deref(),
+        )
+        .map_err(anyhow::Error::msg)?;
         let mut capabilities = Vec::with_capacity(models.embedders.len());
         for (model_key, registered) in &models.embedders {
             let dim = registered.embedder.dim();
@@ -548,6 +590,7 @@ impl Service {
             let mut engine = Engine {
                 models,
                 encodings: VecDeque::new(),
+                fitter: PrototypeFitter::new(fit_provider),
             };
             while let Some(command) = receiver.blocking_recv() {
                 let Command::Infer(job) = command else {
@@ -562,6 +605,9 @@ impl Service {
                     }
                     JobInput::ProposeEmbed(request) => engine.propose_embed(request, &job.control),
                     JobInput::EmbedViews(request) => engine.embed_views(request, &job.control),
+                    JobInput::FinetuneStore(request) => {
+                        engine.finetune_store(request, &job.control)
+                    }
                 };
                 let _ = job.reply.send(result);
             }
@@ -608,6 +654,7 @@ impl Service {
         let mut protected = Router::new();
         for path in [
             "segment",
+            "segment-masks",
             "encode",
             "decode-points",
             "embed",
@@ -622,6 +669,7 @@ impl Service {
             .route("/v2/capabilities", get(capabilities))
             .route("/v2/propose-embed", post(infer))
             .route("/v2/embed-views", post(infer))
+            .route("/v2/finetune-store", post(infer))
             .fallback(|| async {
                 Failure(
                     StatusCode::NOT_FOUND,
@@ -723,10 +771,11 @@ async fn guard(State(service): State<Service>, mut request: Request, next: Next)
         )
         .into_response();
     }
-    let deadline = Instant::now() + DEADLINE;
+    let timeout = transport::request_timeout(request.uri().path());
+    let deadline = Instant::now() + timeout;
     request.extensions_mut().insert(permit);
     request.extensions_mut().insert(deadline);
-    match tokio::time::timeout(DEADLINE, next.run(request)).await {
+    match tokio::time::timeout(timeout, next.run(request)).await {
         Ok(r) => r,
         Err(_) => Failure::timeout().into_response(),
     }
@@ -749,6 +798,11 @@ async fn infer(
             let deadline = v2_deadline(deadline, request.deadline_ms);
             (JobInput::EmbedViews(request), deadline, CONTENT_TYPE_V2)
         }
+        "/v2/finetune-store" => (
+            JobInput::FinetuneStore(unpack(&bytes)?),
+            deadline,
+            CONTENT_TYPE_V2,
+        ),
         path => (
             JobInput::V1 {
                 operation: path.trim_start_matches("/v1/").into(),
@@ -865,6 +919,54 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()[header::CONTENT_TYPE], CONTENT_TYPE_V2);
         wire::decode(&to_bytes(response.into_body(), BODY_LIMIT).await.unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn finetune_store_authenticates_and_calibrates_fifteen_samples() {
+        let app = Service::new(fake(), TOKEN, "cpu").unwrap().router();
+        let mut positive = vec![0.0; 384];
+        positive[0] = 1.0;
+        let mut negative = vec![0.0; 384];
+        negative[1] = 1.0;
+        let mut input = FinetuneStoreRequest {
+            model_key: taphoa_recognition::MockEmbedder.model().into(),
+            dim: 384,
+            positives: vec![positive; 15],
+            negatives: vec![negative],
+            min_threshold: 0.65,
+        };
+        let path = "/v2/finetune-store";
+        let mut unauthorized = request_v2(path, &input);
+        unauthorized.headers_mut().remove(header::AUTHORIZATION);
+        assert_eq!(
+            app.clone().oneshot(unauthorized).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let response: FinetuneStoreResponse =
+            response_v2(app.clone().oneshot(request_v2(path, &input)).await.unwrap()).await;
+        assert_eq!(response.model_key, input.model_key);
+        assert_eq!(response.dim, 384);
+        assert_eq!(response.provider, "cpu");
+        assert!(response.prototype[0] > 0.95);
+        assert!((0.65..=1.0).contains(&response.accept_threshold));
+        input.positives.push(input.positives[0].clone());
+        assert_eq!(
+            app.clone()
+                .oneshot(request_v2(path, &input))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        input.positives.pop();
+        input.negatives[0][1] = f32::NAN;
+        assert_eq!(
+            app.oneshot(request_v2(path, &input))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
     }
     #[tokio::test]
     async fn v2_discovers_models_and_returns_ordered_proposals_and_views() {
@@ -1072,6 +1174,7 @@ mod tests {
         let mut engine = Engine {
             models: fake(),
             encodings: VecDeque::new(),
+            fitter: PrototypeFitter::new(Provider::Cpu),
         };
         let bytes = wire::encode(&ImageRequest { image: photo(2, 2) }).unwrap();
         let first: EncodingResponse = unpack(&engine.run("encode", &bytes).unwrap()).unwrap();

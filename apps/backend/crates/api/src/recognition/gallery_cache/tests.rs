@@ -47,6 +47,7 @@ fn scores_best_real_and_centroid_with_a_bounded_conditional_partial_boost() {
         real_medoids: vec![vec![0.0, 1.0], vec![0.8, 0.6]],
         centroid: Some(vec![0.6, 0.8]),
         partial_medoids: vec![vec![1.0, 0.0]],
+        margin_prototype: None,
     };
     let bundles = &mut Arc::get_mut(&mut gallery).unwrap().bundles;
     bundles.push(mixed(b, 2));
@@ -111,7 +112,24 @@ fn bundle_with(
         real_medoids,
         centroid,
         partial_medoids,
+        margin_prototype: None,
     }
+}
+
+#[test]
+fn margin_prototype_can_raise_its_sku_score_without_changing_others() {
+    let a = Uuid::from_u128(1);
+    let b = Uuid::from_u128(2);
+    let mut gallery = gallery(Uuid::new_v4(), "model", 1, 100);
+    let bundles = &mut Arc::get_mut(&mut gallery).unwrap().bundles;
+    bundles.push(bundle_with(a, 1, vec![unit_vec(0.7)], None, vec![]));
+    bundles[0].margin_prototype = Some(unit_vec(0.9));
+    bundles.push(bundle_with(b, 2, vec![unit_vec(0.8)], None, vec![]));
+    let hits = gallery.score_batch(&[&[1.0, 0.0]], &[false], 2, None);
+    assert_eq!(hits[0][0].product_id, a);
+    assert_eq!(hits[0][0].similarity, 0.9);
+    assert_eq!(hits[0][1].product_id, b);
+    assert_eq!(hits[0][1].similarity, 0.8);
 }
 
 #[test]
