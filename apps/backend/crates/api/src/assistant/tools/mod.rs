@@ -212,6 +212,9 @@ fn answer_guidance(name: &str, kind: ToolKind) -> Option<&'static str> {
         "get_catalog_issues" => {
             "Issue groups overlap; never sum issue_counts into a unique product count. For missing reference photos suggest taking reference photos; for duplicates suggest asking the owner to review them; for missing categories suggest an appropriate category without changing data."
         }
+        "observe_scan" => {
+            "Summarize detected items concisely in Vietnamese suitable for voice TTS. If match_class is ambiguous or unknown, or multiple detections may include background false positives, ask how many items are present using live_card. When expected_count is known, keep selected_detections (highest confidence) and call propose_cart_edit when adjusting the cart."
+        }
         _ => return None,
     })
 }
@@ -404,6 +407,8 @@ mod tests {
         names.dedup();
         assert_eq!(names.len(), total, "tool names must be unique");
         assert!(names.contains(&"get_store_overview"));
+        assert!(names.contains(&"observe_scan"));
+        assert!(answer_guidance("observe_scan", ToolKind::Read).is_some());
         for tool in &tools {
             assert_eq!(tool.parameters()["type"], "object", "{}", tool.name());
             assert!(!tool.description_vi().is_empty() && !tool.label_vi().is_empty());

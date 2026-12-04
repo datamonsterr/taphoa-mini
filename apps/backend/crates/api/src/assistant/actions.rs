@@ -400,7 +400,7 @@ async fn owned(conn: &mut PgConnection, actor: &Actor, row: &ActionRow) -> ApiRe
                 CartOperation::SwapSku => Some(FeedbackOp::SwapSku),
                 CartOperation::RemoveFp => Some(FeedbackOp::RemoveFp),
                 CartOperation::AddMissed => Some(FeedbackOp::AddMissed),
-                CartOperation::ChangeQty => None,
+                CartOperation::ChangeQty | CartOperation::SelectTopN => None,
             } {
                 let event = record_feedback_event(
                     conn,
@@ -428,7 +428,7 @@ async fn owned(conn: &mut PgConnection, actor: &Actor, row: &ActionRow) -> ApiRe
                 None
             };
             result["source"] = json!(FeedbackSource::VoiceGlm);
-            result["applied_edit"] = json!({
+            let mut applied_edit = json!({
                 "next_cart_revision": revision,
                 "operation": edit.operation,
                 "proposal_id": edit.proposal_id,
@@ -438,6 +438,16 @@ async fn owned(conn: &mut PgConnection, actor: &Actor, row: &ActionRow) -> ApiRe
                 "tts_reply": edit.tts_reply,
                 "feedback_event_id": feedback_event_id,
             });
+            if let Some(expected_count) = edit.expected_count {
+                applied_edit["expected_count"] = json!(expected_count);
+            }
+            if let Some(selected) = &edit.selected_detections {
+                applied_edit["selected_detections"] = json!(selected);
+            }
+            if let Some(excluded) = &edit.excluded_detections {
+                applied_edit["excluded_detections"] = json!(excluded);
+            }
+            result["applied_edit"] = applied_edit;
             Ok(result)
         }
         "reorder_list" => {

@@ -28,7 +28,7 @@ use tokio::sync::mpsc;
 use tracing::{Instrument, instrument::WithSubscriber};
 use uuid::Uuid;
 
-pub const PROMPT_VERSION: &str = "8";
+pub const PROMPT_VERSION: &str = "9";
 const VI: &str = include_str!("prompts/system.vi.md");
 const EN: &str = include_str!("prompts/system.en.md");
 const CONTEXT_MESSAGES: usize = 20;
@@ -1274,6 +1274,8 @@ mod tests {
             );
             for tool in [
                 "get_recognition_health",
+                "observe_scan",
+                "propose_cart_edit",
                 "get_member_activity",
                 "get_sales_summary",
                 "get_restock_plan",
