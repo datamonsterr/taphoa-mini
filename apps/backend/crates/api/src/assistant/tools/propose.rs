@@ -370,6 +370,9 @@ pub(super) async fn draft(
     if let Some(tts) = row.payload.get("tts_reply") {
         output.data["tts_reply"] = tts.clone();
     }
+    if let Some(live_card) = row.payload.get("live_card") {
+        output.data["live_card"] = live_card.clone();
+    }
     output.action = Some(action_json(&row));
     Ok(output)
 }
