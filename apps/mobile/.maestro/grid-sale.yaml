@@ -14,7 +14,9 @@ appId: com.datamonsterr.taphoamini
     env:
       PRODUCT_NAME: 'Kẹo dừa'
 # the enrolled product is already in the cart (15.000đ); go to the grid
-- tapOn: 'Vuốt lên: cửa hàng'
+- swipe:
+    start: '50%,48%'
+    end: '50%,16%'
 - extendedWaitUntil:
     visible: 'Kẹo dừa, 15.000đ'
     timeout: 20000
@@ -48,7 +50,9 @@ appId: com.datamonsterr.taphoamini
     visible: 'Giỏ hàng trống'
     timeout: 30000
 # the sale is in the day's report
-- tapOn: 'Vuốt lên: cửa hàng'
+- swipe:
+    start: '50%,48%'
+    end: '50%,16%'
 - extendedWaitUntil:
     visible: 'Báo cáo'
     timeout: 15000

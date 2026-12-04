@@ -154,7 +154,7 @@ it('announces the four prompts once per change and exposes coverage progress', a
   expect(
     screen.getByRole('progressbar', {
       name: 'Tiến độ chụp các góc',
-      value: { min: 0, max: 100, now: 17 },
+      value: { min: 0, max: 100, now: 7 },
     }),
   ).toBeVisible();
   await view.rerender(

@@ -65,7 +65,7 @@ it('starts idle, then waits for the same best central view to stay steady for 35
   const run = session();
   expect(run.state()).toMatchObject({
     phase: 'idle',
-    targetCount: 6,
+    targetCount: 15,
     coverage: 0,
   });
   expect(run.frame(0)).toBeNull();
@@ -124,7 +124,7 @@ it('pauses on missing detections and requires the known id after 1.5 seconds', (
   expect(run.sample(3000)).toBeNull();
   run.frame(3001, [newId]);
   expect(run.state().lockedObject).toEqual(newId);
-  run.dispatch({ type: 'tick', timestampMs: 6000 });
+  run.dispatch({ type: 'tick', timestampMs: 15000 });
   expect(run.state().phase).toBe('failed');
 });
 
@@ -191,16 +191,16 @@ it('keeps a pool when K frames lack coverage and selects a better subset on the 
 });
 
 it.each([2, 3])(
-  'times out after six seconds with %i confirmed photos and ignores the late pending result',
+  'times out after fifteen seconds with %i confirmed photos and ignores the late pending result',
   (count) => {
     const run = session();
     run.lock();
     for (let i = 0; i < count; i++) run.capture(i * 300, luma(30 + i * 50));
     const pending = run.sample(count * 300, luma(220))!;
     expect(pending).not.toBeNull();
-    run.dispatch({ type: 'tick', timestampMs: 5999 });
+    run.dispatch({ type: 'tick', timestampMs: 14999 });
     expect(run.state().phase).toBe('capturing');
-    run.dispatch({ type: 'tick', timestampMs: 6000 });
+    run.dispatch({ type: 'tick', timestampMs: 15000 });
     expect(run.state().phase).toBe(count === 3 ? 'done' : 'failed');
     run.result(pending.requestId);
     expect(run.state().keyframes).toHaveLength(count);

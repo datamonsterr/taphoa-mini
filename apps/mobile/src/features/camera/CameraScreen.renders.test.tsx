@@ -10,12 +10,6 @@ import {
 import { CameraScreen } from './CameraScreen';
 import { uploadPartsAsBlobs } from './testing';
 
-jest.mock('./useDocumentProbe', () => ({
-  useDocumentProbe: jest.fn(() => null),
-}));
-jest.mock('@/features/assistant/flags', () => ({
-  useAssistantEnabled: jest.fn(() => true),
-}));
 jest.mock('expo-router', () => ({
   useRouter: () => ({ push: jest.fn() }),
   useLocalSearchParams: () => ({}),
@@ -61,14 +55,11 @@ describe('viewfinder isolation', () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
-    await fireEvent.press(screen.getByRole('button', { name: 'Chụp' }));
-    await screen.findByRole('button', { name: /Chụp lại/ });
-    await waitFor(() => expect(screen.queryByTestId('scan-busy')).toBeNull());
-
+    await fireEvent.press(screen.getByRole('button', { name: 'Chụp để quét' }));
+    await waitFor(() =>
+      expect(useCartStore.getState().lines.length).toBeGreaterThan(0),
+    );
     mockPreviewRenders.mockClear();
-    // The "add" button: lands in the cart and bumps the screen's own add counter.
-    await fireEvent.press(screen.getByRole('button', { name: 'Thêm vào giỏ' }));
-    expect(useCartStore.getState().lines.length).toBeGreaterThan(0);
     const { productId } = useCartStore.getState().lines[0]!;
     await act(async () => useCartStore.getState().increment(productId));
     await act(async () => useCartStore.getState().decrement(productId));

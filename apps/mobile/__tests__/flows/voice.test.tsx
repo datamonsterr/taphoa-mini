@@ -17,9 +17,8 @@ beforeEach(() => {
 });
 afterEach(() => jest.restoreAllMocks());
 
-it('long-pressing the chat button on the camera opens /voice and starts recording', async () => {
-  await renderApp('/');
-  await fireEvent(await screen.findByTestId('chat-button'), 'longPress');
+it('opens the voice route in recording mode from a long-press entry', async () => {
+  await renderApp('/voice?entry=longpress');
   expect(screen).toHavePathname('/voice');
   expect(screen).toHaveSearchParams({ entry: 'longpress' });
   expect(await screen.findByTestId('voice-listening')).toBeOnTheScreen();

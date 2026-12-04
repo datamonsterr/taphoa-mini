@@ -97,23 +97,15 @@ test.describe('offline sale', () => {
     expect(posts).toHaveLength(1);
   });
 
-  test('network off: the camera strip hides the server suggestion chips; network on: they return', async ({
+  test('network off: the live camera offers the inventory as a selling fallback', async ({
     page,
-    store,
   }, testInfo) => {
-    const coca = await store.api.createProduct(COCA);
-    // a count at the low-stock threshold makes the server suggest "restock"
-    await store.api.post(
-      `/v1/products/${coca.id}/stock-adjustments`,
-      { count: 1 },
-      { 'Idempotency-Key': uuid7() },
-    );
     await openCamera(page);
-    const restock = page.getByTestId('next-step-chip-restock');
-    await expect(restock).toBeVisible({ timeout: 15_000 });
+    const sellOffline = button(page, /Mở Kho để bán/);
+    await expect(sellOffline).toHaveCount(0);
 
     await goOffline(page);
-    await expect(restock).toHaveCount(0);
+    await expect(sellOffline).toBeVisible();
     // the scanner itself stays up
     await expect(shutter(page)).toBeEnabled();
     const dir = process.env.E2E_EVIDENCE_DIR ?? testInfo.outputDir;
@@ -125,6 +117,6 @@ test.describe('offline sale', () => {
     });
 
     await page.context().setOffline(false);
-    await expect(restock).toBeVisible();
+    await expect(sellOffline).toHaveCount(0);
   });
 });

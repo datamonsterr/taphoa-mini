@@ -9,8 +9,6 @@
 
 /** A tap that only updates local state and re-renders: the "feels instant" threshold. */
 const INSTANT_MS = 300;
-/** A stack or sheet transition (slide_from_bottom, 280 ms) must finish before the content shows. */
-const NAVIGATION_MS = 500;
 /** Search is the 250 ms debounce plus one local API round trip (about 280 ms measured). */
 const WITH_NETWORK_MS = 700;
 /** A screen that mounts and then waits on one or two API calls (reports, account, bank). */
@@ -25,10 +23,7 @@ const RECOGNITION_MS = 3500;
 
 /** Latency from the input event to the first frame that shows the result. */
 export const interactionBudgetMs: Record<string, number> = {
-  'scan-single': RECOGNITION_MS,
   'scan-multi': RECOGNITION_MS,
-  'add-to-cart': INSTANT_MS,
-  'cart-open': NAVIGATION_MS,
   'qr-open': SCREEN_DATA_MS,
   'tab-kho-to-bao-cao': SCREEN_DATA_MS,
   'tab-bao-cao-to-tai-khoan': SCREEN_DATA_MS,

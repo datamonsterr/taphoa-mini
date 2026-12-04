@@ -1,76 +1,67 @@
-import { useRouter } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
+import { useIsFocused, useRouter } from 'expo-router';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 
 import {
   isApiError,
   isRateLimited,
   useCreateReceipt,
   useUploadImage,
-  type Scan,
 } from '@/lib/api';
+import { useT } from '@/lib/i18n';
 
-import type { useScanSession } from './useScanSession';
+import { discardProbePhoto, takePhoto, type PictureTaker } from './capture';
+import { strings } from './strings';
 
-type Args = {
-  t: (key: string) => string;
-  canEnroll: boolean;
-  scan: Scan | null | undefined;
-  phase: string;
-  cameraReady: boolean;
-  capture: ReturnType<typeof useScanSession>['capture'];
-};
-
-/** Reads a receipt from the frozen scan or a fresh shot; `notice` carries the failure for the strip. */
-export function useReceiptReader({
-  t,
-  canEnroll,
-  scan,
-  phase,
-  cameraReady,
-  capture,
-}: Args) {
+export function useReceiptReader(cameraRef: RefObject<PictureTaker | null>) {
   const router = useRouter();
+  const focused = useIsFocused();
+  const t = useT(strings);
   const [notice, setNotice] = useState('');
   const receiptCreate = useCreateReceipt();
   const receiptPending = useRef(false);
   const [readingReceipt, setReadingReceipt] = useState(false);
   const { mutateAsync: uploadImage } = useUploadImage();
-  // Keep the same variables object for an explicit retry of the same uploaded image.
-  const receiptInput = useRef<{ image_id: string } | null>(null);
-  const readReceipt = async (
-    open: (receiptId: string) => void = (id) =>
-      router.push({ pathname: '/receipts', params: { receiptId: id } }),
-  ) => {
-    if (
-      !canEnroll ||
-      receiptPending.current ||
-      (!scan && (!cameraReady || phase !== 'idle'))
-    )
-      return;
+  const retryInput = useRef<{ image_id: string } | undefined>(undefined);
+  const generation = useRef(0);
+  useEffect(
+    () => () => {
+      generation.current += 1;
+      retryInput.current = undefined;
+    },
+    [focused],
+  );
+
+  const readReceipt = async () => {
+    if (receiptPending.current || !focused || !cameraRef.current) return;
+    const mine = generation.current;
+    let uri: string | undefined;
     receiptPending.current = true;
     setReadingReceipt(true);
     setNotice('');
     const started = performance.now();
     try {
-      const create = async (imageId: string) => {
-        if (receiptInput.current?.image_id !== imageId)
-          receiptInput.current = { image_id: imageId };
-        const receipt = await receiptCreate.mutateAsync(receiptInput.current);
-        open(receipt.id);
-      };
-      if (scan) await create(scan.image.id);
-      else
-        await capture(async (shot) => {
-          const image = await uploadImage({
-            file: { uri: shot.uri, name: 'receipt.jpg', type: 'image/jpeg' },
-            purpose: 'other',
-          });
-          await create(image.id);
+      if (!retryInput.current) {
+        const shot = await takePhoto(cameraRef.current);
+        uri = shot.uri;
+        if (mine !== generation.current) return;
+        const image = await uploadImage({
+          file: { uri, name: 'receipt.jpg', type: 'image/jpeg' },
+          purpose: 'other',
         });
+        if (mine !== generation.current) return;
+        retryInput.current = { image_id: image.id };
+      }
+      const receipt = await receiptCreate.mutateAsync(retryInput.current);
+      if (mine !== generation.current) return;
+      retryInput.current = undefined;
+      router.push({ pathname: '/receipts', params: { receiptId: receipt.id } });
       console.info('receipt.tap_to_navigation', {
         duration_ms: Math.round(performance.now() - started),
       });
     } catch (error) {
+      if (mine !== generation.current) return;
+      if (isApiError(error) && error.status < 500)
+        retryInput.current = undefined;
       setNotice(
         t(
           isApiError(error) && error.status === 403
@@ -83,6 +74,7 @@ export function useReceiptReader({
         ),
       );
     } finally {
+      if (uri) discardProbePhoto(uri);
       receiptPending.current = false;
       setReadingReceipt(false);
     }
@@ -92,5 +84,5 @@ export function useReceiptReader({
     const timer = setTimeout(() => setNotice(''), 4000);
     return () => clearTimeout(timer);
   }, [notice]);
-  return { notice, setNotice, readingReceipt, readReceipt, uploadImage };
+  return { notice, readingReceipt, readReceipt };
 }

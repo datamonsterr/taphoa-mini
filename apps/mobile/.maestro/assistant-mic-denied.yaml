@@ -20,6 +20,12 @@ appId: com.datamonsterr.taphoamini
     when:
       true: ${output.assistant}
     commands:
+      - swipe:
+          start: '50%,48%'
+          end: '50%,16%'
+      - extendedWaitUntil:
+          visible: 'Mở trợ lý'
+          timeout: 15000
       - tapOn: 'Mở trợ lý'
       - extendedWaitUntil:
           visible:

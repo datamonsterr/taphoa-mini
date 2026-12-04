@@ -52,11 +52,11 @@ it('sets the Android keyframe timing, thresholds and coverage defaults', () => {
     VIEW_IOU_FLOOR,
     VIEW_MAD_FLOOR,
   }).toEqual({
-    CAPTURE_LIMIT_MS: 6000,
+    CAPTURE_LIMIT_MS: 15000,
     COVERAGE_TARGET: 0.75,
-    DEFAULT_KEYFRAMES: 6,
+    DEFAULT_KEYFRAMES: 15,
     EVALUATE_MS: 200,
-    MAX_KEYFRAMES: 8,
+    MAX_KEYFRAMES: 15,
     MIN_KEYFRAMES: 3,
     SHARPNESS_FLOOR: 65,
     VIEW_IOU_FLOOR: 0.65,
@@ -126,6 +126,6 @@ it('scores selected diversity, with identical views only contributing the initia
     keyframeCoverage([front, candidate(2, 100), candidate(3, 200)], 3),
   ).toBe(1);
   expect(clampKeyframeCount(2)).toBe(3);
-  expect(clampKeyframeCount(9)).toBe(8);
-  expect(clampKeyframeCount(NaN)).toBe(6);
+  expect(clampKeyframeCount(16)).toBe(15);
+  expect(clampKeyframeCount(NaN)).toBe(15);
 });

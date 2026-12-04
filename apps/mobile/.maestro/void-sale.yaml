@@ -12,11 +12,7 @@ appId: com.datamonsterr.taphoamini
     file: subflows/enroll-product.yaml
     env:
       PRODUCT_NAME: 'Kẹo dừa'
-- tapOn: 'Giỏ hàng:.*'
-- extendedWaitUntil:
-    visible: 'Hiện mã QR thanh toán'
-    timeout: 20000
-- tapOn: 'Hiện mã QR thanh toán'
+- tapOn: 'Thanh toán, 1 món, 15.000đ'
 - extendedWaitUntil:
     visible: 'Tiền mặt'
     timeout: 20000
@@ -29,7 +25,9 @@ appId: com.datamonsterr.taphoamini
 - extendedWaitUntil:
     visible: 'Giỏ hàng trống'
     timeout: 30000
-- tapOn: 'Vuốt lên: cửa hàng'
+- swipe:
+    start: '50%,48%'
+    end: '50%,16%'
 - extendedWaitUntil:
     visible: 'Báo cáo'
     timeout: 15000

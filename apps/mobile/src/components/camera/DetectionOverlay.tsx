@@ -4,9 +4,10 @@ import { StyleSheet, View } from 'react-native';
 import { mapBox, stripTop, type BBox, type Fit, type Size } from '@/lib/bbox';
 
 import { AlternativesStrip, type StripItem } from './AlternativesStrip';
-import type { CaptureMode } from './ModeToggle';
 import { DetectionBox } from './DetectionBox';
 import { PricePill } from './PricePill';
+
+export type CaptureMode = 'one' | 'many';
 
 export type Detection = {
   id: string;

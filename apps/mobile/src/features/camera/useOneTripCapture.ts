@@ -21,6 +21,7 @@ import {
   centerPoint,
   markOneTripStart,
   markVideoCaptureFinished,
+  ONE_TRIP_ANGLE_TIPS,
   ONE_TRIP_GAP_MS,
   ONE_TRIP_SHOTS,
 } from './oneTrip';
@@ -126,7 +127,8 @@ export function useOneTripCapture({
 }: Args) {
   const dispatch = useQuickEnrollStore((s) => s.dispatch);
   const [capturing, setCapturing] = useState(false);
-  const [preparingVideo, setPreparingVideo] = useState(false);
+  const [preparingPhotos, setPreparingPhotos] = useState(false);
+  const [stillCount, setStillCount] = useState(0);
   const capturingRef = useRef(false);
   const {
     video,
@@ -150,7 +152,7 @@ export function useOneTripCapture({
     cancelVideo();
     capturingRef.current = false;
     setCapturing(false);
-    setPreparingVideo(false);
+    setPreparingPhotos(false);
     cancelOneTrip();
   }, [cancelVideo]);
 
@@ -183,6 +185,7 @@ export function useOneTripCapture({
 
     markOneTripStart();
     capturingRef.current = true;
+    setStillCount(0);
     setCapturing(true);
     const jobs: Promise<boolean>[] = [];
 
@@ -258,27 +261,31 @@ export function useOneTripCapture({
       return;
     }
     try {
+      // Resize and upload independently, then cut out and dispatch in capture order.
+      let previous = Promise.resolve<unknown>(undefined);
       if (keyframes) {
         markVideoCaptureFinished();
-        setPreparingVideo(true);
-        // Resize and upload independently, then cut out and dispatch in selection order.
-        let previous = Promise.resolve<unknown>(undefined);
         for (const keyframe of keyframes) {
           const job = process(keyframe.photo, keyframe, previous);
           jobs.push(job);
           previous = previous.then(() => job);
         }
-      } else {
-        for (let shot = 0; shot < ONE_TRIP_SHOTS; shot++) {
-          if (shot > 0) await sleep(ONE_TRIP_GAP_MS, signal);
-          if (signal.aborted) return;
-          const photo = await takePhoto(cameraRef.current);
-          if (signal.aborted) {
-            discardProbePhoto(photo.uri);
-            return;
-          }
-          jobs.push(process(photo));
+      }
+      setStillCount(jobs.length);
+      while (jobs.length < ONE_TRIP_SHOTS) {
+        if (jobs.length > 0) await sleep(ONE_TRIP_GAP_MS, signal);
+        if (signal.aborted) return;
+        const photo = await takePhoto(cameraRef.current, {
+          shutterSound: false,
+        });
+        if (signal.aborted) {
+          discardProbePhoto(photo.uri);
+          return;
         }
+        const job = process(photo, undefined, previous);
+        jobs.push(job);
+        setStillCount(jobs.length);
+        previous = previous.then(() => job);
       }
     } catch (error) {
       if (signal.aborted) return;
@@ -290,16 +297,14 @@ export function useOneTripCapture({
       Alert.alert(title, message);
       return;
     }
-    if (!keyframes) capturingRef.current = false;
+    setPreparingPhotos(true);
     setCapturing(false);
     captured.current();
     const results = await Promise.all(jobs);
     if (signal.aborted) return;
     activeCapture.current = null;
-    if (keyframes) {
-      capturingRef.current = false;
-      setPreparingVideo(false);
-    }
+    capturingRef.current = false;
+    setPreparingPhotos(false);
     if (results.includes(false))
       Alert.alert(
         'Có ảnh chưa tách được',
@@ -316,9 +321,16 @@ export function useOneTripCapture({
     videoAvailable,
   ]);
 
+  const frameCount = video?.state.keyframes.length ?? stillCount;
+  const angleStage = Math.min(
+    ONE_TRIP_ANGLE_TIPS.length - 1,
+    Math.floor((frameCount * ONE_TRIP_ANGLE_TIPS.length) / ONE_TRIP_SHOTS),
+  );
   return {
     oneTripCapturing: capturing,
-    preparingVideo,
+    preparingPhotos,
+    frameCount,
+    angleStage,
     startOneTrip: start,
     stopOneTrip: cancel,
     video,

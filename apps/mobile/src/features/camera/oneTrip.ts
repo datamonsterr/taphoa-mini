@@ -1,7 +1,7 @@
 import { capture } from '@/lib/analytics';
 
 import { voiceFixturesEnabled } from '../voice/fixture';
-import type { QuickPoint } from './quickEnroll';
+import { MAX_SHOTS, type QuickPoint } from './quickEnroll';
 
 /**
  * One-trip enrollment (roadmap R4, split from #301): one shutter press takes the angles, each is
@@ -16,10 +16,15 @@ export function oneTripEnabled(param: string | undefined): boolean {
   );
 }
 
-/** Angles taken per shutter press; the server needs at least this many references. */
-export const ONE_TRIP_SHOTS = 3;
-/** Pause between angles: time for the seller to turn the product. */
-export const ONE_TRIP_GAP_MS = 700;
+export const ONE_TRIP_SHOTS = MAX_SHOTS;
+export const ONE_TRIP_GAP_MS = 450;
+export const ONE_TRIP_ANGLE_TIPS = [
+  'Hướng mặt trước về máy ảnh',
+  'Xoay sang mặt bên trái',
+  'Xoay sang mặt bên phải',
+  'Hướng mặt sau về máy ảnh',
+  'Nghiêng để thấy mặt trên và mặt dưới',
+];
 
 /** The seller holds the product in the middle of the frame: prompt SAM there. */
 export const centerPoint = (width: number, height: number): QuickPoint => ({

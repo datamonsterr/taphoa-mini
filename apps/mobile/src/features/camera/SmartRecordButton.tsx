@@ -18,6 +18,7 @@ type Props = {
   onToggleLive: () => void;
   onHoldStart: () => void;
   onHoldEnd: () => void;
+  stillOnly?: boolean;
   disabled?: boolean;
   busy?: boolean;
 };
@@ -27,6 +28,7 @@ export const SmartRecordButton = memo(function SmartRecordButton({
   onToggleLive,
   onHoldStart,
   onHoldEnd,
+  stillOnly = false,
   disabled = false,
   busy = false,
 }: Props) {
@@ -64,7 +66,11 @@ export const SmartRecordButton = memo(function SmartRecordButton({
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={
-          liveActive ? 'Dừng quét trực tiếp' : 'Bắt đầu quét trực tiếp'
+          stillOnly
+            ? 'Chụp để quét'
+            : liveActive
+              ? 'Dừng quét trực tiếp'
+              : 'Bắt đầu quét trực tiếp'
         }
         accessibilityHint="Giữ để nói tên sản phẩm hoặc ghi hình thêm hàng."
         accessibilityState={{ busy, disabled: inactive, selected: liveActive }}
@@ -128,7 +134,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     borderRadius: radius.full,
-    backgroundColor: camera.glass,
+    backgroundColor: camera.chipDark,
   },
   live: { backgroundColor: colors.danger },
   holding: { backgroundColor: colors.accent },

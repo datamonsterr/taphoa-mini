@@ -20,13 +20,16 @@ const SCRIPTS_DIR = dirname(fileURLToPath(import.meta.url));
 const MOBILE_DIR = resolve(SCRIPTS_DIR, '..');
 const ENROLL_FLOW = join(MOBILE_DIR, '.maestro', 'video', 'enroll.yaml');
 
-const VALID_VIDEO_LOG = [
-  "11-30 15:50:25.069  7472  7519 I ReactNativeJS: 'enroll.video_completed', { duration_ms: 12400,",
-  '11-30 15:50:25.069  7472  7519 I ReactNativeJS:   keyframe_count: 6,',
-  '11-30 15:50:25.069  7472  7519 I ReactNativeJS:   capture_ms: 5200,',
-  '11-30 15:50:25.069  7472  7519 I ReactNativeJS:   voice_used: false }',
-  "11-30 15:50:38.973  7472  7519 I ReactNativeJS: 'scan.tap_to_result', { duration_ms: 4156, ok: true, detection_count: 1 }",
-].join('\n');
+const videoLogWithKeyframes = (keyframes) =>
+  [
+    "11-30 15:50:25.069  7472  7519 I ReactNativeJS: 'enroll.video_completed', { duration_ms: 12400,",
+    `11-30 15:50:25.069  7472  7519 I ReactNativeJS:   keyframe_count: ${keyframes},`,
+    '11-30 15:50:25.069  7472  7519 I ReactNativeJS:   capture_ms: 5200,',
+    '11-30 15:50:25.069  7472  7519 I ReactNativeJS:   voice_used: false }',
+    "11-30 15:50:38.973  7472  7519 I ReactNativeJS: 'scan.tap_to_result', { duration_ms: 4156, ok: true, detection_count: 1 }",
+  ].join('\n');
+
+const VALID_VIDEO_LOG = videoLogWithKeyframes(6);
 
 const FALLBACK_ONLY_LOG = [
   "11-30 15:40:10.000  7472  7519 I ReactNativeJS: 'enroll.one_trip_completed', { duration_ms: 9100, shot_count: 3, voice_used: false }",
@@ -385,5 +388,35 @@ test('e2e-android.sh performs only one video retry and preserves exit precedence
     );
   } finally {
     standardNoRetry.cleanup();
+  }
+});
+
+test('e2e-android.sh accepts 15-keyframe video enrollment logs and rejects 16-keyframe logs', () => {
+  const accepted15 = runE2eAndroid({
+    maestroCodes: [0],
+    attemptLogs: { 1: videoLogWithKeyframes(15) },
+  });
+  try {
+    assert.equal(accepted15.res.status, 0, accepted15.res.stderr);
+    assert.match(
+      readFileSync(join(accepted15.root, 'step-summary.md'), 'utf8'),
+      /enroll\.video_completed \{"duration_ms":12400,"keyframe_count":15,"capture_ms":5200,"voice_used":false\}/,
+    );
+  } finally {
+    accepted15.cleanup();
+  }
+
+  const rejected16 = runE2eAndroid({
+    maestroCodes: [0],
+    attemptLogs: { 1: videoLogWithKeyframes(16) },
+  });
+  try {
+    assert.equal(rejected16.res.status, 1);
+    assert.match(
+      rejected16.res.stderr,
+      /Expected a completed video enrollment with typed details and a successful scan/,
+    );
+  } finally {
+    rejected16.cleanup();
   }
 });

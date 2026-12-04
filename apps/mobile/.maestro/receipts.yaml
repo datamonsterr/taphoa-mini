@@ -11,7 +11,9 @@ appId: com.datamonsterr.taphoamini
       STORE_NAME: 'Tạp hóa Hóa đơn'
       OWNER_NAME: 'Cô Ba'
 - runScript: subflows/receipt-seed.js
-- tapOn: 'Vuốt lên: cửa hàng'
+- swipe:
+    start: '50%,48%'
+    end: '50%,16%'
 - extendedWaitUntil:
     visible:
       id: 'inventory-import-receipts'

@@ -1,13 +1,14 @@
 import {
   button,
   callApi,
-  cartPill,
   expect,
   formatVnd,
   openCamera,
   openShop,
+  payPill,
   scanAndAdd,
   seedScannableProduct,
+  shutter,
   test,
   waitForApi,
 } from './fixtures';
@@ -29,8 +30,7 @@ test.describe('debt book', () => {
     const coca = await seedScannableProduct(store.api, COCA);
     await openCamera(page);
     await scanAndAdd(page, coca);
-    await cartPill(page).click();
-    await button(page, 'Hiện mã QR thanh toán').click();
+    await payPill(page).click();
     await expect(page).toHaveURL(/\/pay/);
 
     // "Ghi nợ" opens the customer picker; there is nobody yet, so create the customer inline
@@ -86,7 +86,8 @@ test.describe('debt book', () => {
       customer_id: customerId,
     });
     await expect(page.getByLabel('Đã nhận tiền xong')).toBeVisible();
-    await expect(button(page, 'Giỏ hàng trống')).toBeVisible();
+    await expect(shutter(page)).toBeEnabled();
+    await expect(payPill(page)).toHaveCount(0);
 
     // the server holds the debt
     const owed = await store.api.get(`/v1/customers/${customerId}`);

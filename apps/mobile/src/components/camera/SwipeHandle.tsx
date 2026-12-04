@@ -13,6 +13,9 @@ type Props = {
 const OPEN_DISTANCE = 40;
 const OPEN_VELOCITY = 600;
 
+export const shouldOpenInventory = (translationY: number, velocityY: number) =>
+  translationY < -OPEN_DISTANCE || velocityY < -OPEN_VELOCITY;
+
 /** Chevron and bar at the bottom: swipe up or tap opens the shop. */
 export const SwipeHandle = memo(function SwipeHandle({ onOpen }: Props) {
   const gesture = useMemo(() => {
@@ -20,10 +23,7 @@ export const SwipeHandle = memo(function SwipeHandle({ onOpen }: Props) {
       .withTestId('swipe-handle-pan')
       .runOnJS(true)
       .onEnd((event) => {
-        if (
-          event.translationY < -OPEN_DISTANCE ||
-          event.velocityY < -OPEN_VELOCITY
-        ) {
+        if (shouldOpenInventory(event.translationY, event.velocityY)) {
           onOpen();
         }
       });

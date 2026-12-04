@@ -94,7 +94,7 @@ import { readFileSync } from 'node:fs';
 import { readTimings } from './scripts/r4-gates.mjs';
 const timings = readTimings(readFileSync(process.argv[2], 'utf8'));
 const sample = timings.video.find(({ keyframe_count, voice_used }) =>
-  keyframe_count >= 3 && keyframe_count <= 8 && !voice_used,
+  keyframe_count >= 3 && keyframe_count <= 15 && !voice_used,
 );
 if (!sample || timings.scan.length <= timings.scanFailures) {
   console.error('Expected a completed video enrollment with typed details and a successful scan');
