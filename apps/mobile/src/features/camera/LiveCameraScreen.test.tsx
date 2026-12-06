@@ -76,11 +76,6 @@ jest.mock('./LivePreview', () => {
 });
 /* eslint-enable @typescript-eslint/no-require-imports */
 
-const scene = [
-  { trackingId: 1, box: { x: 0.2, y: 0.2, width: 0.3, height: 0.4 } },
-];
-const frameSize = { width: 1080, height: 1440 };
-
 beforeEach(() => {
   jest.clearAllMocks();
   mockParams = {};
@@ -149,21 +144,19 @@ const scanResult: Scan = {
   ],
 };
 
-const startLive = () =>
-  fireEvent.press(
-    screen.getByRole('button', { name: 'Bắt đầu quét trực tiếp' }),
+const shoot = () =>
+  fireEvent.press(screen.getByRole('button', { name: 'Chụp để quét' }));
+const retake = () =>
+  fireEvent.press(screen.getByRole('button', { name: 'Chụp lại' }));
+
+test('captures and freezes one still, opens the cart, and pays directly', async () => {
+  let finish!: (scan: Scan) => void;
+  const scan = jest.spyOn(images, 'createScan').mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
   );
-
-const sendFrames = (objects = scene, start = 0, sharpness = 0.6) =>
-  act(async () => {
-    const preview = mockPreview.mock.lastCall?.[0] as ObjectDetectionProps;
-    for (const offset of [0, 325, 650]) {
-      preview.onObjects?.(objects, start + offset, sharpness, frameSize);
-    }
-  });
-
-test('keeps the camera open, puts automatic scans in the cart, and pays directly', async () => {
-  const scan = jest.spyOn(images, 'createScan').mockResolvedValue(scanResult);
   const onFeedbackEdit = jest.fn();
   await renderCamera({ onFeedbackEdit });
 
@@ -171,28 +164,21 @@ test('keeps the camera open, puts automatic scans in the cart, and pays directly
   expect(mockPreview).toHaveBeenLastCalledWith(
     expect.objectContaining({ objectDetection: false }),
   );
-  await startLive();
-  expect(speechMock.module.start).toHaveBeenCalledTimes(1);
-  const preview = mockPreview.mock.lastCall?.[0] as ObjectDetectionProps;
-  expect(preview.objectDetection).toBe(true);
-  await fireEvent(screen.getByTestId('live-camera-finder'), 'layout', {
-    nativeEvent: { layout: { width: 360, height: 420 } },
-  });
-  await sendFrames(scene, 0, 0.05);
-  expect(scan).not.toHaveBeenCalled();
-  await sendFrames(scene, 1000);
-
-  expect(await screen.findByText('Coca bàn')).toBeOnTheScreen();
-  expect(scan).toHaveBeenCalledTimes(1);
+  await shoot();
+  expect(screen.getByTestId('live-camera-photo')).toBeOnTheScreen();
+  expect(screen.queryByTestId('live-camera-preview')).toBeNull();
+  expect(screen.queryByTestId('live-camera-cart')).toBeNull();
+  expect(mockTakePicture).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(scan).toHaveBeenCalledTimes(1));
   expect(scan).toHaveBeenCalledWith({
     image: { uri: 'file:///live.jpg', name: 'scan.jpg', type: 'image/jpeg' },
     mode: 'multi',
   });
-  expect(screen.getByTestId('live-camera-preview')).toBeOnTheScreen();
-  expect(screen.getByTestId('live-object-box')).toBeOnTheScreen();
-  expect(screen.queryByTestId('scan-busy')).toBeNull();
+  await act(() => finish(scanResult));
+  expect(await screen.findByText('Coca bàn')).toBeOnTheScreen();
+  expect(screen.getByTestId('live-camera-cart')).toBeOnTheScreen();
+  expect(speechMock.module.start).not.toHaveBeenCalled();
 
-  mockPreview.mockClear();
   await fireEvent.press(
     screen.getByRole('button', { name: /tăng.*Coca bàn/i }),
   );
@@ -226,7 +212,6 @@ test('keeps the camera open, puts automatic scans in the cart, and pays directly
     qty: 2,
     price: 15000,
   });
-  await waitFor(() => expect(mockPreview).not.toHaveBeenCalled());
 
   await fireEvent.press(
     screen.getByRole('button', { name: 'Thanh toán, 2 món, 30.000đ' }),
@@ -234,7 +219,7 @@ test('keeps the camera open, puts automatic scans in the cart, and pays directly
   expect(mockPush).toHaveBeenCalledWith('/pay');
 });
 
-test('stopping live mode stops voice and drops a late scan result', async () => {
+test('Retake returns to preview and ignores an in-flight scan', async () => {
   let finish!: (scan: Scan) => void;
   const scan = jest.spyOn(images, 'createScan').mockImplementation(
     () =>
@@ -243,71 +228,47 @@ test('stopping live mode stops voice and drops a late scan result', async () => 
       }),
   );
   await renderCamera();
-  await startLive();
-  await sendFrames();
-  expect(scan).toHaveBeenCalledTimes(1);
-  await fireEvent.press(
-    screen.getByRole('button', { name: 'Dừng quét trực tiếp' }),
-  );
-  expect(speechMock.module.stop).toHaveBeenCalledTimes(1);
-  expect(mockPreview).toHaveBeenLastCalledWith(
-    expect.objectContaining({ objectDetection: false }),
-  );
-  await act(async () => finish(scanResult));
-  expect(useCartStore.getState().lines).toEqual([]);
+  await shoot();
+  await waitFor(() => expect(scan).toHaveBeenCalledTimes(1));
+  await retake();
   expect(screen.getByTestId('live-camera-preview')).toBeOnTheScreen();
+  expect(screen.queryByTestId('live-camera-photo')).toBeNull();
+  await act(() => finish(scanResult));
+  expect(useCartStore.getState().lines).toEqual([]);
+  expect(screen.queryByTestId('live-camera-cart')).toBeNull();
 });
 
-test('adds only newly visible quantities and re-arms after the scene clears', async () => {
-  const cola = scanResult.detections[0]!;
-  const tea = {
-    ...cola,
-    id: 'detection-tea',
-    candidates: [cola.candidates[1]!],
-  };
-  const expandedScan = {
-    ...scanResult,
-    id: 'scan-expanded',
-    detections: [cola, tea],
-  };
-  const scan = jest
-    .spyOn(images, 'createScan')
-    .mockResolvedValueOnce(scanResult)
-    .mockResolvedValueOnce(expandedScan)
-    .mockResolvedValueOnce(scanResult);
-  await renderCamera();
-  await startLive();
-  const now = jest.spyOn(Date, 'now').mockReturnValue(1000);
+test.each(['tap', 'swipe'])(
+  'collapses the cart with a %s and reopens it from the count bubble',
+  async (gesture) => {
+    jest.spyOn(images, 'createScan').mockResolvedValue(scanResult);
+    await renderCamera();
+    await shoot();
+    await screen.findByText('Coca bàn');
 
-  await sendFrames();
-  now.mockReturnValue(3500);
-  const expanded = [
-    ...scene,
-    { trackingId: 2, box: { ...scene[0]!.box, x: 0.6 } },
-  ];
-  await sendFrames(expanded, 3000);
-  expect(scan).toHaveBeenCalledTimes(2);
-  expect(
-    await screen.findByText('Có bao nhiêu sản phẩm trên bàn?'),
-  ).toBeOnTheScreen();
-  await fireEvent.press(screen.getByRole('button', { name: '2 món' }));
-  expect(screen.queryByText('Có bao nhiêu sản phẩm trên bàn?')).toBeNull();
-  expect(
-    useCartStore.getState().lines.map(({ productId, qty }) => [productId, qty]),
-  ).toEqual([
-    ['cola', 1],
-    ['tea', 1],
-  ]);
+    await act(() => {
+      if (gesture === 'tap') {
+        fireGestureHandler(getByGestureTestId('sheet-tap'), [{}]);
+      } else {
+        fireGestureHandler(getByGestureTestId('sheet-pan'), [
+          { translationY: 20 },
+          { translationY: 150 },
+        ]);
+      }
+    });
 
-  await sendFrames([], 4000);
-  now.mockReturnValue(6000);
-  await sendFrames(scene, 5000);
-  expect(scan).toHaveBeenCalledTimes(3);
-  expect(
-    useCartStore.getState().lines.find(({ productId }) => productId === 'cola')
-      ?.qty,
-  ).toBe(2);
-});
+    expect(screen.queryByTestId('segmented-cart-list')).toBeNull();
+    const bubble = screen.getByRole('button', { name: 'Mở giỏ hàng, 1 món' });
+    expect(bubble).toHaveStyle({
+      position: 'absolute',
+      right: expect.any(Number),
+    });
+    expect(screen.getByTestId('live-cart-count')).toHaveTextContent('1');
+    await fireEvent.press(bubble);
+    expect(screen.getByTestId('segmented-cart-list')).toBeOnTheScreen();
+    expect(screen.queryByTestId('live-cart-bubble')).toBeNull();
+  },
+);
 
 test('shows ambiguous alternatives and only bills the candidate the seller chooses', async () => {
   jest.spyOn(images, 'createScan').mockResolvedValue({
@@ -316,10 +277,9 @@ test('shows ambiguous alternatives and only bills the candidate the seller choos
   });
   const onFeedbackEdit = jest.fn();
   await renderCamera({ onFeedbackEdit });
-  await startLive();
-  await sendFrames();
+  await shoot();
 
-  expect(screen.getByText('Chọn sản phẩm để thêm')).toBeOnTheScreen();
+  expect(await screen.findByText('Chọn sản phẩm để thêm')).toBeOnTheScreen();
   expect(
     screen.getByRole('button', { name: 'Thêm Coca bàn, 12.000đ' }),
   ).toBeOnTheScreen();
@@ -346,67 +306,81 @@ test('shows ambiguous alternatives and only bills the candidate the seller choos
   );
 });
 
-test.each(['tap', 'voice'] as const)(
-  'keeps only the highest-confidence scan boxes after a %s count selection',
-  async (source) => {
-    jest
-      .spyOn(speech, 'speakVietnamese')
-      .mockImplementation((_text, finish) => finish?.());
-    const cola = scanResult.detections[0]!;
-    const tea = {
-      ...cola,
-      id: 'detection-tea',
-      score: 0.96,
-      bbox: [500, 500, 300, 400],
-      candidates: [{ ...cola.candidates[1]!, similarity: 0.99 }],
-    };
-    jest.spyOn(images, 'createScan').mockResolvedValue({
-      ...scanResult,
-      detections: [cola, tea],
-    });
-    const onFeedbackEdit = jest.fn();
-    await renderCamera({ onFeedbackEdit });
-    await startLive();
-    await sendFrames();
+test('shows multiple identified items without asking for a count or speaking', async () => {
+  const cola = scanResult.detections[0]!;
+  const tea = {
+    ...cola,
+    id: 'detection-tea',
+    candidates: [cola.candidates[1]!],
+  };
+  jest.spyOn(images, 'createScan').mockResolvedValue({
+    ...scanResult,
+    detections: [cola, tea],
+  });
+  const speak = jest.spyOn(speech, 'speakVietnamese');
+  await renderCamera();
+  await shoot();
 
-    expect(
-      await screen.findByText('Có bao nhiêu sản phẩm trên bàn?'),
-    ).toBeOnTheScreen();
-    expect(useCartStore.getState().lines).toEqual([]);
-    if (source === 'tap') {
-      await fireEvent.press(screen.getByRole('button', { name: '1 món' }));
-    } else {
-      await waitFor(() =>
-        expect(speechMock.module.abort).toHaveBeenCalledTimes(1),
-      );
-      await act(async () => speechMock.emitEnd());
-      await waitFor(() =>
-        expect(speechMock.module.start).toHaveBeenCalledTimes(2),
-      );
-      await act(async () => speechMock.emitResult('một món', true));
-      expect(onFeedbackEdit).toHaveBeenCalledWith(
-        expect.objectContaining({
-          type: 'voice_glm',
-          source: 'voice_glm',
-          scanId: 'scan-live',
-          quantity: 1,
-        }),
-      );
+  expect(await screen.findByText('Trà bàn')).toBeOnTheScreen();
+  expect(screen.getByText('Coca bàn')).toBeOnTheScreen();
+  expect(screen.queryByText('Có bao nhiêu sản phẩm trên bàn?')).toBeNull();
+  expect(speak).not.toHaveBeenCalled();
+  expect(speechMock.module.start).not.toHaveBeenCalled();
+});
+
+test('applies a spoken count correction to the captured cart', async () => {
+  const cola = scanResult.detections[0]!;
+  const tea = {
+    ...cola,
+    id: 'detection-tea',
+    candidates: [cola.candidates[1]!],
+  };
+  jest.spyOn(images, 'createScan').mockResolvedValue({
+    ...scanResult,
+    detections: [cola, tea],
+  });
+  const mockFetch = createMockFetch();
+  setApiTransport(async (input, init) => {
+    const request = new Request(input, init);
+    if (new URL(request.url).pathname === '/v1/assistant/chat') {
+      return Response.json({
+        live_card: { kind: 'ask_count', prompt: 'Bạn muốn giữ bao nhiêu món?' },
+      });
     }
-    expect(screen.queryByText('Có bao nhiêu sản phẩm trên bàn?')).toBeNull();
-    expect(
-      useCartStore.getState().lines.map(({ productId }) => productId),
-    ).toEqual(['tea']);
-    expect(onFeedbackEdit).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: 'remove_fp',
-        scanId: 'scan-live',
-        detectionId: 'detection-live',
-        bbox: cola.bbox,
-      }),
-    );
-  },
-);
+    return mockFetch(request);
+  });
+  const speak = jest
+    .spyOn(speech, 'speakVietnamese')
+    .mockImplementation(() => {});
+  const onFeedbackEdit = jest.fn();
+  await renderCamera({ onFeedbackEdit });
+  await shoot();
+  await screen.findByText('Trà bàn');
+
+  const enableMic = () =>
+    fireEvent.press(screen.getByRole('button', { name: 'Bật mic' }));
+  await enableMic();
+  await act(() => speechMock.emitResult('Có một món nhận nhầm', true));
+  await screen.findByText('Bạn muốn giữ bao nhiêu món?');
+  await act(() => {
+    speechMock.emitEnd();
+    speak.mock.calls[0]?.[1]?.();
+  });
+  await enableMic();
+  await act(() => speechMock.emitResult('một món', true));
+
+  expect(screen.queryByText('Trà bàn')).toBeNull();
+  expect(
+    useCartStore.getState().lines.map(({ productId }) => productId),
+  ).toEqual(['cola']);
+  expect(onFeedbackEdit).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: 'remove_fp',
+      detectionId: 'detection-tea',
+      source: 'voice_glm',
+    }),
+  );
+});
 
 test('highlights the list from the camera and the camera from the list, then adds a SAM miss with feedback', async () => {
   mockCanDetect = false;
@@ -450,7 +424,7 @@ test('highlights the list from the camera and the camera from the list, then add
     nativeEvent: { layout: { width: 360, height: 480 } },
   });
   await fireEvent.press(screen.getByRole('button', { name: 'Chụp để quét' }));
-  await fireEvent.press(await screen.findByRole('button', { name: '2 món' }));
+  await screen.findByText('Trà bàn');
   await fireEvent.press(screen.getByRole('button', { name: 'Chọn Coca bàn' }));
   expect(screen.getByTestId('camera-segmentation-detection-live')).toHaveProp(
     'accessibilityState',
@@ -507,52 +481,78 @@ test.each(['entry', 'mode'])(
   },
 );
 
-test('sends live utterances to the assistant and drains canceled speech before starting enrollment', async () => {
+test('the bottom-left mic only sends intentional speech with the still and current cart', async () => {
   uploadPartsAsBlobs();
+  jest.spyOn(images, 'createScan').mockResolvedValue(scanResult);
   const messages = jest.fn();
   const mockFetch = createMockFetch();
+  const speak = jest.spyOn(speech, 'speakVietnamese');
   setApiTransport(async (input, init) => {
     const request = new Request(input, init);
     if (new URL(request.url).pathname === '/v1/assistant/chat') {
       messages(await request.json());
-      return new Promise<Response>(() => {});
+      return Response.json({ reply: 'Có Coca.' });
     }
     return mockFetch(request);
   });
   await renderCamera();
-  await startLive();
-  await act(() => speechMock.emitResult('cà phê', true));
-  await waitFor(() =>
-    expect(messages).toHaveBeenCalledWith(
-      expect.objectContaining({ content: 'cà phê' }),
-    ),
+  await shoot();
+  await screen.findByText('Coca bàn');
+  await fireEvent.press(
+    screen.getByRole('button', { name: /tăng.*Coca bàn/i }),
   );
-  await act(() => speechMock.emitResult('trà xanh', true));
-  await waitFor(() =>
-    expect(messages).toHaveBeenCalledWith(
-      expect.objectContaining({ content: 'trà xanh' }),
-    ),
+  const mic = () => screen.getByTestId('live-camera-mic');
+  expect(mic()).toHaveStyle({ position: 'absolute', left: expect.any(Number) });
+  expect(mic()).toHaveProp(
+    'accessibilityState',
+    expect.objectContaining({ selected: false }),
   );
-  expect(screen.queryByTestId('voice-search-input')).toBeNull();
+  expect(speechMock.module.start).not.toHaveBeenCalled();
+  await act(() => speechMock.emitResult('lời nói ngoài phiên', true));
+  expect(messages).not.toHaveBeenCalled();
 
-  const record = screen.getByRole('button', { name: 'Dừng quét trực tiếp' });
-  await fireEvent(record, 'longPress');
+  await fireEvent.press(mic());
+  await act(() => speechMock.emitStart());
+  expect(mic()).toHaveProp(
+    'accessibilityState',
+    expect.objectContaining({ selected: true }),
+  );
+  await fireEvent.press(mic());
+  expect(mic()).toHaveProp(
+    'accessibilityState',
+    expect.objectContaining({ selected: false }),
+  );
   expect(speechMock.module.abort).toHaveBeenCalledTimes(1);
-  expect(speechMock.module.start).toHaveBeenCalledTimes(1);
-  await act(() => speechMock.emitResult('Lời cũ 20000', true));
-  expect(screen.queryByTestId('voice-search-input')).toBeNull();
   await act(() => speechMock.emitEnd());
+
+  await fireEvent.press(mic());
+  await act(() => speechMock.emitStart());
+  await act(() => speechMock.emitResult('Đổi số lượng Coca', true));
+  await waitFor(() =>
+    expect(messages).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.stringContaining('Đổi số lượng Coca'),
+        scan_id: 'scan-live',
+        detection_count: 1,
+      }),
+    ),
+  );
+  expect(messages.mock.calls[0]![0].content).toContain('"Coca bàn","qty":2');
+  expect(await screen.findByText('Có Coca.')).toBeOnTheScreen();
+  expect(mic()).toHaveProp(
+    'accessibilityState',
+    expect.objectContaining({ selected: false }),
+  );
+  await act(() => {
+    speechMock.emitEnd();
+    speak.mock.calls.at(-1)?.[1]?.();
+  });
   expect(speechMock.module.start).toHaveBeenCalledTimes(2);
-  await act(() => speechMock.emitResult('Bánh gạo 15000', true));
-  await fireEvent(screen.getByTestId('smart-record-holding'), 'pressOut');
-  await act(() => speechMock.emitEnd());
-  expect(
-    await screen.findByDisplayValue('Bánh gạo', {}, { timeout: 12500 }),
-  ).toBeOnTheScreen();
 });
 
-test('defaults to the edge-to-edge preview with one record button and an empty cart', async () => {
+test('shows an idle edge-to-edge camera without a cart dock or live boxes', async () => {
   mockParams = { live: '0' };
+  const scan = jest.spyOn(images, 'createScan');
   await renderCamera();
   expect(screen.getByTestId('live-camera-finder')).toHaveStyle({
     position: 'absolute',
@@ -560,11 +560,17 @@ test('defaults to the edge-to-edge preview with one record button and an empty c
     bottom: 0,
   });
   expect(screen.getByText('Sẵn sàng quét')).toBeOnTheScreen();
-  expect(screen.getByText('Giỏ hàng trống')).toBeOnTheScreen();
-  expect(screen.getAllByRole('button')).toHaveLength(1);
+  expect(screen.queryByTestId('live-camera-cart')).toBeNull();
+  expect(screen.queryByTestId('live-object-box')).toBeNull();
   expect(
-    screen.getByRole('button', { name: 'Bắt đầu quét trực tiếp' }),
-  ).toBeOnTheScreen();
+    screen.getByRole('button', { name: 'Bật mic', selected: false }),
+  ).toBeDisabled();
+  expect(mockPreview).toHaveBeenLastCalledWith(
+    expect.objectContaining({ objectDetection: false }),
+  );
+  expect(mockTakePicture).not.toHaveBeenCalled();
+  expect(scan).not.toHaveBeenCalled();
+  expect(screen.getByRole('button', { name: 'Chụp để quét' })).toBeEnabled();
 });
 
 test('uses the preview swipe to open inventory without a visible shortcut', async () => {
@@ -587,25 +593,28 @@ test('uses the preview swipe to open inventory without a visible shortcut', asyn
   expect(mockPush).toHaveBeenCalledWith('/inventory');
 });
 
-test('takes one still on each tap when native detection is unavailable', async () => {
+test('Retake clears completed scan overlays and enables another still without native detection', async () => {
   mockCanDetect = false;
   const scan = jest.spyOn(images, 'createScan').mockResolvedValue(scanResult);
   const info = jest.spyOn(console, 'info').mockImplementation(() => {});
   await renderCamera();
-  const shoot = () => screen.getByRole('button', { name: 'Chụp để quét' });
-  await fireEvent.press(shoot());
-  await screen.findByText('Coca bàn');
-  await waitFor(() => expect(shoot()).toBeEnabled());
-  await fireEvent.press(shoot());
-  await waitFor(() => expect(useCartStore.getState().lines[0]?.qty).toBe(2));
-  expect(mockTakePicture).toHaveBeenCalledTimes(2);
-  expect(scan).toHaveBeenCalledWith({
-    image: { uri: 'file:///live.jpg', name: 'scan.jpg', type: 'image/jpeg' },
-    mode: 'multi',
+  await fireEvent(screen.getByTestId('live-camera-finder'), 'layout', {
+    nativeEvent: { layout: { width: 360, height: 480 } },
   });
-  expect(mockPreview).toHaveBeenLastCalledWith(
-    expect.objectContaining({ objectDetection: false }),
-  );
+  await shoot();
+  await screen.findByText('Coca bàn');
+  expect(
+    screen.getByTestId('camera-segmentation-detection-live'),
+  ).toBeOnTheScreen();
+  await retake();
+  expect(screen.queryByTestId('live-camera-photo')).toBeNull();
+  expect(screen.queryByTestId('camera-segmentation-detection-live')).toBeNull();
+  expect(screen.queryByTestId('live-camera-cart')).toBeNull();
+  expect(screen.getByTestId('live-camera-preview')).toBeOnTheScreen();
+  await shoot();
+  await screen.findByText('Coca bàn');
+  expect(mockTakePicture).toHaveBeenCalledTimes(2);
+  expect(scan).toHaveBeenCalledTimes(2);
   expect(info).toHaveBeenCalledWith(
     'scan.tap_to_result',
     expect.objectContaining({ ok: true }),
@@ -647,11 +656,10 @@ test('a swapped cart line stays linked to detections from a later scan', async (
   await fireEvent(screen.getByTestId('live-camera-finder'), 'layout', {
     nativeEvent: { layout: { width: 360, height: 480 } },
   });
-  const shoot = () => screen.getByRole('button', { name: 'Chụp để quét' });
-  await fireEvent.press(shoot());
+  await shoot();
   await waitFor(() => expect(useCartStore.getState().lines[0]?.qty).toBe(1));
-  await waitFor(() => expect(shoot()).toBeEnabled());
-  await fireEvent.press(shoot());
+  await retake();
+  await shoot();
   await waitFor(() => expect(useCartStore.getState().lines[0]?.qty).toBe(2));
 
   await fireEvent.press(screen.getByRole('button', { name: 'Đổi Coca bàn' }));
