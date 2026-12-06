@@ -33,7 +33,10 @@ apps/mobile/e2e-web/fixtures/*.y4m
 
 /apps/backend/.cache/
 worktrees
-
-# ML datasets, cache & python venv
+# ML datasets, cache, artifacts & python venv
 ml/.cache/
 ml/.venv/
+ml/runs/
+ml/weights/
+ml/**/*.onnx
+ml/outputs/
