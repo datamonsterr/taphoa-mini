@@ -125,9 +125,14 @@ async fn integration_app() -> (common::world::World, Router) {
                 area: 4000,
             },
             Segment {
-                bbox: [70., 40., 60., 60.],
+                bbox: [74., 80., 60., 60.],
                 score: 0.92,
                 area: 3600,
+            },
+            Segment {
+                bbox: [32., 32., 70., 58.],
+                score: 0.90,
+                area: 4060,
             },
         ],
     }));
@@ -211,8 +216,8 @@ async fn dod_scan_endpoint_returns_disjoint_compact_png_masks() {
     assert_eq!(status, StatusCode::CREATED, "{response}");
     let detections = response["detections"].as_array().expect("detections array");
     assert!(
-        detections.len() >= 2,
-        "overlapping segment proposals should retain multiple detections: {response}"
+        detections.len() == 2,
+        "small-overlap proposals should remain while the heavy-overlap proposal is suppressed: {response}"
     );
     let masks: Vec<_> = detections
         .iter()

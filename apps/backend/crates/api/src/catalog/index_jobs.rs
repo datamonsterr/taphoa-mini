@@ -200,24 +200,72 @@ pub async fn process_next(
     config: &WorkerConfig,
     state: &AppState,
 ) -> anyhow::Result<bool> {
+    process_next_inner(
+        pool,
+        embedder,
+        storage,
+        inference_slots,
+        config,
+        state,
+        None,
+    )
+    .await
+}
+
+/// Process one due job for a store, isolating integration tests from queued jobs
+/// created by other suites that share the test database.
+pub async fn process_next_for_store(
+    pool: &PgPool,
+    embedder: impl Into<ModelHolder<dyn Embedder>>,
+    storage: Arc<dyn ObjectStore>,
+    inference_slots: Arc<tokio::sync::Semaphore>,
+    config: &WorkerConfig,
+    state: &AppState,
+    store_id: Uuid,
+) -> anyhow::Result<bool> {
+    process_next_inner(
+        pool,
+        embedder,
+        storage,
+        inference_slots,
+        config,
+        state,
+        Some(store_id),
+    )
+    .await
+}
+
+async fn process_next_inner(
+    pool: &PgPool,
+    embedder: impl Into<ModelHolder<dyn Embedder>>,
+    storage: Arc<dyn ObjectStore>,
+    inference_slots: Arc<tokio::sync::Semaphore>,
+    config: &WorkerConfig,
+    state: &AppState,
+    store_filter: Option<Uuid>,
+) -> anyhow::Result<bool> {
     let embedder = embedder.into();
     sqlx::query(
         "UPDATE index_jobs SET status='queued', run_after=now(), updated_at=now()
          WHERE id IN (SELECT id FROM index_jobs WHERE status='running'
-             AND updated_at < now() - make_interval(secs => $1) FOR UPDATE SKIP LOCKED)",
+             AND updated_at < now() - make_interval(secs => $1)
+             AND ($2::uuid IS NULL OR store_id=$2) FOR UPDATE SKIP LOCKED)",
     )
     .bind(config.stale_lease.as_secs_f64())
+    .bind(store_filter)
     .execute(pool)
     .await?;
     let job: Option<ClaimedJob> = sqlx::query_as(
         "UPDATE index_jobs SET status='running', attempts=attempts+1, updated_at=now()
          WHERE id=(SELECT j.id FROM index_jobs j WHERE j.status='queued' AND j.run_after<=now()
+             AND ($1::uuid IS NULL OR j.store_id=$1)
              AND NOT EXISTS (SELECT 1 FROM recognition_imports i
                  WHERE i.store_id=j.store_id AND i.product_id=j.product_id
                    AND i.state IN ('queued','running','published'))
              ORDER BY j.run_after, j.created_at, j.id FOR UPDATE SKIP LOCKED LIMIT 1)
          RETURNING id, store_id, product_id, attempts, failure_attempts, profile_image_ids",
     )
+    .bind(store_filter)
     .fetch_optional(pool)
     .await?;
     let Some(job) = job else { return Ok(false) };

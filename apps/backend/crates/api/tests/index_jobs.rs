@@ -27,12 +27,22 @@ use uuid::Uuid;
 
 async fn process_next(
     pool: &PgPool,
+    store_id: Uuid,
     embedder: impl Into<ModelHolder<dyn Embedder>>,
     storage: Arc<dyn ObjectStore>,
     slots: Arc<tokio::sync::Semaphore>,
     config: &WorkerConfig,
 ) -> anyhow::Result<bool> {
-    index_jobs::process_next(pool, embedder, storage, slots, config, &AppState::default()).await
+    index_jobs::process_next_for_store(
+        pool,
+        embedder,
+        storage,
+        slots,
+        config,
+        &AppState::default(),
+        store_id,
+    )
+    .await
 }
 
 fn spawn(
@@ -318,7 +328,7 @@ async fn happy_path_job_done_embeddings_and_prototype() {
     assert_eq!(status, "pending");
 
     // Process the job.
-    let processed = process_next(&pool, embedder, storage, slots, &cfg)
+    let processed = process_next(&pool, store_id, embedder, storage, slots, &cfg)
         .await
         .unwrap();
     assert!(processed, "expected a job to be processed");
@@ -418,7 +428,7 @@ async fn happy_path_768_job_populates_embedding_768_and_prototype() {
     let job_id = enqueue(&mut tx, store_id, product_id).await.unwrap();
     tx.commit().await.unwrap();
 
-    let processed = process_next(&pool, embedder, storage, slots, &cfg)
+    let processed = process_next(&pool, store_id, embedder, storage, slots, &cfg)
         .await
         .unwrap();
     assert!(processed, "expected a job to be processed");
@@ -489,6 +499,7 @@ async fn rerun_is_idempotent() {
 
     process_next(
         &pool,
+        store_id,
         embedder.clone(),
         storage.clone(),
         slots.clone(),
@@ -509,7 +520,7 @@ async fn rerun_is_idempotent() {
     enqueue(&mut tx, store_id, product_id).await.unwrap();
     tx.commit().await.unwrap();
 
-    process_next(&pool, embedder, storage, slots, &cfg)
+    process_next(&pool, store_id, embedder, storage, slots, &cfg)
         .await
         .unwrap();
 
@@ -571,6 +582,7 @@ async fn embedder_failure_retries_then_failed() {
 
         let processed = process_next(
             &pool,
+            store_id,
             embedder.clone(),
             storage.clone(),
             slots.clone(),
@@ -606,6 +618,7 @@ async fn embedder_failure_retries_then_failed() {
         assert!(
             !process_next(
                 &pool,
+                store_id,
                 embedder.clone(),
                 storage.clone(),
                 slots.clone(),
@@ -945,6 +958,7 @@ async fn bbox_legacy_prototype_and_removed_references() {
     assert!(
         process_next(
             &pool,
+            store_id,
             embedder.clone(),
             storage.clone(),
             slots.clone(),
@@ -1015,6 +1029,7 @@ async fn bbox_legacy_prototype_and_removed_references() {
         assert!(
             process_next(
                 &pool,
+                store_id,
                 embedder.clone(),
                 storage.clone(),
                 slots.clone(),
@@ -1084,6 +1099,7 @@ async fn skips_locked_and_future_jobs_and_caps_backoff() {
             Duration::from_secs(1),
             process_next(
                 &pool,
+                store_id,
                 Arc::new(MockEmbedder),
                 storage.clone(),
                 slots.clone(),
@@ -1096,9 +1112,16 @@ async fn skips_locked_and_future_jobs_and_caps_backoff() {
     );
     held.rollback().await.unwrap();
     assert!(
-        process_next(&pool, Arc::new(FailEmbedder), storage, slots, &cfg)
-            .await
-            .unwrap()
+        process_next(
+            &pool,
+            store_id,
+            Arc::new(FailEmbedder),
+            storage,
+            slots,
+            &cfg
+        )
+        .await
+        .unwrap()
     );
     let delay: f64 = sqlx::query_scalar(
         "SELECT extract(epoch FROM run_after-updated_at)::float8 FROM index_jobs WHERE id=$1",
@@ -1163,7 +1186,7 @@ async fn reclaimed_lease_fences_old_success_and_failure() {
                 } else {
                     Arc::new(MockEmbedder)
                 };
-                process_next(&pool, embedder, storage, slots, &cfg).await
+                process_next(&pool, store_id, embedder, storage, slots, &cfg).await
             })
         };
         wait_running(&pool, job).await;
@@ -1175,6 +1198,7 @@ async fn reclaimed_lease_fences_old_success_and_failure() {
         assert!(
             process_next(
                 &pool,
+                store_id,
                 Arc::new(MockEmbedder),
                 storage.clone(),
                 Arc::new(tokio::sync::Semaphore::new(1)),
@@ -1241,6 +1265,7 @@ async fn unavailable_models_retry_past_five_claims_then_recover() {
         assert!(
             process_next(
                 &pool,
+                store_id,
                 holder.clone(),
                 storage.clone(),
                 slots.clone(),
@@ -1255,6 +1280,7 @@ async fn unavailable_models_retry_past_five_claims_then_recover() {
         assert!(
             !process_next(
                 &pool,
+                store_id,
                 holder.clone(),
                 storage.clone(),
                 slots.clone(),
@@ -1270,7 +1296,7 @@ async fn unavailable_models_retry_past_five_claims_then_recover() {
         .execute(&pool)
         .await
         .unwrap();
-    process_next(&pool, holder, storage, slots, &test_config())
+    process_next(&pool, store_id, holder, storage, slots, &test_config())
         .await
         .unwrap();
     let status: String = sqlx::query_scalar("SELECT status FROM index_jobs WHERE id=$1")
