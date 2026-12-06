@@ -15,8 +15,10 @@ SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import build_final_dataset as final_builder
 import collect_vn_references as collector
 import eda_dataset as eda
+import eda_final_dataset as eda_final
 import synthesize_dataset as synth
 
 
@@ -188,3 +190,94 @@ def test_class_agnostic_mode(tmp_path: Path) -> None:
         for line in lbl_p.read_text(encoding="utf-8").splitlines():
             if line.strip():
                 assert line.split()[0] == "0"
+
+
+def test_final_dataset_assembly_zero_leakage_and_valid_bboxes(tmp_path: Path) -> None:
+    refs_dir = tmp_path / "refs"
+    rc = collector.main(
+        [
+            "--catalog",
+            str(tmp_path / "missing.json"),
+            "--output-dir",
+            str(refs_dir),
+            "--limit-skus",
+            "10",
+            "--max-per-sku",
+            "2",
+            "--no-network",
+            "--seed",
+            "42",
+        ]
+    )
+    assert rc == 0
+
+    final_dir = tmp_path / "final_dataset"
+    rc = final_builder.main(
+        [
+            "--references-dir",
+            str(refs_dir),
+            "--world-filtered-dir",
+            str(tmp_path / "no_world"),
+            "--output-dir",
+            str(final_dir),
+            "--num-openset-skus",
+            "2",
+            "--vn-train-scenes",
+            "12",
+            "--vn-val-scenes",
+            "6",
+            "--vn-test-scenes",
+            "6",
+            "--vn-openset-scenes",
+            "6",
+            "--rpc-train",
+            "0",
+            "--rpc-val",
+            "0",
+            "--rpc-test",
+            "0",
+            "--sku110k-train",
+            "0",
+            "--sku110k-val",
+            "0",
+            "--sku110k-test",
+            "0",
+            "--img-width",
+            "640",
+            "--img-height",
+            "480",
+            "--seed",
+            "42",
+        ]
+    )
+    assert rc == 0
+
+    val = eda_final.validate_final_dataset(final_dir)
+    assert val["all_checks_passed"], f"Final dataset validation failed: {val}"
+    assert val["sku_leakage"] == 0
+    assert val["openset_in_embed_train"] == 0
+    assert val["yolo_invalid_boxes"] == 0
+    assert val["mc_invalid_boxes"] == 0
+    assert val["a1"]["a1_seen"]["duplicate_pixel_hashes"] == 0
+    assert val["a1"]["a1_openset"]["duplicate_pixel_hashes"] == 0
+    assert val["a1"]["a1_seen"]["schema_ok"]
+    assert val["a1"]["a1_openset"]["schema_ok"]
+
+    openset_eval = json.loads((final_dir / "embedder" / "a1_openset" / "openset_eval.json").read_text(encoding="utf-8"))
+    assert openset_eval["num_unknown_queries"] > 0
+
+
+def test_assembled_100_sku_final_dataset_if_present() -> None:
+    final_dir = Path(__file__).resolve().parents[1] / ".cache" / "final_dataset"
+    if not (final_dir / "build_summary.json").exists():
+        return
+    splits = json.loads((final_dir / "sku_splits.json").read_text(encoding="utf-8"))
+    assert splits["seen_count"] == 85
+    assert splits["openset_count"] == 15
+    val = eda_final.validate_final_dataset(final_dir)
+    assert val["all_checks_passed"], f"Assembled 100-SKU final dataset failed checks: {val}"
+    assert val["sku_leakage"] == 0
+    assert val["openset_in_embed_train"] == 0
+    assert val["yolo_invalid_boxes"] == 0
+    assert val["a1"]["a1_seen"]["duplicate_pixel_hashes"] == 0
+    assert val["a1"]["a1_openset"]["duplicate_pixel_hashes"] == 0

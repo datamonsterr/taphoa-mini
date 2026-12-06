@@ -297,7 +297,340 @@ FALLBACK_PALETTES: dict[str, tuple[tuple[int, int, int], tuple[int, int, int], t
     "confectionery": ((30, 145, 85), (235, 250, 240), (255, 255, 255)),
     "personal_care": ((25, 130, 190), (220, 45, 55), (255, 255, 255)),
     "household": ((55, 95, 165), (240, 175, 40), (255, 255, 255)),
+    "instant_noodles_food": ((225, 65, 35), (255, 210, 45), (255, 255, 255)),
+    "snacks_confectionery": ((160, 45, 35), (240, 200, 110), (255, 255, 255)),
+    "sauces_condiments": ((185, 28, 28), (250, 195, 50), (255, 255, 255)),
+    "household_personal_misc": ((35, 115, 175), (240, 185, 55), (255, 255, 255)),
 }
+
+WIKIMEDIA_PRODUCT_CONTEXT_TOKENS = {
+    "can",
+    "cans",
+    "bottle",
+    "bottles",
+    "pack",
+    "packet",
+    "box",
+    "bag",
+    "pouch",
+    "sachet",
+    "tube",
+    "jar",
+    "tin",
+    "drink",
+    "drinks",
+    "soda",
+    "cola",
+    "beer",
+    "lager",
+    "milk",
+    "tea",
+    "coffee",
+    "water",
+    "juice",
+    "noodle",
+    "noodles",
+    "ramen",
+    "snack",
+    "snacks",
+    "chips",
+    "crisp",
+    "crisps",
+    "biscuit",
+    "biscuits",
+    "cookie",
+    "cookies",
+    "wafer",
+    "cake",
+    "candy",
+    "candies",
+    "lollipop",
+    "gum",
+    "chewing",
+    "chocolate",
+    "sauce",
+    "ketchup",
+    "seasoning",
+    "oil",
+    "soap",
+    "shampoo",
+    "toothpaste",
+    "detergent",
+    "tissue",
+    "lighter",
+    "battery",
+    "batteries",
+    "food",
+    "product",
+    "packaging",
+    "beverage",
+    "nuoc",
+    "bia",
+    "sua",
+    "tra",
+    "banh",
+    "keo",
+    "tuong",
+    "chupa",
+    "oreo",
+    "pringles",
+    "alpenliebe",
+    "yakult",
+    "colgate",
+    "lifebuoy",
+    "redbull",
+    "heineken",
+}
+
+WIKIMEDIA_BAD_TOKENS = (
+    "logo",
+    "map",
+    "flag",
+    "icon",
+    ".svg",
+    "portrait",
+    "person",
+    "people",
+    "building",
+    "street",
+    "city",
+    "river",
+    "mountain",
+    "landscape",
+    "stadium",
+    "museum",
+    "factory",
+    "storefront",
+    "supermarket",
+    "billboard",
+    "poster",
+    "advertisement",
+    "truck",
+    "bus_",
+    "train",
+    "airplane",
+    "church",
+    "temple",
+    "bridge",
+    "flower",
+    "animal",
+    "sunset",
+    "beach",
+    "coat_of_arms",
+    "emblem",
+    "seal",
+    "banner",
+    "collage",
+    "screenshot",
+    "diagram",
+    "chart",
+    "headquarters",
+    "festival",
+    "parade",
+    "concert",
+    "signage",
+    "shop_sign",
+    "neon_sign",
+    "statue",
+    "monument",
+    "cemetery",
+    "wedding",
+    "funeral",
+    "military",
+    "soldier",
+    "police",
+    "hospital",
+    "school",
+    "university",
+)
+
+STOP_TOKENS = {
+    "the",
+    "and",
+    "for",
+    "with",
+    "from",
+    "vietnam",
+    "vn",
+    "can",
+    "bottle",
+    "box",
+    "pack",
+    "pouch",
+    "sachet",
+    "tube",
+    "bar",
+    "drink",
+    "water",
+    "milk",
+    "tea",
+    "coffee",
+    "sauce",
+    "noodles",
+    "instant",
+    "snack",
+    "original",
+    "classic",
+    "flavor",
+    "nuoc",
+    "ngot",
+    "tra",
+    "xanh",
+    "sua",
+    "tuoi",
+    "banh",
+    "keo",
+    "goi",
+    "lon",
+    "chai",
+    "hop",
+    "vi",
+    "mi",
+    "tuong",
+    "dau",
+    "an",
+}
+
+
+def _norm_ascii(text: str) -> str:
+    """Normalize text to lowercase ASCII tokens for brand/product matching."""
+    import unicodedata
+
+    s = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
+    return re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
+
+
+def _brand_tokens(sku: SkuCatalogEntry) -> list[str]:
+    """Extract distinctive brand/product tokens (>=3 chars) for strict matching."""
+    tokens: list[str] = []
+    for raw in (sku.brand, sku.id.replace("-", " ")):
+        for tok in _norm_ascii(raw).split():
+            if len(tok) >= 3 and not tok.isdigit() and tok not in STOP_TOKENS and not re.match(r"^\d+(ml|g|kg|l)$", tok):
+                if tok not in tokens:
+                    tokens.append(tok)
+    return tokens
+
+
+def load_world_filtered_index(world_dir: Path | None) -> list[dict[str, Any]]:
+    """Load embedder_crops records from world_vn_filtered/manifest.jsonl."""
+    if world_dir is None or not world_dir.exists():
+        return []
+    manifest_path = world_dir / "manifest.jsonl"
+    if not manifest_path.exists():
+        return []
+    records: list[dict[str, Any]] = []
+    for line in manifest_path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            rec = json.loads(line)
+        except Exception:
+            continue
+        if rec.get("vn_tier") == "exact_vn_brand" and rec.get("rel_path"):
+            img_path = world_dir / rec["rel_path"]
+            if img_path.exists():
+                rec["_abs_path"] = img_path
+                rec["_norm_brand"] = _norm_ascii(str(rec.get("brand", "")))
+                rec["_norm_label"] = _norm_ascii(str(rec.get("original_label", "")))
+                records.append(rec)
+    return records
+
+
+def match_world_filtered_images(
+    sku: SkuCatalogEntry,
+    world_records: list[dict[str, Any]],
+    limit: int,
+) -> list[tuple[Path, str]]:
+    """Match verified exact_vn_brand crops from world_vn_filtered to a catalog SKU."""
+    if not world_records or limit <= 0:
+        return []
+    sku_brand = _norm_ascii(sku.brand)
+    sku_name = _norm_ascii(f"{sku.name_en} {sku.name_vi} {sku.id.replace('-', ' ')}")
+    sku_tokens = set(sku_name.split())
+    brand_toks = _brand_tokens(sku)
+
+    # Alias map for common brand spelling differences between catalog_100 and world_vn_filtered
+    brand_aliases: dict[str, set[str]] = {
+        "coca cola": {"coca cola", "coke"},
+        "red bull": {"red bull", "redbull"},
+        "nescafe": {"nescafe"},
+        "tiger": {"tiger", "tiger beer"},
+        "heineken": {"heineken"},
+        "head shoulders": {"head shoulders", "head and shoulders"},
+        "close up": {"close up", "closeup"},
+        "milo": {"milo", "nestle milo"},
+        "lays": {"lays", "lay s"},
+        "lay s": {"lays", "lay s"},
+        "p s": {"p s", "pepsodent"},
+        "7up": {"7up", "seven up"},
+        "mama": {"mama", "mama noodles"},
+    }
+    accepted_brands = {sku_brand}
+    for k, vals in brand_aliases.items():
+        if sku_brand == k or sku_brand in vals:
+            accepted_brands.update(vals)
+
+    is_zero = any(t in sku_tokens for t in ("zero", "khong", "black", "light", "diet", "sugarfree"))
+    scored: list[tuple[float, Path, str]] = []
+    for rec in world_records:
+        rb = rec["_norm_brand"]
+        if not rb or rb == "sea vietnam":
+            continue
+        brand_match = (
+            rb in accepted_brands
+            or (len(sku_brand) >= 4 and (sku_brand in rb or rb in sku_brand))
+            or (brand_toks and brand_toks[0] in rb.split())
+        )
+        if not brand_match:
+            continue
+        label = rec["_norm_label"]
+        label_toks = set(label.split())
+        rec_is_zero = any(t in label_toks for t in ("zero", "light", "diet", "sans", "no"))
+        score = 2.0
+        # Penalize zero-sugar vs regular mismatch
+        if is_zero != rec_is_zero:
+            score -= 1.2
+        elif is_zero and rec_is_zero:
+            score += 1.5
+        # Reward variant/flavor/packaging token overlap
+        overlap = len((sku_tokens - STOP_TOKENS) & (label_toks - STOP_TOKENS))
+        score += 0.5 * overlap
+        # Prefer SEA/VN country records
+        if rec.get("country") in ("vietnam", "thailand", "singapore", "indonesia", "japan", "south-korea"):
+            score += 0.6
+        # Prefer reasonable portrait/square product aspect ratio
+        ar = float(rec.get("aspect_ratio", 1.0))
+        if 0.3 <= ar <= 2.2:
+            score += 0.3
+        if score > 0.5:
+            scored.append((score, rec["_abs_path"], f"world_vn_filtered:{rec.get('id', '')}"))
+
+    scored.sort(key=lambda x: (-x[0], str(x[1])))
+    return [(p, src) for _, p, src in scored[:limit]]
+
+
+def load_reuse_refs_index(reuse_dir: Path | None) -> dict[str, list[tuple[Path, str, str]]]:
+    """Load clean (non-fallback, non-noisy-wikimedia) images from a prior references dir."""
+    if reuse_dir is None or not reuse_dir.exists():
+        return {}
+    idx_path = reuse_dir / "references_index.json"
+    if not idx_path.exists():
+        return {}
+    try:
+        data = json.loads(idx_path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    by_norm_sku: dict[str, list[tuple[Path, str, str]]] = {}
+    for rec in data.get("references", []):
+        src = str(rec.get("source", ""))
+        if src in ("procedural_fallback", "wikimedia_commons"):
+            continue
+        raw_p = reuse_dir / str(rec.get("raw_path", ""))
+        if not raw_p.exists():
+            continue
+        norm_id = re.sub(r"[^a-z0-9]+", "", str(rec.get("sku_id", "")).lower())
+        by_norm_sku.setdefault(norm_id, []).append((raw_p, src, str(rec.get("source_url", ""))))
+    return by_norm_sku
 
 
 @dataclass
@@ -552,23 +885,55 @@ def _crop_to_alpha(rgba: Image.Image, pad: int = 2) -> Image.Image:
     return rgba.crop((x0, y0, x1, y1))
 
 
+def _clean_search_queries(sku: SkuCatalogEntry) -> list[str]:
+    """Build clean, high-recall queries (English/brand-focused + VN) for OFF/Wikimedia."""
+    queries: list[str] = []
+    # 1. Clean English name without volume/country noise
+    en_clean = re.sub(r"\b\d+(ml|g|kg|l)\b", "", sku.name_en, flags=re.IGNORECASE)
+    en_clean = re.sub(r"\b(vietnam|vn|can|pet|bottle|pouch|sachet|pack|box|tube|loose)\b", "", en_clean, flags=re.IGNORECASE)
+    en_clean = " ".join(en_clean.split()).strip()
+    if en_clean and len(en_clean) >= 3:
+        queries.append(en_clean)
+    # 2. Brand core (before parentheses/slashes) + first distinctive word from name_en
+    brand_core = re.split(r"[(/]", sku.brand)[0].strip()
+    if brand_core and brand_core.lower() not in ("generic", "tap hoa"):
+        if brand_core not in queries:
+            queries.append(brand_core)
+    # 3. Original catalog queries
+    for q in sku.search_queries:
+        if q not in queries:
+            queries.append(q)
+    return queries[:4]
+
+
 def fetch_openfoodfacts_urls(
     session: requests.Session,
     queries: list[str],
     limit: int,
     timeout: float,
+    sku: SkuCatalogEntry | None = None,
 ) -> list[tuple[str, str]]:
-    """Return list of (url, source_tag) from OpenFoodFacts Vietnam, then World."""
+    """Return list of (url, source_tag) from OpenFoodFacts VN/World (and Beauty/Products)."""
     results: list[tuple[str, str]] = []
     seen_urls: set[str] = set()
     endpoints = [
         ("https://vn.openfoodfacts.org/cgi/search.pl", "openfoodfacts_vn"),
         ("https://world.openfoodfacts.org/cgi/search.pl", "openfoodfacts_world"),
     ]
+    if sku is not None and sku.category in ("household_personal_misc", "personal_care", "household"):
+        endpoints.extend(
+            [
+                ("https://world.openbeautyfacts.org/cgi/search.pl", "openbeautyfacts"),
+                ("https://world.openproductsfacts.org/cgi/search.pl", "openproductsfacts"),
+            ]
+        )
+    brand_toks = _brand_tokens(sku) if sku is not None else []
+    search_list = _clean_search_queries(sku) if sku is not None else list(queries[:2])
+
     for base_url, tag in endpoints:
         if len(results) >= limit:
             break
-        for q in queries[:2]:
+        for q in search_list[:3]:
             if len(results) >= limit:
                 break
             try:
@@ -579,7 +944,7 @@ def fetch_openfoodfacts_urls(
                         "search_simple": 1,
                         "action": "process",
                         "json": 1,
-                        "page_size": 10,
+                        "page_size": 16,
                         "fields": "code,product_name,brands,image_front_url,image_url",
                     },
                     timeout=timeout,
@@ -593,6 +958,11 @@ def fetch_openfoodfacts_urls(
                         continue
                     if img_url in seen_urls:
                         continue
+                    # Brand relevance check across ALL distinctive brand/id tokens
+                    if brand_toks:
+                        meta_txt = _norm_ascii(f"{prod.get('brands', '')} {prod.get('product_name', '')}")
+                        if not any(bt in meta_txt for bt in brand_toks):
+                            continue
                     seen_urls.add(img_url)
                     results.append((img_url, tag))
                     if len(results) >= limit:
@@ -607,11 +977,14 @@ def fetch_wikimedia_urls(
     queries: list[str],
     limit: int,
     timeout: float,
+    sku: SkuCatalogEntry | None = None,
 ) -> list[tuple[str, str]]:
-    """Return list of (url, 'wikimedia_commons') from Wikimedia Commons API."""
+    """Return tightly filtered (url, 'wikimedia_commons') product photos."""
     results: list[tuple[str, str]] = []
     seen_urls: set[str] = set()
     api_url = "https://commons.wikimedia.org/w/api.php"
+    brand_toks = _brand_tokens(sku) if sku is not None else []
+
     for q in queries[:2]:
         if len(results) >= limit:
             break
@@ -623,7 +996,7 @@ def fetch_wikimedia_urls(
                     "generator": "search",
                     "gsrnamespace": 6,
                     "gsrsearch": q,
-                    "gsrlimit": 6,
+                    "gsrlimit": 8,
                     "prop": "imageinfo",
                     "iiprop": "url|mime|size",
                     "iiurlwidth": 640,
@@ -636,7 +1009,15 @@ def fetch_wikimedia_urls(
             pages = resp.json().get("query", {}).get("pages", {})
             for page in pages.values():
                 title = str(page.get("title", "")).lower()
-                if any(bad in title for bad in ("logo", "map", "flag", "icon", ".svg")):
+                if any(bad in title for bad in WIKIMEDIA_BAD_TOKENS):
+                    continue
+                # Require BOTH a brand token AND a product/packaging context token in filename
+                # to eliminate shrines, cities, portraits, comics, cosplays, and landscapes.
+                norm_title = _norm_ascii(title)
+                title_toks = set(norm_title.split())
+                if brand_toks and not any(bt in norm_title for bt in brand_toks):
+                    continue
+                if not (title_toks & WIKIMEDIA_PRODUCT_CONTEXT_TOKENS):
                     continue
                 infos = page.get("imageinfo") or []
                 if not infos:
@@ -645,6 +1026,12 @@ def fetch_wikimedia_urls(
                 mime = str(info.get("mime", ""))
                 if mime not in ("image/jpeg", "image/png", "image/webp"):
                     continue
+                w = int(info.get("width") or 0)
+                h = int(info.get("height") or 0)
+                if w > 0 and h > 0:
+                    ar = max(w / h, h / w)
+                    if ar > 4.2 or min(w, h) < 120:
+                        continue
                 url = info.get("thumburl") or info.get("url")
                 if not url or url in seen_urls:
                     continue
@@ -708,7 +1095,13 @@ def generate_procedural_packaging(
 
     Used ONLY when zero real photos can be fetched for a SKU.
     """
-    pkg = sku.packaging.lower()
+    pkg_raw = sku.packaging.lower()
+    pkg_aliases = {
+        "pet_bottle": "bottle",
+        "sachet": "pouch",
+        "loose": "box",
+    }
+    pkg = pkg_aliases.get(pkg_raw, pkg_raw)
     # Aspect ratio by packaging type
     dims_map = {
         "can": (220, 380),
@@ -824,6 +1217,8 @@ def collect_for_sku(
     no_fallback: bool,
     timeout: float,
     seed: int,
+    world_records: list[dict[str, Any]] | None = None,
+    reuse_refs: dict[str, list[tuple[Path, str, str]]] | None = None,
 ) -> list[tuple[ReferenceRecord, int]]:
     """Collect candidate images for one SKU (deduplicated locally; global dedup happens in main)."""
     rng = random.Random(f"{seed}:{sku.id}")
@@ -846,31 +1241,61 @@ def collect_for_sku(
         except Exception:
             continue
 
+    # 1b. Reuse clean verified OpenFoodFacts downloads from prior references dir
+    if reuse_refs and len(candidates) < max_per_sku * 2:
+        norm_id = re.sub(r"[^a-z0-9]+", "", sku.id.lower())
+        for raw_p, src_tag, src_url in reuse_refs.get(norm_id, []):
+            if len(candidates) >= max_per_sku * 2:
+                break
+            try:
+                img = Image.open(raw_p)
+                img.load()
+                if min(img.width, img.height) >= min_resolution:
+                    candidates.append((img, src_tag, src_url))
+            except Exception:
+                continue
+
+    # 1c. Match verified real brand photos from world_vn_filtered cache
+    if world_records and len(candidates) < max_per_sku * 2:
+        need = max_per_sku * 2 - len(candidates)
+        for img_path, src_url in match_world_filtered_images(sku, world_records, limit=need):
+            try:
+                img = Image.open(img_path)
+                img.load()
+                if min(img.width, img.height) >= min_resolution:
+                    candidates.append((img, "world_vn_filtered", src_url))
+            except Exception:
+                continue
+
     # 2. Public no-key network sources
-    if not no_network and len(candidates) < max_per_sku:
+    if not no_network and len(candidates) < max_per_sku * 2:
         session = requests.Session()
         session.headers.update({"User-Agent": USER_AGENT})
-        need = max_per_sku * 2 - len(candidates)
-        urls = fetch_openfoodfacts_urls(session, sku.search_queries, limit=need, timeout=timeout)
-        if len(urls) < max_per_sku:
+        need = max_per_sku * 3 - len(candidates)
+        urls = fetch_openfoodfacts_urls(session, sku.search_queries, limit=need, timeout=timeout, sku=sku)
+        if len(urls) < max_per_sku * 2:
+            wm_queries = _clean_search_queries(sku)[:2]
             urls.extend(
-                fetch_wikimedia_urls(session, sku.search_queries, limit=max_per_sku * 2, timeout=timeout)
+                fetch_wikimedia_urls(session, wm_queries, limit=max_per_sku * 2, timeout=timeout, sku=sku)
             )
         for url, source_tag in urls:
-            if len(candidates) >= max_per_sku * 2:
+            if len(candidates) >= max_per_sku * 3:
                 break
             img = download_image(session, url, min_resolution=min_resolution, timeout=timeout)
             if img is not None:
                 candidates.append((img, source_tag, url))
 
-    # Process candidates into raw + cutout
+    # Process candidates into raw + cutout (keep up to max_per_sku * 2 so global dedup across sibling SKUs still leaves unique real images!)
     collected: list[tuple[ReferenceRecord, int]] = []
     local_dhashes: list[int] = []
     local_sha256s: set[str] = set()
 
     for img, source_tag, source_url in candidates:
-        if len(collected) >= max_per_sku:
+        if len(collected) >= max_per_sku * 2:
             break
+        if max(img.width, img.height) > 640:
+            img = img.copy()
+            img.thumbnail((640, 640), Image.Resampling.LANCZOS)
         raw_rgb = img.convert("RGB")
         sha = exact_pixel_sha256(raw_rgb)
         dh = compute_dhash(raw_rgb)
@@ -880,7 +1305,7 @@ def collect_for_sku(
         idx = len(collected)
         raw_path = raw_dir / f"{idx:02d}.jpg"
         cut_path = cut_dir / f"{idx:02d}.png"
-        raw_rgb.save(raw_path, format="JPEG", quality=93)
+        raw_rgb.save(raw_path, format="JPEG", quality=85)
         # Re-read JPEG to compute exact post-JPEG pixel hash matching embed_accuracy.rs
         reloaded = Image.open(raw_path).convert("RGB")
         sha_saved = exact_pixel_sha256(reloaded)
@@ -954,6 +1379,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=[],
         help="Optional local directory with <sku_id>/*.jpg images (repeatable).",
     )
+    p.add_argument(
+        "--world-filtered-dir",
+        type=Path,
+        default=None,
+        help="Optional path to world_vn_filtered cache (with manifest.jsonl) for exact_vn_brand matching.",
+    )
+    p.add_argument(
+        "--reuse-refs-dir",
+        type=Path,
+        default=None,
+        help="Optional prior references dir (with references_index.json) to reuse verified real photos.",
+    )
     p.add_argument("--max-per-sku", type=int, default=4, help="Max reference images per SKU.")
     p.add_argument("--min-resolution", type=int, default=120, help="Minimum image short-side px.")
     p.add_argument(
@@ -995,6 +1432,12 @@ def main(argv: list[str] | None = None) -> int:
     args.output_dir.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
     print(f"[collector] Loaded {len(catalog)} SKUs from {catalog_origin}")
+    world_records = load_world_filtered_index(args.world_filtered_dir)
+    reuse_refs = load_reuse_refs_index(args.reuse_refs_dir)
+    if world_records:
+        print(f"[collector] Indexed {len(world_records)} exact_vn_brand crops from {args.world_filtered_dir}")
+    if reuse_refs:
+        print(f"[collector] Indexed {len(reuse_refs)} reusable SKUs from {args.reuse_refs_dir}")
 
     per_sku_raw: dict[str, list[tuple[ReferenceRecord, int]]] = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
@@ -1011,6 +1454,8 @@ def main(argv: list[str] | None = None) -> int:
                 args.no_fallback,
                 args.timeout,
                 args.seed,
+                world_records,
+                reuse_refs,
             ): sku
             for sku in catalog
         }
@@ -1032,6 +1477,10 @@ def main(argv: list[str] | None = None) -> int:
     for sku in catalog:
         kept_for_sku: list[ReferenceRecord] = []
         for rec, dh in per_sku_raw.get(sku.id, []):
+            if len(kept_for_sku) >= args.max_per_sku:
+                (args.output_dir / rec.raw_path).unlink(missing_ok=True)
+                (args.output_dir / rec.cutout_path).unlink(missing_ok=True)
+                continue
             if rec.pixel_sha256 in global_sha or any(hamming_distance(dh, g) <= 5 for g in global_dhashes):
                 duplicates_dropped += 1
                 (args.output_dir / rec.raw_path).unlink(missing_ok=True)
