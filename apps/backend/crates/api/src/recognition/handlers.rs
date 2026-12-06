@@ -665,7 +665,19 @@ async fn create_scan(
         request.purpose,
         config,
     );
-    let (ordered, suppressed) = pipeline::arrange_display_order(rated);
+    let (ordered, suppressed, masks) = tokio::task::spawn_blocking(move || {
+        let (mut ordered, suppressed) = pipeline::arrange_display_order(rated);
+        let masks = ordered
+            .iter_mut()
+            .map(pipeline::RatedDetection::encode_mask)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok::<_, ApiError>((ordered, suppressed, masks))
+    })
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "scan detection preparation failed");
+        ApiError::internal()
+    })??;
     // Crop thumbnails reach the bucket once; only object keys are persisted.
     // A bucket round trip costs ~0.85 s on Railway, a third of the 3 s budget, and the phone
     // only needs the thumbnails after it has rendered the lines. They upload concurrently in
@@ -764,13 +776,15 @@ async fn create_scan(
         .into_iter()
         .zip(crop_keys)
         .zip(detections_persist)
+        .zip(masks)
         .map(
-            |((detection, crop_key), stored)| pipeline::DetectionDisplay {
+            |(((detection, crop_key), stored), mask)| pipeline::DetectionDisplay {
                 id: stored.id,
                 proposal_id: Some(stored.proposal_id),
                 bbox: detection.bbox,
                 score: detection.score,
                 crop_key: Some(crop_key),
+                mask,
                 class: detection.class,
                 candidates: detection.candidates,
             },
@@ -868,6 +882,7 @@ async fn get_scan(
                     bbox: bbox_of(&detection.bbox)?,
                     score: detection.score,
                     crop_key: detection.crop_key,
+                    mask: None,
                     class: detection.class,
                     candidates: detection
                         .candidates

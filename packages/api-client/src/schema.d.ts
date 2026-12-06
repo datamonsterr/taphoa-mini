@@ -1897,6 +1897,13 @@ export interface components {
             id: string;
             bbox: number[];
             score: number;
+            /** @description Whole-photo mask returned on scan creation. The longest side is at most 256 pixels. */
+            mask?: {
+                width: number;
+                height: number;
+                /** @description Base64-encoded PNG. Foreground is opaque and background is transparent. */
+                png_base64: string;
+            };
             /**
              * Format: uri
              * @description Presigned URL of the crop thumbnail, null when none was stored. Thumbnails upload in the background after the response, so the object can answer 404 for about a second; retry.
