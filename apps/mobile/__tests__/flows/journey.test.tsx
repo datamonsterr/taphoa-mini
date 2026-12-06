@@ -76,7 +76,7 @@ describe('journey', () => {
     );
     expect(sale).toMatchObject({ status: 'completed' });
     expect(useCartStore.getState().lines).toEqual([]);
-    expect(await screen.findByText('Giỏ hàng trống')).toBeOnTheScreen();
+    expect(screen.queryByText('Giỏ hàng trống')).toBeNull();
     expect(screen.getByRole('button', { name: 'Chụp để quét' })).toBeEnabled();
   });
 

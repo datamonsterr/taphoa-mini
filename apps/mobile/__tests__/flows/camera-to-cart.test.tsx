@@ -18,7 +18,6 @@ it('scans several products, removes one from the dock and pays for the rest', as
   const create = jest.spyOn(images, 'createScan');
   await renderApp('/');
   await shoot();
-  await fireEvent.press(await screen.findByRole('button', { name: '3 món' }));
   await waitFor(() => expect(useCartStore.getState().lines).toHaveLength(3));
   const scan: Scan = await create.mock.results[0]!.value;
   expect(scan).toMatchObject({
@@ -35,7 +34,7 @@ it('scans several products, removes one from the dock and pays for the rest', as
     kept.map(({ product_id }) => product_id),
   );
   const total = kept.reduce((sum, { price }) => sum + price, 0);
-  expect(screen.getByTestId('camera-view')).toBeOnTheScreen();
+  expect(screen.getByTestId('live-camera-photo')).toBeOnTheScreen();
   await fireEvent.press(
     screen.getByRole('button', {
       name: `Thanh toán, 2 món, ${formatVnd(total)}`,
@@ -102,7 +101,6 @@ it('does not bill unknown products in a mixed scan', async () => {
   });
   await renderApp('/');
   await shoot();
-  await fireEvent.press(await screen.findByRole('button', { name: '2 món' }));
   await waitFor(() => expect(useCartStore.getState().lines).toHaveLength(2));
   expect(
     screen.getByRole('button', { name: /^Thanh toán, 2 món/ }),

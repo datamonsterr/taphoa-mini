@@ -469,6 +469,43 @@ test('highlights the list from the camera and the camera from the list, then add
   );
 });
 
+test('double tapping an identified mask removes its cart item and emits remove_fp', async () => {
+  mockCanDetect = false;
+  const detection = scanResult.detections[0]!;
+  const withMask = {
+    ...detection,
+    mask: { width: 1080, height: 1440, png_base64: 'AA==' },
+  };
+  jest
+    .spyOn(images, 'createScan')
+    .mockResolvedValue({ ...scanResult, detections: [withMask] });
+  const onFeedbackEdit = jest.fn();
+  await renderCamera({ onFeedbackEdit });
+  await fireEvent(screen.getByTestId('live-camera-finder'), 'layout', {
+    nativeEvent: { layout: { width: 360, height: 480 } },
+  });
+  await fireEvent.press(screen.getByRole('button', { name: 'Chụp để quét' }));
+  await waitFor(() => expect(useCartStore.getState().lines).toHaveLength(1));
+  const mask = screen.getByTestId(`camera-segmentation-${detection.id}`);
+  await fireEvent.press(mask, {
+    nativeEvent: { locationX: 10, locationY: 10 },
+  });
+  await fireEvent.press(mask, {
+    nativeEvent: { locationX: 10, locationY: 10 },
+  });
+  await waitFor(() => expect(useCartStore.getState().lines).toHaveLength(0));
+  expect(
+    screen.queryByTestId(`camera-segmentation-${detection.id}`),
+  ).toBeNull();
+  expect(onFeedbackEdit).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: 'remove_fp',
+      detectionId: detection.id,
+      source: 'camera_tap',
+    }),
+  );
+});
+
 test.each(['entry', 'mode'])(
   'explicit receipt %s takes precedence over live checkout',
   async (param) => {

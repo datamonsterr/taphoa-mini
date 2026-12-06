@@ -1,11 +1,12 @@
 import { fireEvent, render, screen } from '@testing-library/react-native';
-import { Platform } from 'react-native';
+import { Platform, processColor } from 'react-native';
 
 import {
   CameraSegmentationOverlay,
   type CameraSegmentationOverlayProps,
 } from './CameraSegmentationOverlay';
 import type { CameraPointSegmentation } from './cameraSegmentation';
+import { colorForDetection } from './cameraSegmentation';
 
 const viewSize = { width: 300, height: 400 };
 const imageSize = { width: 1200, height: 800 };
@@ -89,6 +90,38 @@ test('highlights and labels a detection, using captured dimensions for older sca
   expect(onTap).toHaveBeenLastCalledWith(
     expect.objectContaining({ detection: scan.detections[0] }),
   );
+});
+
+test('renders each detection mask with its deterministic tint and reduced opacity', async () => {
+  const masked = {
+    ...scan.detections[0]!,
+    mask: { ...imageSize, png_base64: 'aW1hZ2U=' },
+  };
+  await render(overlay({ scan: { ...scan, detections: [masked] } }));
+  const mask = screen.getByTestId('camera-segmentation-mask-juice');
+  expect(mask.props.source[0].uri).toBe('data:image/png;base64,aW1hZ2U=');
+  expect(mask).toHaveStyle({ opacity: 0.35 });
+  expect(mask.props.tintColor).toBe(processColor(colorForDetection(masked)));
+});
+
+test('calls onDoubleTap for two quick taps on the same identified detection', async () => {
+  jest.useFakeTimers();
+  try {
+    const onTap = jest.fn();
+    const onDoubleTap = jest.fn();
+    await render(overlay({ onTap, onDoubleTap }));
+    const detection = screen.getByTestId('camera-segmentation-juice');
+    await fireEvent.press(detection, {
+      nativeEvent: { locationX: 10, locationY: 10 },
+    });
+    await fireEvent.press(detection, {
+      nativeEvent: { locationX: 10, locationY: 10 },
+    });
+    expect(onDoubleTap).toHaveBeenCalledWith(scan.detections[0]);
+    expect(onTap).toHaveBeenCalledTimes(1);
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 test('renders the SAM alpha mask in image space and reports a tap on the result', async () => {

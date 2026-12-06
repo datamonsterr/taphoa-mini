@@ -12,6 +12,7 @@ import {
   View,
   type GestureResponderEvent,
 } from 'react-native';
+import { useEffect, useRef } from 'react';
 
 import {
   cameraBoxContains,
@@ -20,6 +21,7 @@ import {
   cameraSegmentationGeometry,
   type CameraPointSegmentation,
   type CameraSegmentationPoint,
+  colorForDetection,
 } from './cameraSegmentation';
 import { strings } from './strings';
 
@@ -45,6 +47,7 @@ export type CameraSegmentationOverlayProps = {
   disabled?: boolean;
   getLabel?: (detection: Detection) => string;
   onTap: (tap: CameraSegmentationTap) => void;
+  onDoubleTap?: (detection: Detection) => void;
 };
 
 const position = ({ x, y, width, height }: Rect) => ({
@@ -88,7 +91,15 @@ export function CameraSegmentationOverlay({
   disabled = false,
   getLabel,
   onTap,
+  onDoubleTap,
 }: CameraSegmentationOverlayProps) {
+  const pendingTap = useRef<{
+    id: string;
+    timer: ReturnType<typeof setTimeout>;
+  } | null>(null);
+  useEffect(() => () => {
+    if (pendingTap.current) clearTimeout(pendingTap.current.timer);
+  });
   const t = useT(strings);
   const unnamed = t('unnamed');
   const image = cameraScanImageSize(scan.image, imageSize);
@@ -116,6 +127,35 @@ export function CameraSegmentationOverlay({
       detection,
       segmentation: !!current && cameraBoxContains(current.bbox, point.pixel),
     });
+  };
+  const handleTap = (point: CameraSegmentationPoint, target?: Detection) => {
+    const detection = target ?? cameraDetectionAt(scan.detections, point.pixel);
+    if (!onDoubleTap || detection?.match !== 'matched') {
+      onTap({
+        point,
+        detection,
+        segmentation: !!current && cameraBoxContains(current.bbox, point.pixel),
+      });
+      return;
+    }
+    if (pendingTap.current?.id === detection.id) {
+      clearTimeout(pendingTap.current.timer);
+      pendingTap.current = null;
+      onDoubleTap(detection);
+      return;
+    }
+    if (pendingTap.current) {
+      clearTimeout(pendingTap.current.timer);
+    }
+    onTap({
+      point,
+      detection,
+      segmentation: !!current && cameraBoxContains(current.bbox, point.pixel),
+    });
+    const timer = setTimeout(() => {
+      pendingTap.current = null;
+    }, 300);
+    pendingTap.current = { id: detection.id, timer };
   };
   const targets: { testID: string; rect: Rect; detection?: Detection }[] =
     scan.detections.flatMap((detection) => {
@@ -160,6 +200,39 @@ export function CameraSegmentationOverlay({
           />
         </PostHogMaskView>
       ) : null}
+      {scan.detections.map((detection) => {
+        const rect = geometry.boxAt(detection.bbox);
+        if (!rect) return null;
+        const detectionMask = detection.mask;
+        return detectionMask?.png_base64 ? (
+          <Image
+            key={`mask-${detection.id}`}
+            testID={`camera-segmentation-mask-${detection.id}`}
+            source={{
+              uri: `data:image/png;base64,${detectionMask.png_base64}`,
+            }}
+            contentFit="fill"
+            cachePolicy="none"
+            tintColor={colorForDetection(detection)}
+            style={[
+              styles.mask,
+              position(geometry.imageRect),
+              mirrored && styles.mirror,
+            ]}
+          />
+        ) : (
+          <View
+            key={`mask-${detection.id}`}
+            testID={`camera-segmentation-mask-${detection.id}`}
+            pointerEvents="none"
+            style={[
+              styles.fallbackMask,
+              position(rect),
+              { backgroundColor: colorForDetection(detection) },
+            ]}
+          />
+        );
+      })}
       {targets.map(({ testID, rect, detection }) => {
         const highlighted = detection
           ? detection === selected
@@ -191,7 +264,7 @@ export function CameraSegmentationOverlay({
                   x: rect.x + location.x,
                   y: rect.y + location.y,
                 });
-                if (point) emitTap(point);
+                if (point) handleTap(point);
                 return;
               }
               // Keyboard and screen-reader activation selects the center of the visible box.
@@ -199,7 +272,7 @@ export function CameraSegmentationOverlay({
                 x: (left + Math.min(viewSize.width, rect.x + rect.width)) / 2,
                 y: (top + Math.min(viewSize.height, rect.y + rect.height)) / 2,
               });
-              if (point) emitTap(point, detection);
+              if (point) handleTap(point, detection);
             }}
           >
             <View
@@ -260,5 +333,6 @@ const styles = StyleSheet.create({
     paddingVertical: space[1],
   },
   mask: { position: 'absolute', opacity: 0.35 },
+  fallbackMask: { position: 'absolute', opacity: 0.35 },
   mirror: { transform: [{ scaleX: -1 }] },
 });

@@ -830,6 +830,38 @@ export function LiveCameraScreen({
                 unnamed
               }
               onTap={onCameraTap}
+              onDoubleTap={(detection) => {
+                if (!latest) return;
+                const item = getDetectionProduct(detection.id);
+                if (item) {
+                  const key = cartLineKey(item);
+                  useCartStore.setState((state) => ({
+                    lines: state.lines.flatMap((line) => {
+                      if (cartLineKey(line) !== key) return [line];
+                      return line.qty > 1
+                        ? [{ ...line, qty: line.qty - 1 }]
+                        : [];
+                    }),
+                  }));
+                }
+                const added = new Map(latest.added);
+                added.delete(detection.id);
+                setLatest({
+                  ...latest,
+                  visible: latest.visible.filter(
+                    ({ id }) => id !== detection.id,
+                  ),
+                  added,
+                });
+                if (highlightedId === detection.id) setHighlightedId(undefined);
+                emitFeedback({
+                  type: 'remove_fp',
+                  scanId: latest.scan.id,
+                  detectionId: detection.id,
+                  originalProductId: detection.candidates[0]?.product_id,
+                  source: 'camera_tap',
+                });
+              }}
             />
           ) : null}
           {video ? (
