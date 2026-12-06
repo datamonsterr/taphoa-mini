@@ -883,6 +883,7 @@ export async function goOffline(page: Page) {
 }
 
 export const shutter = (page: Page) => button(page, 'Chụp để quét');
+export const retake = (page: Page) => button(page, 'Chụp lại');
 export const cartPill = (page: Page) => button(page, /^Giỏ hàng:/);
 export const payPill = (page: Page) => button(page, /^Thanh toán, \d+ món,/);
 
@@ -900,11 +901,22 @@ export async function expectLiveVideo(scope: Page | Locator) {
 }
 
 /** Opens camera home and waits for the camera to accept input. */
-export async function openCamera(page: Page, path: '/' | `/?${string}` = '/') {
+export async function openCamera(
+  page: Page,
+  path: '/' | `/?${string}` = '/',
+  options?: { dismissTutorial?: boolean },
+) {
   await page.goto(path);
   await hydrate(page, shopHome(page));
   await expect(shutter(page)).toBeEnabled();
   await expectLiveVideo(page.getByTestId('live-camera-finder'));
+  if (options?.dismissTutorial !== false) {
+    const skip = button(page, 'Bỏ qua');
+    if (await skip.isVisible()) {
+      await skip.click();
+      await expect(skip).toHaveCount(0);
+    }
+  }
 }
 
 export async function swipeToShop(page: Page) {
@@ -926,9 +938,7 @@ export async function startGuidedEnrollment(page: Page) {
   await record.hover();
   await page.mouse.down();
   try {
-    await expect(
-      page.getByRole('progressbar', { name: 'Tiến độ chụp các góc' }),
-    ).toHaveAttribute('aria-valuemax', '15');
+    await expect(page.getByText('Đang ghi hình sản phẩm…')).toBeVisible();
   } finally {
     await page.mouse.up();
   }
@@ -980,7 +990,7 @@ export const callInference = <T = any>(
   withScanSlot(() => callApi<T>(page, method, route, action, expectedStatus));
 
 /**
- * Taps the scan button and waits for the camera to be ready again after the real multi scan.
+ * Taps the scan button and waits for the still photo and Retake action after the real multi scan.
  * Returns the POST /v1/recognition/scans call.
  */
 export async function shoot(page: Page) {
@@ -994,8 +1004,24 @@ export async function shoot(page: Page) {
     purpose: 'checkout',
     image: { type: expect.stringMatching(/^image\/(jpeg|png)$/) },
   });
-  await expect(shutter(page)).toBeEnabled();
+  await expect(page.getByTestId('live-camera-photo')).toBeVisible();
+  await expect(retake(page)).toBeEnabled();
   return call;
+}
+
+/** Creates a deterministic JPEG data URI in the browser for `/enroll?photoUri=...` specs. */
+export async function createSamplePhotoUri(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 64;
+    canvas.height = 64;
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = '#d9381e';
+    ctx.fillRect(0, 0, 64, 64);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(16, 16, 32, 32);
+    return canvas.toDataURL('image/jpeg', 0.9);
+  });
 }
 
 /** The enroll sheet's save button. */
@@ -1007,15 +1033,13 @@ export async function fillEnroll(
   page: Page,
   product: { name?: string; price: number },
 ) {
-  await expect(page.getByText('1/5')).toBeVisible();
   if (product.name)
     await page
       .getByRole('textbox', { name: 'Tên (không bắt buộc)' })
       .fill(product.name);
-  await typeAmount(page, product.price);
-  await expect(page.getByLabel('Giá bán', { exact: true })).toHaveText(
-    formatVnd(product.price),
-  );
+  const priceInput = page.getByLabel('Giá bán', { exact: true });
+  await priceInput.fill(String(product.price));
+  await expect(priceInput).toHaveValue(String(product.price));
   await expect(saveProduct(page)).toBeEnabled();
 }
 

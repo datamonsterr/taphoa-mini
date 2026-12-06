@@ -7,6 +7,7 @@ import {
   openCamera,
   openShop,
   payPill,
+  retake,
   scanAndAdd,
   seedScannableProduct,
   shutter,
@@ -45,6 +46,8 @@ test('live cart quantity and remove controls update or hide Pay', async ({
   await button(page, `Xóa ${coca.name}`).click();
   await expect(page.getByText('Giỏ hàng trống')).toBeVisible();
   await expect(payPill(page)).toHaveCount(0);
+  await expect(retake(page)).toBeEnabled();
+  await retake(page).click();
   await expect(shutter(page)).toBeEnabled();
 });
 

@@ -10,6 +10,7 @@ import {
   openCamera,
   openShop,
   payPill,
+  retake,
   seedScannableProduct,
   shutter,
   test,
@@ -225,6 +226,10 @@ async function runFlow(page: Page, cpuRate: number, shop: Shop): Promise<Run> {
   const rec = new Recorder(page);
 
   for (const count of [1, 2]) {
+    if (count > 1) {
+      await retake(page).click();
+      await expect(shutter(page)).toBeEnabled();
+    }
     await rec.measure(
       'scan-multi',
       () => shutter(page).click(),

@@ -77,7 +77,7 @@ test('long-pressing the chat button opens the voice sheet', async ({
   await expect(page).toHaveURL(/\/voice\?entry=longpress/);
   await expect(page.getByTestId('assistant-screen')).toHaveCount(0);
   await page.screenshot({ path: path.join(DIR, 'voice-web-device-pane.png') });
-  await button(page, 'Đóng').click();
+  await button(page, 'Đóng').first().click();
   await expect(sheet).toHaveCount(0);
 });
 
