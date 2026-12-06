@@ -218,6 +218,7 @@ async fn serve(analytics: Option<Arc<PostHogAnalytics>>) -> anyhow::Result<()> {
                 state.inference_slots.clone(),
                 shutdown_rx,
                 WorkerConfig::default(),
+                state.clone(),
             ));
         }
     }

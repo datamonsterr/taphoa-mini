@@ -17,6 +17,15 @@ pub(crate) struct DuplicateHit {
     pub similarity: f64,
 }
 
+pub(crate) async fn has_duplicate_candidates(state: &AppState, store_id: Uuid) -> ApiResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM products WHERE store_id=$1 AND NOT archived)",
+    )
+    .bind(store_id)
+    .fetch_one(pool(state)?)
+    .await?)
+}
+
 pub(crate) async fn resolve_images(
     state: &AppState,
     store_id: Uuid,

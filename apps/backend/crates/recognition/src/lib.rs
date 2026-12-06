@@ -3,6 +3,7 @@ pub mod crop;
 pub mod embed;
 pub mod finetune;
 pub mod ocr;
+pub mod profile;
 pub mod provider;
 mod sam;
 pub mod wire;
