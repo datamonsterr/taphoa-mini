@@ -705,3 +705,15 @@ test('price history shows a loading state', async () => {
   ).toBeOnTheScreen();
   release();
 });
+
+test('shows a subtle profile-building status while product indexing is pending', async () => {
+  const product = (await productsApi.getProduct(PRODUCT_IDS.coca)) as Product;
+  jest
+    .spyOn(productsApi, 'getProduct')
+    .mockResolvedValue({ ...product, index_status: 'pending' });
+  await renderProduct();
+  expect(
+    await screen.findByText('Đang hoàn thiện góc nhìn…'),
+  ).toBeOnTheScreen();
+  expect(screen.getByLabelText('Ảnh 1 trên 2')).toBeOnTheScreen();
+});

@@ -44,6 +44,7 @@ import {
   type EnrollFailure,
 } from './enrollError';
 import { toLocalPhoto } from './localPhoto';
+import { enqueueProductImport } from './asyncImportQueue';
 
 const MAX_PHOTOS = 5;
 const FALLBACK_NAME = 'Hàng mới';
@@ -206,7 +207,7 @@ export function EnrollScreen() {
       setBarcodeError('');
       try {
         const imageIds: string[] = [];
-        for (const [index, photo] of photos.entries()) {
+        for (const [index, photo] of photos.slice(0, 1).entries()) {
           let id = uploaded.get(photo.id);
           if (!id) {
             const image = await upload.mutateAsync({
@@ -250,6 +251,10 @@ export function EnrollScreen() {
             ...(manualLineId ? { from_manual_line_id: manualLineId } : {}),
             ...(trimmed ? { name: trimmed } : {}),
           });
+          const extraFrames = photos
+            .slice(1)
+            .map((photo) => ({ uri: photo.uri }));
+          void enqueueProductImport(product.id, extraFrames);
           // A manual line is already sold: enrolling it must not put the product in the cart.
           if (!manualLineId) {
             addToCart({
