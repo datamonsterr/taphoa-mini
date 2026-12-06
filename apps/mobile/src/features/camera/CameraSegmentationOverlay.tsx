@@ -21,7 +21,7 @@ import {
   cameraSegmentationGeometry,
   type CameraPointSegmentation,
   type CameraSegmentationPoint,
-  colorForDetection,
+  colorsForDetections,
 } from './cameraSegmentation';
 import { strings } from './strings';
 
@@ -93,6 +93,7 @@ export function CameraSegmentationOverlay({
   onTap,
   onDoubleTap,
 }: CameraSegmentationOverlayProps) {
+  const detectionColors = colorsForDetections(scan.detections);
   const pendingTap = useRef<{
     id: string;
     timer: ReturnType<typeof setTimeout>;
@@ -200,7 +201,7 @@ export function CameraSegmentationOverlay({
           />
         </PostHogMaskView>
       ) : null}
-      {scan.detections.map((detection) => {
+      {scan.detections.map((detection, index) => {
         const rect = geometry.boxAt(detection.bbox);
         if (!rect) return null;
         const detectionMask = detection.mask;
@@ -213,7 +214,7 @@ export function CameraSegmentationOverlay({
             }}
             contentFit="fill"
             cachePolicy="none"
-            tintColor={colorForDetection(detection)}
+            tintColor={detectionColors[index]!}
             style={[
               styles.mask,
               position(geometry.imageRect),
@@ -228,7 +229,7 @@ export function CameraSegmentationOverlay({
             style={[
               styles.fallbackMask,
               position(rect),
-              { backgroundColor: colorForDetection(detection) },
+              { backgroundColor: detectionColors[index]! },
             ]}
           />
         );

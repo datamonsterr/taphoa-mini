@@ -21,16 +21,44 @@ const detectionColors = [
   '#5856D6',
 ] as const;
 
+const scanDetectionColors = [
+  ...detectionColors,
+  '#8E8E93',
+  '#A2845E',
+  '#64D2FF',
+  '#FFD60A',
+] as const;
+
+function detectionIdentity(detection: Detection): string {
+  return detection.match === 'matched'
+    ? detection.candidates[0]?.product_id || detection.id
+    : detection.id;
+}
+
 /** Stable high-contrast color for every instance of a product (or unmatched detection). */
 export function colorForDetection(detection: Detection): string {
-  const identity =
-    detection.match === 'matched'
-      ? detection.candidates[0]?.product_id || detection.id
-      : detection.id;
+  const identity = detectionIdentity(detection);
   let hash = 0;
   for (let index = 0; index < identity.length; index += 1)
     hash = (Math.imul(hash, 31) + identity.charCodeAt(index)) | 0;
   return detectionColors[(hash >>> 0) % detectionColors.length]!;
+}
+
+/** Assign stable, collision-free colors to distinct identities within one scan (up to 12). */
+export function colorsForDetections(detections: Detection[]): string[] {
+  const colorsByIdentity = new Map<string, string>();
+  return detections.map((detection) => {
+    const identity = detectionIdentity(detection);
+    let color = colorsByIdentity.get(identity);
+    if (!color) {
+      color =
+        scanDetectionColors[
+          colorsByIdentity.size % scanDetectionColors.length
+        ]!;
+      colorsByIdentity.set(identity, color);
+    }
+    return color;
+  });
 }
 
 export type CameraSegmentationPoint = {

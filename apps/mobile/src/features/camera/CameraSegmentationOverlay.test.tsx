@@ -104,6 +104,25 @@ test('renders each detection mask with its deterministic tint and reduced opacit
   expect(mask.props.tintColor).toBe(processColor(colorForDetection(masked)));
 });
 
+test('uses distinct mask colors for colliding product hashes within one scan', async () => {
+  const detections = ['a', 'i', 'a'].map((productId, index) => ({
+    ...scan.detections[0]!,
+    id: `item-${index}`,
+    mask: { ...imageSize, png_base64: 'aW1hZ2U=' },
+    candidates: [
+      { ...scan.detections[0]!.candidates[0]!, product_id: productId },
+    ],
+  }));
+  await render(overlay({ scan: { ...scan, detections } }));
+  const colors = detections.map(
+    (detection) =>
+      screen.getByTestId(`camera-segmentation-mask-${detection.id}`).props
+        .tintColor,
+  );
+  expect(colors[0]).not.toBe(colors[1]);
+  expect(colors[0]).toBe(colors[2]);
+});
+
 test('calls onDoubleTap for two quick taps on the same identified detection', async () => {
   jest.useFakeTimers();
   try {
