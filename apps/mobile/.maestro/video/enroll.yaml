@@ -48,7 +48,7 @@ appId: com.datamonsterr.taphoamini
 - repeat:
     while:
       notVisible: 'Thanh toán, 1 món, 15.000đ'
-    times: 4
+    times: 6
     commands:
       - runFlow:
           when:
@@ -60,7 +60,10 @@ appId: com.datamonsterr.taphoamini
                 timeout: 15000
       - tapOn: 'Chụp để quét'
       - extendedWaitUntil:
-          visible: '(Thanh toán, 1 món, 15.000đ|Chụp lại)'
+          visible: 'Chụp lại'
+          timeout: 15000
+      - extendedWaitUntil:
+          notVisible: 'Đang nhận diện…'
           timeout: 45000
 - assertVisible: 'Thanh toán, 1 món, 15.000đ'
 - takeScreenshot: video-enroll-04-matched
