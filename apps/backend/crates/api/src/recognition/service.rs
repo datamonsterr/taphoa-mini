@@ -15,8 +15,9 @@ use crate::{
     vector::{ScanSearch, VectorHit, VectorIndex},
 };
 use axum::http::StatusCode;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, Utc};
-use image::{GrayImage, RgbImage, imageops::FilterType};
+use image::{GrayImage, ImageEncoder, RgbImage, imageops::FilterType};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::PgPool;
@@ -41,6 +42,9 @@ const LEGACY_LOOKUP_BUDGET: Duration = Duration::from_millis(900);
 const PERSIST_RESERVE_MS: u64 = 250;
 const THUMBNAIL_QUALITY: u8 = 80;
 const THUMBNAIL_MAX_SIDE: u32 = 256;
+const DETECTION_MASK_MAX_SIDE: u32 = 256;
+const MAX_WEAK_UNKNOWN_DETECTIONS: usize = 8;
+const STRONG_PROPOSAL_SCORE: f32 = 0.95;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -1020,7 +1024,7 @@ pub(crate) fn timings_value(
     json!({"segment": ms(segment_ms), "embed": ms(embed_ms), "search": ms(search_ms), "total": ms(total_ms)})
 }
 
-/// Deduplicates against the baseline so exploration changes only the presentation.
+/// Deduplicates against the baseline, then assigns mask pixels by segment confidence.
 pub(crate) fn arrange_display_order(
     rated: Vec<RatedDetection>,
 ) -> (Vec<RatedDetection>, Vec<RatedDetection>) {
@@ -1035,20 +1039,57 @@ pub(crate) fn arrange_display_order(
             d.mask.as_ref().map(classify::DedupeMask::from_gray),
         )
     });
-    let boxes: Vec<_> = kept.iter().map(|(_, detection)| detection.bbox).collect();
+    // Use one output grid for all masks so each pixel can belong to only one detection.
+    let mut occupied = kept
+        .iter()
+        .find_map(|(_, detection)| detection.mask.as_ref())
+        .map(|mask| {
+            let longest = mask.width().max(mask.height()).max(1);
+            let scale = (f64::from(DETECTION_MASK_MAX_SIDE) / f64::from(longest)).min(1.0);
+            GrayImage::new(
+                (f64::from(mask.width()) * scale).round().max(1.0) as u32,
+                (f64::from(mask.height()) * scale).round().max(1.0) as u32,
+            )
+        });
     let kept: Vec<_> = kept.into_iter().map(|(index, _)| index).collect();
     let mut rated: Vec<_> = rated.into_iter().map(Some).collect();
+    let mut weak_unknowns = 0;
+    let mut accepted = Vec::with_capacity(kept.len());
+    for index in kept {
+        let detection = rated[index].as_mut().unwrap();
+        let weak_unknown =
+            detection.class == MatchClass::Unknown && detection.score < STRONG_PROPOSAL_SCORE;
+        if weak_unknown && weak_unknowns == MAX_WEAK_UNKNOWN_DETECTIONS {
+            continue;
+        }
+        if let (Some(mask), Some(occupied)) = (&mut detection.mask, &mut occupied) {
+            if mask.dimensions() != occupied.dimensions() {
+                *mask = image::imageops::resize(
+                    mask,
+                    occupied.width(),
+                    occupied.height(),
+                    FilterType::Nearest,
+                );
+            }
+            if !classify::subtract_mask_overlap(mask, occupied) {
+                continue;
+            }
+        }
+        weak_unknowns += usize::from(weak_unknown);
+        detection.class = match detection.observation.presentation.decision.executed_action {
+            PresentationAction::Accept => MatchClass::Matched,
+            PresentationAction::Ask => MatchClass::Ambiguous,
+            PresentationAction::Unknown => MatchClass::Unknown,
+        };
+        accepted.push(index);
+    }
+    let boxes: Vec<_> = accepted
+        .iter()
+        .map(|&index| rated[index].as_ref().unwrap().bbox)
+        .collect();
     let displayed = classify::order_row_major(&boxes)
         .into_iter()
-        .map(|index| {
-            let mut detection = rated[kept[index]].take().unwrap();
-            detection.class = match detection.observation.presentation.decision.executed_action {
-                PresentationAction::Accept => MatchClass::Matched,
-                PresentationAction::Ask => MatchClass::Ambiguous,
-                PresentationAction::Unknown => MatchClass::Unknown,
-            };
-            detection
-        })
+        .map(|index| rated[accepted[index]].take().unwrap())
         .collect();
     (displayed, rated.into_iter().flatten().collect())
 }
@@ -1079,6 +1120,7 @@ pub(crate) struct DetectionDisplay {
     pub bbox: [f32; 4],
     pub score: f32,
     pub crop_key: Option<String>,
+    pub mask: Option<DetectionMaskJson>,
     pub class: MatchClass,
     pub candidates: Vec<CandidateDisplay>,
 }
@@ -1132,9 +1174,42 @@ pub(crate) struct DetectionJson {
     bbox: [f32; 4],
     score: f32,
     crop_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mask: Option<DetectionMaskJson>,
     #[serde(rename = "match")]
     match_class: MatchClass,
     candidates: Vec<CandidateJson>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct DetectionMaskJson {
+    width: u32,
+    height: u32,
+    png_base64: String,
+}
+
+impl RatedDetection {
+    pub(crate) fn encode_mask(&mut self) -> Result<Option<DetectionMaskJson>, ApiError> {
+        let Some(mask) = self.mask.take() else {
+            return Ok(None);
+        };
+        let (width, height) = mask.dimensions();
+        let alpha = image::GrayAlphaImage::from_fn(width, height, |x, y| {
+            image::LumaA([255, if mask[(x, y)][0] == 0 { 0 } else { 255 }])
+        });
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(alpha.as_raw(), width, height, image::ExtendedColorType::La8)
+            .map_err(|error| {
+                tracing::error!(%error, "detection mask PNG encoding failed");
+                ApiError::internal()
+            })?;
+        Ok(Some(DetectionMaskJson {
+            width,
+            height,
+            png_base64: STANDARD.encode(png),
+        }))
+    }
 }
 
 #[derive(Serialize)]
@@ -1210,6 +1285,7 @@ pub(crate) async fn render_scan(
             bbox: detection.bbox,
             score: detection.score,
             crop_url,
+            mask: detection.mask,
             match_class: detection.class,
             candidates,
         });
@@ -1884,6 +1960,38 @@ mod tests {
             assert_eq!(suppressed.len(), 1, "{scenario}");
             assert_eq!(suppressed[0].bbox, second, "{scenario}");
         }
+
+        let weaker = [0., 0., 5., 10.];
+        let stronger = [4., 0., 5., 10.];
+        let (displayed, suppressed) = arrange_display_order(vec![
+            detection(
+                weaker,
+                mask(|x, _| x < 5),
+                0.8,
+                PresentationAction::Ask,
+                0.99,
+            ),
+            detection(
+                stronger,
+                mask(|x, _| (4..9).contains(&x)),
+                0.9,
+                PresentationAction::Ask,
+                0.99,
+            ),
+        ]);
+        assert!(suppressed.is_empty());
+        assert_eq!(displayed[0].bbox, weaker);
+        let weak_mask = displayed[0].mask.as_ref().unwrap();
+        let strong_mask = displayed[1].mask.as_ref().unwrap();
+        assert_ne!(weak_mask[(3, 0)][0], 0);
+        assert_eq!(weak_mask[(4, 0)][0], 0);
+        assert_ne!(strong_mask[(4, 0)][0], 0);
+        assert!(
+            weak_mask
+                .pixels()
+                .zip(strong_mask.pixels())
+                .all(|(a, b)| a[0] == 0 || b[0] == 0)
+        );
     }
 
     #[tokio::test]

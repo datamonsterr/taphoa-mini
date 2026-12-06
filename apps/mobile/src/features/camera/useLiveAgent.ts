@@ -1,14 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { Detection, Scan } from '@/lib/api/types';
 import { speakVietnamese, stopSpeech } from '@/lib/speech';
+import type { CartLine } from '@/stores/cart';
 
 import { sendLiveChat, type LiveChatThread } from './liveChatApi';
 
 export const LIVE_AGENT_REPLY_MS = 5000;
 export const LIVE_AGENT_COUNT_PILL_MAX = 5;
 const MAX_COUNT = 50;
-const COUNT_PROMPT = 'Có bao nhiêu sản phẩm trên bàn?';
 const CHAT_UNAVAILABLE = 'Trợ lý chưa trả lời được. Bạn thử lại nhé.';
 
 export type LiveAgentMessage = {
@@ -22,6 +22,7 @@ export type LiveCountSource = 'tap' | 'voice';
 
 type LiveAgentOptions = {
   scan?: Scan | null;
+  items?: CartLine[];
   onSelectCount: (
     selected: Detection[],
     source: LiveCountSource,
@@ -83,30 +84,18 @@ function confidence({ candidates, score, match }: Detection): number {
   return Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0;
 }
 
-export function useLiveAgent({ scan, onSelectCount }: LiveAgentOptions) {
+export function useLiveAgent({ scan, items, onSelectCount }: LiveAgentOptions) {
   const scanId = scan?.id;
-  const first = scan?.detections[0];
-  const needsCount = Boolean(
-    scan &&
-    (scan.detections.length > 1 || (first && first.match !== 'matched')),
-  );
-  const name = first?.candidates[0]?.name?.trim();
-  const detectedSummary =
-    first && !needsCount
-      ? `Đã nhận diện 1 sản phẩm${name ? ` ${name}` : ''}.`
-      : null;
-  const scene = useMemo(() => {
-    const message: LiveAgentMessage | null = needsCount
-      ? { kind: 'ask_count', text: COUNT_PROMPT, autoDismiss: false }
-      : detectedSummary
-        ? { kind: 'reply', text: detectedSummary, autoDismiss: true }
-        : null;
-    return { scanId, message, isSpeaking: needsCount };
-  }, [detectedSummary, needsCount, scanId]);
-  const [display, setDisplay] = useState(() => ({ ...scene, scene }));
-  if (display.scene !== scene) setDisplay({ ...scene, scene });
+  const [display, setDisplay] = useState<{
+    scanId?: string;
+    message: LiveAgentMessage | null;
+    isSpeaking: boolean;
+  }>({ scanId, message: null, isSpeaking: false });
+  if (display.scanId !== scanId) {
+    setDisplay({ scanId, message: null, isSpeaking: false });
+  }
 
-  const currentMessage = useRef(scene.message);
+  const currentMessage = useRef<LiveAgentMessage | null>(null);
   const request = useRef<AbortController | null>(null);
   const thread = useRef<LiveChatThread | undefined>(undefined);
   const speech = useRef<object | null>(null);
@@ -148,10 +137,10 @@ export function useLiveAgent({ scan, onSelectCount }: LiveAgentOptions) {
   }, []);
 
   useEffect(() => {
-    currentMessage.current = scene.message;
-    if (scene.message?.kind === 'ask_count') speak(scene.message.text);
+    currentMessage.current = null;
+    thread.current = undefined;
     return stopWork;
-  }, [scene, speak, stopWork]);
+  }, [scanId, stopWork]);
 
   const message = display.message;
   useEffect(() => {
@@ -191,19 +180,26 @@ export function useLiveAgent({ scan, onSelectCount }: LiveAgentOptions) {
 
   const submitUtterance = useCallback(
     (utterance: string) => {
-      const content = utterance.trim();
-      if (!content) return false;
+      const text = utterance.trim();
+      if (!text) return false;
       // Consume recognition emitted during playback, including before React renders isSpeaking.
       if (speech.current) return true;
-      const count = spokenCount(content);
+      const count = spokenCount(text);
       if (count !== undefined && choose(count, 'voice')) return true;
 
       request.current?.abort();
       const controller = new AbortController();
       request.current = controller;
       const signal = controller.signal;
+      const cart = items?.slice(0, 10).map(({ productId, name, qty }) => ({
+        product_id: productId,
+        name: name.slice(0, 80),
+        qty,
+      }));
       const input = {
-        content,
+        content: cart?.length
+          ? `${text}\n\nGiỏ hàng hiện tại: ${JSON.stringify(cart)}`
+          : text,
         language: 'vi' as const,
         scan_id: scanId,
         detection_count: scan?.detections.length,
@@ -223,23 +219,16 @@ export function useLiveAgent({ scan, onSelectCount }: LiveAgentOptions) {
           if (signal.aborted) return;
           const text = reply.card?.prompt || reply.text || reply.speech;
           if (!text) throw new Error('Empty assistant reply');
-          const asksCount =
-            !!scan &&
-            (reply.card?.kind === 'ask_count' ||
-              currentMessage.current?.kind === 'ask_count');
           show(
-            asksCount
-              ? {
-                  kind: 'ask_count',
-                  text: COUNT_PROMPT,
-                  autoDismiss: false,
-                  reply: reply.card?.kind === 'ask_count' ? undefined : text,
-                }
-              : {
-                  kind: 'reply',
-                  text,
-                  autoDismiss: reply.card?.auto_dismiss ?? true,
-                },
+            {
+              kind:
+                scan && reply.card?.kind === 'ask_count'
+                  ? 'ask_count'
+                  : 'reply',
+              text,
+              autoDismiss:
+                reply.card?.auto_dismiss ?? reply.card?.kind !== 'ask_count',
+            },
             true,
           );
           speak(reply.card?.tts_reply || reply.speech || reply.text || text);
@@ -253,7 +242,7 @@ export function useLiveAgent({ scan, onSelectCount }: LiveAgentOptions) {
       })();
       return true;
     },
-    [choose, scan, scanId, show, speak],
+    [choose, items, scan, scanId, show, speak],
   );
 
   return {

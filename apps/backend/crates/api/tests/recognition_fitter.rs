@@ -105,7 +105,7 @@ impl Embedder for ColorEmbedder {
         let rgb = taphoa_recognition::crop::decode_limited(image)
             .map_err(EmbedError::InvalidImage)?
             .into_rgb8();
-        let color = usize::from(rgb.get_pixel(rgb.width() / 2, rgb.height() / 2)[0] > 100);
+        let color = usize::from(rgb.get_pixel(rgb.width() / 2, rgb.height() / 2)[0] / 20);
         let mut vector = vec![0.0; self.0];
         vector[color] = 1.0;
         Ok(vector)
@@ -230,8 +230,10 @@ impl Fixture {
         let import = Uuid::new_v4();
         let bytes: Vec<_> = (0..frame_count)
             .map(|i| {
-                let color = if i < 2 { 10 } else { 200 };
-                let image = image::RgbImage::from_pixel(48, 40, image::Rgb([color, 10, 20]));
+                let color = (i % 6 * 20) as u8;
+                let image = image::RgbImage::from_fn(48, 40, |x, y| {
+                    image::Rgb([color, ((x + y) % 2 * 200) as u8, 20])
+                });
                 let mut png = Cursor::new(Vec::new());
                 image.write_to(&mut png, image::ImageFormat::Png).unwrap();
                 png.into_inner()
@@ -405,7 +407,7 @@ impl Fixture {
         assert_eq!(
             self.indexed_events().await,
             vec![json!({
-                "product_id":self.product, "index_status":"ready", "reference_count":self.bytes.len(),
+                "product_id":self.product, "index_status":"ready", "reference_count":self.bytes.len().min(6),
             })]
         );
         let gallery = self
@@ -447,7 +449,7 @@ impl Fixture {
 
 #[sqlx::test(migrator = "taphoa_api::MIGRATOR")]
 #[ignore = "requires DATABASE_URL"]
-async fn all_fifteen_masked_training_samples_survive_raw_media_purge(pool: PgPool) {
+async fn six_curated_views_and_prototype_survive_raw_media_purge(pool: PgPool) {
     let f = Fixture::staged_frames(pool, 384, 15).await;
     f.enqueue().await;
     assert!(f.fitter().process_next().await.unwrap());
@@ -461,11 +463,13 @@ async fn all_fifteen_masked_training_samples_survive_raw_media_purge(pool: PgPoo
     .fetch_all(&f.pool)
     .await
     .unwrap();
-    assert_eq!(rows.len(), 15);
+    assert_eq!(rows.len(), 6);
+    for i in 0..15 {
+        assert!(!f.storage.exists(&f.key(i)).await.unwrap());
+    }
+    let mut angles = std::collections::HashSet::new();
     for (i, (ordinal, cutout, embedding)) in rows.into_iter().enumerate() {
         assert_eq!(usize::try_from(ordinal).unwrap(), i);
-        assert_ne!(cutout, f.bytes[i]);
-        assert!(!f.storage.exists(&f.key(i)).await.unwrap());
         let image = taphoa_recognition::crop::decode_limited(&cutout)
             .unwrap()
             .into_rgb8();
@@ -473,13 +477,38 @@ async fn all_fifteen_masked_training_samples_survive_raw_media_purge(pool: PgPoo
             *image.get_pixel(0, 0),
             taphoa_recognition::crop::CUTOUT_BACKGROUND
         );
-        assert_eq!(
-            image.get_pixel(image.width() / 2, image.height() / 2)[0],
-            if i < 2 { 10 } else { 200 }
-        );
+        let angle = usize::from(image.get_pixel(image.width() / 2, image.height() / 2)[0] / 20);
+        assert!(angles.insert(angle));
         let embedding: Vec<f32> = embedding.into();
         assert_eq!(embedding.len(), 384);
-        assert_eq!(embedding[usize::from(i >= 2)], 1.0);
+        assert_eq!(embedding[angle], 1.0);
+    }
+    let photos: Vec<(i16, String)> = sqlx::query_as(
+        "SELECT p.position, i.object_key FROM product_images p JOIN images i ON i.id=p.image_id
+         WHERE p.product_id=$1 ORDER BY p.position",
+    )
+    .bind(f.product)
+    .fetch_all(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(photos.len(), 6);
+    for (i, (position, key)) in photos.iter().enumerate() {
+        assert_eq!(*position, i as i16);
+        let bytes = f.state.storage.as_ref().unwrap().get(key).await.unwrap();
+        let image = taphoa_recognition::crop::decode_limited(&bytes)
+            .unwrap()
+            .into_rgb8();
+        assert_eq!(
+            *image.get_pixel(0, 0),
+            taphoa_recognition::crop::CUTOUT_BACKGROUND
+        );
+    }
+    let (reference_count, prototype): (i32, Vector) = sqlx::query_as(
+        "SELECT reference_count, embedding FROM product_prototypes WHERE product_id=$1 AND model=$2",
+    ).bind(f.product).bind(MODEL).fetch_one(&f.pool).await.unwrap();
+    assert_eq!(reference_count, 6);
+    for angle in angles {
+        assert!((prototype.as_slice()[angle] - 1.0 / 6.0_f32.sqrt()).abs() < 1e-6);
     }
 
     let scan = f.scan().await;
@@ -489,7 +518,8 @@ async fn all_fifteen_masked_training_samples_survive_raw_media_purge(pool: PgPoo
         detection["candidates"][0]["product_id"],
         f.product.to_string()
     );
-    assert!(detection["candidates"][0]["similarity"].as_f64().unwrap() > 0.9);
+    let expected = 0.8 + 0.2 / 6.0_f64.sqrt();
+    assert!((detection["candidates"][0]["similarity"].as_f64().unwrap() - expected).abs() < 1e-6);
     sqlx::query(
         "UPDATE recognition_sku_bundles SET suggest_only=true WHERE store_id=$1 AND product_id=$2",
     )
@@ -554,7 +584,7 @@ async fn staged_enrollment_publishes_verifies_emits_and_purges(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!((source, threshold, suggest_only), (f.import, 0.8, false));
-    assert_eq!(recipe["positive_groups"], 2);
+    assert_eq!(recipe["positive_groups"], 3);
     let rows: Vec<(i16, String, i16, i32)> = sqlx::query_as(
         "SELECT ordinal, kind, source_group, vector_dims(embedding)
          FROM recognition_sku_vectors WHERE store_id=$1 ORDER BY ordinal",
@@ -563,7 +593,7 @@ async fn staged_enrollment_publishes_verifies_emits_and_purges(pool: PgPool) {
     .fetch_all(&f.pool)
     .await
     .unwrap();
-    assert!((3..=5).contains(&rows.len()));
+    assert_eq!(rows.len(), 6);
     for (i, (ordinal, kind, group, dim)) in rows.iter().enumerate() {
         assert_eq!(i16::try_from(i).unwrap(), *ordinal);
         assert!(matches!(
@@ -844,7 +874,12 @@ async fn fitting_errors_back_off_then_fail_and_purge(pool: PgPool) {
     assert_eq!(f.index_status().await, "failed");
     assert_eq!(f.status().await["error_code"], "fitting_failed");
     f.assert_purged("failed").await;
-    assert!(f.indexed_events().await.is_empty());
+    assert_eq!(
+        f.indexed_events().await,
+        vec![json!({
+            "product_id": f.product, "index_status": "failed", "reference_count": 0
+        })]
+    );
     assert_eq!(f.bundle_count().await, 0);
     assert_eq!(f.epoch().await, None);
 }
@@ -1041,7 +1076,8 @@ async fn calibration_and_replay_use_active_gallery_and_keep_its_serving_model(po
         .find(|bundle| bundle.product_id == f.product)
         .unwrap();
     assert!(new.suggest_only);
-    assert!((new.accept_threshold - 0.8146747).abs() < 1e-6);
+    let calibrated_threshold = 0.8 + 3.0 / 23.0 * (0.2 / 3.0_f32.sqrt() + 0.02);
+    assert!((new.accept_threshold - calibrated_threshold).abs() < 1e-6);
     let serving: String = sqlx::query_scalar(
         "SELECT model_key FROM recognition_store_state WHERE store_id=$1 AND is_serving",
     )

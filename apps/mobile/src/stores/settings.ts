@@ -15,10 +15,13 @@ type SettingsState = {
   speakTotal: boolean;
   fontScale: number;
   language: Language;
+  tutorialCompleted: boolean;
   setElderMode: (on: boolean) => void;
   setSpeakTotal: (on: boolean) => void;
   setFontScale: (scale: number) => void;
   setLanguage: (language: Language) => void;
+  setTutorialCompleted: (done: boolean) => void;
+  resetTutorial: () => void;
 };
 
 export const initialSettings = {
@@ -27,6 +30,7 @@ export const initialSettings = {
   speakTotal: false,
   fontScale: 1,
   language: 'vi' as Language,
+  tutorialCompleted: false,
 };
 
 export const SETTINGS_STORAGE_KEY = 'taphoa-settings';
@@ -46,6 +50,8 @@ export const useSettingsStore = create<SettingsState>()(
       setSpeakTotal: (speakTotal) => set({ speakTotal }),
       setFontScale: (fontScale) => set({ fontScale }),
       setLanguage: (language) => set({ language }),
+      setTutorialCompleted: (tutorialCompleted) => set({ tutorialCompleted }),
+      resetTutorial: () => set({ tutorialCompleted: false }),
     }),
     {
       name: SETTINGS_STORAGE_KEY,
@@ -68,12 +74,14 @@ export const useSettingsStore = create<SettingsState>()(
         speakTotal,
         fontScale,
         language,
+        tutorialCompleted,
       }) => ({
         elderMode,
         elderAsked,
         speakTotal,
         fontScale,
         language,
+        tutorialCompleted,
       }),
     },
   ),

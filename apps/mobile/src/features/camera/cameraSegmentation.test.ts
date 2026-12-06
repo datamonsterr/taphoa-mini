@@ -3,11 +3,49 @@ import type { Detection, SegmentPointsResponse } from '@/lib/api/types';
 
 import {
   buildCameraSegmentPointsRequest,
+  colorForDetection,
+  colorsForDetections,
   cameraDetectionAt,
   cameraScanImageSize,
   cameraSegmentationGeometry,
   requestCameraSegmentation,
 } from './cameraSegmentation';
+
+test('assigns stable palette colors by product identity', () => {
+  const first: Detection = {
+    id: 'a',
+    bbox: [0, 0, 1, 1],
+    score: 1,
+    match: 'matched',
+    candidates: [{ product_id: 'p1', name: 'One', similarity: 1, price: 1 }],
+  };
+  const same: Detection = { ...first, id: 'b' };
+  const other: Detection = {
+    ...first,
+    candidates: [{ ...first.candidates[0]!, product_id: 'p2' }],
+  };
+  expect(colorForDetection(first)).toBe(colorForDetection(same));
+  expect(colorForDetection(first)).not.toBe(colorForDetection(other));
+});
+
+test('assigns distinct per-scan colors to colliding product hashes', () => {
+  const detection = (id: string, productId: string): Detection => ({
+    id,
+    bbox: [0, 0, 1, 1],
+    score: 1,
+    match: 'matched',
+    candidates: [
+      { product_id: productId, name: productId, similarity: 1, price: 1 },
+    ],
+  });
+  const [a, i, repeatedA] = colorsForDetections([
+    detection('a1', 'a'),
+    detection('i', 'i'),
+    detection('a2', 'a'),
+  ]);
+  expect(a).not.toBe(i);
+  expect(a).toBe(repeatedA);
+});
 
 const image = { id: 'scan-image', width: 1200, height: 800 };
 const view = { width: 300, height: 400 };

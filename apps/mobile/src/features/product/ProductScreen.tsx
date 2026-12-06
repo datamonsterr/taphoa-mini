@@ -32,6 +32,7 @@ import {
 } from '@/theme';
 
 import { barcodeConflict } from '@/features/enroll/barcodeConflict';
+import { useAsyncImportStore } from '@/features/enroll/asyncImportQueue';
 
 import { AdjustStockSheet } from './AdjustStockSheet';
 import { EditPriceSheet } from './EditPriceSheet';
@@ -106,6 +107,7 @@ export function ProductScreen() {
   const insets = useSafeAreaInsets();
   const { id } = useLocalSearchParams<{ id: string }>();
   const { data: product, error, isError, refetch } = useProduct(id);
+  const importJob = useAsyncImportStore((state) => state.jobs[id]);
   const { data: categories } = useCategories();
   const patch = usePatchProduct();
   // Only the Lead sets prices; the server answers 403 to anyone else.
@@ -165,6 +167,13 @@ export function ProductScreen() {
     body = (
       <>
         <PhotoCarousel images={product.images} />
+        {product.index_status === 'pending' ||
+        importJob?.status === 'pending' ||
+        importJob?.status === 'uploading' ? (
+          <Text accessibilityLiveRegion="polite" style={styles.indexing}>
+            Đang hoàn thiện góc nhìn…
+          </Text>
+        ) : null}
         <View style={styles.titleRow}>
           <Text accessibilityRole="header" style={styles.name}>
             {product.name ?? t('unnamed')}
@@ -329,6 +338,11 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   description: { ...typography.body, color: colors.inkMuted },
+  indexing: {
+    ...typography.caption,
+    color: colors.inkMuted,
+    marginTop: -space[3],
+  },
   skeleton: { gap: space[4] },
   skeletonPhoto: {
     height: 300,

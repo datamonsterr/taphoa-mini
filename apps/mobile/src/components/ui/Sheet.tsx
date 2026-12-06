@@ -1,13 +1,14 @@
 import type { ReactNode } from 'react';
-import { memo, useEffect } from 'react';
+import { memo, useEffect, useMemo } from 'react';
 import {
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   View,
   useWindowDimensions,
 } from 'react-native';
-import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   useAnimatedStyle,
   useSharedValue,
@@ -17,7 +18,10 @@ import Animated, {
 
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { colors, radius, shadows, space } from '@/theme';
+import { ChevronDown } from '@/components/icons';
+import { colors, radius, shadows, size, space } from '@/theme';
+
+import { Icon } from './Icon';
 
 export const SHEET_PAN_TEST_ID = 'sheet-pan';
 const DISMISS_DISTANCE = 120;
@@ -30,6 +34,70 @@ export function shouldDismiss(
   velocityY: number,
 ): boolean {
   return translationY > DISMISS_DISTANCE || velocityY > DISMISS_VELOCITY;
+}
+
+export type SheetDismissHandleProps = {
+  onClose: () => void;
+  onDrag?: (translationY: number) => void;
+  onDragReset?: () => void;
+};
+
+export function SheetDismissHandle({
+  onClose,
+  onDrag,
+  onDragReset,
+}: SheetDismissHandleProps) {
+  const gesture = useMemo(() => {
+    const pan = Gesture.Pan()
+      .withTestId(SHEET_PAN_TEST_ID)
+      .runOnJS(true)
+      .activeOffsetY(8)
+      .onUpdate((event) => {
+        onDrag?.(Math.max(0, event.translationY));
+      })
+      .onEnd((event, success) => {
+        if (success && shouldDismiss(event.translationY, event.velocityY)) {
+          onClose();
+        } else {
+          onDragReset?.();
+        }
+      });
+    const tap = Gesture.Tap()
+      .withTestId('sheet-tap')
+      .runOnJS(true)
+      .onEnd((_event, success) => {
+        if (success) onClose();
+      });
+    return Gesture.Race(pan, tap);
+  }, [onClose, onDrag, onDragReset]);
+
+  return (
+    <GestureDetector gesture={gesture}>
+      <View
+        accessible
+        accessibilityRole="button"
+        accessibilityLabel="Đóng"
+        accessibilityHint="Chạm hoặc vuốt xuống để đóng"
+        onAccessibilityTap={onClose}
+        accessibilityActions={[{ name: 'activate' }]}
+        onAccessibilityAction={onClose}
+        onClick={
+          Platform.OS === 'web'
+            ? ({ nativeEvent }) => {
+                // Keyboard and assistive clicks have no pointer click count.
+                if ('detail' in nativeEvent && nativeEvent.detail === 0) {
+                  onClose();
+                }
+              }
+            : undefined
+        }
+        style={styles.handleRow}
+      >
+        <View style={styles.handle} />
+        <Icon icon={ChevronDown} size={16} color={colors.inkMuted} />
+      </View>
+    </GestureDetector>
+  );
 }
 
 export type SheetProps = {
@@ -59,26 +127,20 @@ export const Sheet = memo(function Sheet({
     height === undefined ? undefined : Math.min(height, maxHeight);
   const translateY = useSharedValue(screenHeight);
 
+  const closeFromHandle = () => {
+    translateY.value = withTiming(screenHeight, { duration: 200 });
+    onClose();
+  };
+  const trackDrag = (translationY: number) => {
+    translateY.value = translationY;
+  };
+  const resetDrag = () => {
+    translateY.value = withSpring(0);
+  };
+
   useEffect(() => {
     translateY.value = withTiming(0, { duration: 280 });
   }, [translateY]);
-
-  const pan = usePanGesture({
-    testID: SHEET_PAN_TEST_ID,
-    runOnJS: true,
-    activeOffsetY: 8,
-    onUpdate: (event) => {
-      translateY.value = Math.max(0, event.translationY);
-    },
-    onDeactivate: (event) => {
-      if (shouldDismiss(event.translationY, event.velocityY)) {
-        translateY.value = withTiming(screenHeight, { duration: 200 });
-        onClose();
-      } else {
-        translateY.value = withSpring(0);
-      }
-    },
-  });
 
   const animated = useAnimatedStyle(() => ({
     transform: [{ translateY: translateY.value }],
@@ -102,11 +164,11 @@ export const Sheet = memo(function Sheet({
           animated,
         ]}
       >
-        <GestureDetector gesture={pan}>
-          <View style={styles.handleRow}>
-            <View style={styles.handle} />
-          </View>
-        </GestureDetector>
+        <SheetDismissHandle
+          onClose={closeFromHandle}
+          onDrag={trackDrag}
+          onDragReset={resetDrag}
+        />
         {scrollable ? (
           <ScrollView
             testID="sheet-scroll"
@@ -140,13 +202,18 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
     ...shadows.sheet,
   },
-  handleRow: { alignItems: 'center', paddingVertical: space[2] },
+  handleRow: {
+    minHeight: size.tapMin,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: space[1],
+  },
   scroll: { flexShrink: 1 },
   scrollContent: { flexGrow: 1, gap: space[3] },
   handle: {
     width: 40,
     height: 5,
     borderRadius: radius.full,
-    backgroundColor: colors.surfacePressed,
+    backgroundColor: colors.lineStrong,
   },
 });

@@ -1,72 +1,20 @@
-import { PostHogMaskView } from '@/components/ui/ReplayMask';
-import { Image } from 'expo-image';
-import { Camera, Pencil, X } from '@/components/icons';
-import { memo, useState, type ReactNode } from 'react';
-import {
-  ScrollView,
-  StyleSheet,
-  TextInput,
-  View,
-  useWindowDimensions,
-} from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Pencil, X } from '@/components/icons';
+import { useState, type ReactNode } from 'react';
+import { StyleSheet, TextInput, View } from 'react-native';
 
-import {
-  CheckButton,
-  CircleButton,
-  Icon,
-  Keypad,
-  PressableScale,
-  Sheet,
-  applyKey,
-  Text,
-} from '@/components/ui';
-import { formatVnd } from '@/lib/format';
+import { CheckButton, CircleButton, Icon, Text } from '@/components/ui';
 import { colors, radius, space, typography } from '@/theme';
 
 import { BarcodeField } from './BarcodeField';
 import { validBarcode } from '@/features/camera/barcode';
 
-const PHOTO = 72;
 const MAX_DIGITS = 9;
-// Fits name, barcode, price and all four keypad rows (1-9, 000, 0, delete) above the save button
-// on a 411x914 dp screen; at 740 the 000 row sat below the scrolled fold and nothing could tap it.
-export const ENROLL_SHEET_HEIGHT = 840;
-export const QUICK_ENROLL_SHEET_HEIGHT = 880;
-/** Height of everything in the sheet except the keypad keys (header, fields, price, footer, gaps). */
-const FORM_OVERHEAD = 450;
-const TITLE_OVERHEAD = 40;
-/** Row gap of the keypad (space[3]) times its three gaps. */
-const KEY_GAPS = 36;
-const MIN_KEY = 48;
-const BOARD_KEY = 76;
-const SHEET_TOP_GAP = 8;
-
-/**
- * Key diameter that fits all four keypad rows (1-9, 000, 0, delete) in a sheet of this height, so
- * the last row never scrolls below the fold on a short phone. Board size when there is room.
- */
-export function enrollKeyDiameter(
-  sheetHeight: number,
-  bottomInset: number,
-  titled: boolean,
-) {
-  const overhead =
-    FORM_OVERHEAD + (titled ? TITLE_OVERHEAD : 0) + bottomInset + KEY_GAPS;
-  const fit = Math.floor((sheetHeight - overhead) / 4);
-  return Math.min(BOARD_KEY, Math.max(MIN_KEY, fit));
-}
-/** Height of the 4-row keypad: four keys and three 12 dp gaps (the Keypad's `rowGap`). */
-const keypadHeight = (diameter: number) => diameter * 4 + space[3] * 3;
 export type ProductValues = { name: string; price: number; barcode?: string };
 export type ProductPhoto = { id: string; uri: string };
 type Props = {
   photos: ProductPhoto[];
-  maxPhotos: number;
   minPhotos?: number;
   title?: string;
-  onAddPhoto: () => void;
-  onRemovePhoto?: (id: string) => void;
   onSave: (values: ProductValues) => void;
   onValuesChange?: (values: ProductValues) => void;
   saving: boolean;
@@ -82,38 +30,14 @@ type Props = {
   saveLabel?: string;
   testID?: string;
   footer?: ReactNode;
-  /** Takes the keypad's place, at the keypad's height, so the form never shifts or hides a row. */
-  replaceKeypad?: ReactNode;
+  formSupplement?: ReactNode;
   children?: ReactNode;
 };
 
-const Thumb = memo(function Thumb({
-  uri,
-  primary,
-}: {
-  uri: string;
-  primary: boolean;
-}) {
-  return (
-    <PostHogMaskView style={[styles.photo, primary && styles.photoPrimary]}>
-      <Image
-        source={{ uri }}
-        cachePolicy="memory-disk"
-        contentFit="cover"
-        style={StyleSheet.absoluteFill}
-        accessibilityIgnoresInvertColors
-      />
-    </PostHogMaskView>
-  );
-});
-
 export function ProductForm({
   photos,
-  maxPhotos,
   minPhotos = 1,
   title,
-  onAddPhoto,
-  onRemovePhoto,
   onSave,
   onValuesChange,
   saving,
@@ -127,9 +51,9 @@ export function ProductForm({
   barcodeError,
   onBarcodeChange,
   saveLabel = 'Lưu vào kho và thêm vào giỏ',
-  testID = 'enroll-sheet',
+  testID = 'enroll-form',
   footer,
-  replaceKeypad,
+  formSupplement,
   children,
 }: Props) {
   const [barcode, setBarcode] = useState(initialBarcode);
@@ -148,14 +72,6 @@ export function ProductForm({
         10 ** MAX_DIGITS - 1,
       ) || '',
     );
-  const { height: windowHeight } = useWindowDimensions();
-  const insets = useSafeAreaInsets();
-  // Same clamp as `Sheet`: the preferred height never passes the window below the top inset.
-  const sheetHeight = Math.min(
-    title ? QUICK_ENROLL_SHEET_HEIGHT : ENROLL_SHEET_HEIGHT,
-    Math.max(0, windowHeight - insets.top - SHEET_TOP_GAP),
-  );
-  const keyDiameter = enrollKeyDiameter(sheetHeight, insets.bottom, !!title);
   const price = Number(digits || '0');
   const canSave =
     price > 0 &&
@@ -165,29 +81,7 @@ export function ProductForm({
     !disabled &&
     (!barcode || validBarcode(barcode));
   return (
-    <Sheet
-      height={sheetHeight}
-      onClose={onClose}
-      testID={testID}
-      footer={
-        <View style={styles.footer}>
-          {footer}
-          <CheckButton
-            variant="ink"
-            accessibilityLabel={saveLabel}
-            onPress={() =>
-              onSave({
-                name: name.trim(),
-                price,
-                ...(barcode ? { barcode } : {}),
-              })
-            }
-            disabled={!canSave}
-            block
-          />
-        </View>
-      }
-    >
+    <View testID={testID} style={styles.root}>
       {title ? (
         <Text accessibilityRole="header" style={styles.title}>
           {title}
@@ -195,41 +89,6 @@ export function ProductForm({
       ) : null}
       <View style={styles.header}>
         <CircleButton icon={X} accessibilityLabel="Đóng" onPress={onClose} />
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          style={styles.photos}
-          contentContainerStyle={styles.photosContent}
-        >
-          {photos.map(({ id, uri }, index) => (
-            <View key={id}>
-              <Thumb uri={uri} primary={index === 0} />
-              {onRemovePhoto ? (
-                <CircleButton
-                  icon={X}
-                  accessibilityLabel={`Xóa ảnh ${index + 1}`}
-                  disabled={saving || preparingPhotos}
-                  onPress={() => onRemovePhoto(id)}
-                />
-              ) : null}
-            </View>
-          ))}
-          {photos.length < maxPhotos ? (
-            <PressableScale
-              accessibilityRole="button"
-              accessibilityLabel="Thêm ảnh góc khác"
-              disabled={saving || preparingPhotos}
-              onPress={onAddPhoto}
-              style={styles.slot}
-            >
-              <Icon icon={Camera} color={colors.inkMuted} />
-            </PressableScale>
-          ) : null}
-        </ScrollView>
-        <Text
-          accessibilityLabel={`${photos.length} trên ${maxPhotos} ảnh`}
-          style={styles.count}
-        >{`${photos.length}/${maxPhotos}`}</Text>
       </View>
       <View style={styles.nameField}>
         <Icon icon={Pencil} color={colors.inkMuted} />
@@ -260,80 +119,57 @@ export function ProductForm({
           onValuesChange?.({ name, price, ...(next ? { barcode: next } : {}) });
         }}
       />
-      <Text
-        accessibilityLiveRegion="polite"
+      <TextInput
         accessibilityLabel="Giá bán"
+        value={digits}
+        onChangeText={(value) => {
+          const next = value.replace(/\D/g, '').slice(0, MAX_DIGITS);
+          setDigits(next);
+          onValuesChange?.({
+            name,
+            price: Number(next || '0'),
+            ...(barcode ? { barcode } : {}),
+          });
+        }}
+        keyboardType="number-pad"
+        placeholder="Giá bán"
         style={styles.price}
-      >
-        {formatVnd(price)}
-      </Text>
-      {replaceKeypad ? (
-        <View
-          testID="keypad-replacement"
-          style={[styles.keypad, { minHeight: keypadHeight(keyDiameter) }]}
-        >
-          {replaceKeypad}
-        </View>
-      ) : (
-        <View style={styles.keypad}>
-          <Keypad
-            onKey={(key) => {
-              const next = applyKey(digits, key, MAX_DIGITS);
-              setDigits(next);
-              onValuesChange?.({
-                name,
-                price: Number(next || '0'),
-                ...(barcode ? { barcode } : {}),
-              });
-            }}
-            diameter={keyDiameter}
-          />
-        </View>
-      )}
+      />
+      {formSupplement}
       {children}
-    </Sheet>
+      <View style={styles.footer}>
+        {footer}
+        <CheckButton
+          variant="ink"
+          accessibilityLabel={saveLabel}
+          onPress={() =>
+            onSave({
+              name: name.trim(),
+              price,
+              ...(barcode ? { barcode } : {}),
+            })
+          }
+          disabled={!canSave}
+          block
+        />
+      </View>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+    gap: space[3],
+    padding: space[4],
+    backgroundColor: colors.surface,
+  },
   title: {
     ...typography.heading,
     color: colors.ink,
     textAlign: 'center',
   },
   header: { flexDirection: 'row', alignItems: 'center', gap: space[3] },
-  photos: { flex: 1 },
-  photosContent: {
-    flexGrow: 1,
-    justifyContent: 'flex-end',
-    alignItems: 'center',
-    gap: space[2],
-  },
-  photo: {
-    width: PHOTO,
-    height: PHOTO,
-    overflow: 'hidden',
-    borderRadius: radius.md,
-    backgroundColor: colors.surfaceSoft,
-  },
-  photoPrimary: { borderWidth: 3, borderColor: colors.accent },
-  slot: {
-    width: PHOTO,
-    height: PHOTO,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 2,
-    borderStyle: 'dashed',
-    borderColor: colors.lineStrong,
-    borderRadius: radius.md,
-    backgroundColor: colors.surface,
-  },
-  count: {
-    ...typography.caption,
-    alignSelf: 'flex-end',
-    color: colors.inkMuted,
-    fontVariant: ['tabular-nums'],
-  },
   nameField: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -351,6 +187,5 @@ const styles = StyleSheet.create({
     color: colors.ink,
     fontVariant: ['tabular-nums'],
   },
-  keypad: { paddingHorizontal: 22 },
   footer: { gap: space[2] },
 });

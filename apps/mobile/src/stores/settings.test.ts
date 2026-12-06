@@ -27,6 +27,15 @@ test('setters update state', () => {
   });
 });
 
+test('tutorial completion persists and can be reset for replay', () => {
+  const s = useSettingsStore.getState();
+  expect(s.tutorialCompleted).toBe(false);
+  s.setTutorialCompleted(true);
+  expect(useSettingsStore.getState().tutorialCompleted).toBe(true);
+  useSettingsStore.getState().resetTutorial();
+  expect(useSettingsStore.getState().tutorialCompleted).toBe(false);
+});
+
 test('persists choices to AsyncStorage', async () => {
   useSettingsStore.getState().setFontScale(1.5);
   useSettingsStore.getState().setLanguage('en');
@@ -35,6 +44,7 @@ test('persists choices to AsyncStorage', async () => {
     elderMode: false,
     elderAsked: false,
     speakTotal: false,
+    tutorialCompleted: false,
     fontScale: 1.5,
     language: 'en',
   });

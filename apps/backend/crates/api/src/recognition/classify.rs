@@ -196,10 +196,10 @@ pub fn classify(
 
 const DEDUPE_BOX_IOU_THRESHOLD: f32 = 0.5;
 const DEDUPE_CONTAINMENT_THRESHOLD: f32 = 0.85;
-const DEDUPE_MASK_IOU_THRESHOLD: f32 = 0.5;
+const DEDUPE_MASK_IOU_THRESHOLD: f32 = 0.25;
+const DEDUPE_MASK_CONTAINMENT_THRESHOLD: f32 = 0.50;
 
-/// Repeats of one product's top candidate overlap so strongly that the smaller
-/// crop duplicates the kept detection; `unknown` detections survive always.
+/// Segment confidence and the classification used for box-based deduplication.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DedupeKey {
     pub score: f32,
@@ -246,33 +246,49 @@ fn bbox_containment(a: [f32; 4], b: [f32; 4]) -> f32 {
     }
 }
 
-fn mask_iou(a: DedupeMask<'_>, b: DedupeMask<'_>) -> f32 {
+fn masks_overlap(a: DedupeMask<'_>, b: DedupeMask<'_>) -> bool {
     if a.width == 0 || a.height == 0 || a.width != b.width || a.height != b.height {
-        return 0.0;
+        return false;
     }
     let Some(expected_len) = (a.width as usize).checked_mul(a.height as usize) else {
-        return 0.0;
+        return false;
     };
     if a.pixels.len() != expected_len || b.pixels.len() != expected_len {
-        return 0.0;
+        return false;
     }
-    let mut intersection: u64 = 0;
-    let mut union: u64 = 0;
+    let mut intersection = 0_u64;
+    let mut area_a = 0_u64;
+    let mut area_b = 0_u64;
     for (&pa, &pb) in a.pixels.iter().zip(b.pixels.iter()) {
         let fa = pa != 0;
         let fb = pb != 0;
-        if fa || fb {
-            union += 1;
-            if fa && fb {
-                intersection += 1;
-            }
+        area_a += u64::from(fa);
+        area_b += u64::from(fb);
+        intersection += u64::from(fa && fb);
+    }
+    intersection > 0
+        && (intersection as f32 / (area_a + area_b - intersection) as f32
+            >= DEDUPE_MASK_IOU_THRESHOLD
+            || intersection as f32 / area_a.min(area_b) as f32 >= DEDUPE_MASK_CONTAINMENT_THRESHOLD)
+}
+
+/// Removes pixels already claimed by higher-scoring masks, then claims the
+/// remaining foreground. Both images share one whole-photo pixel grid.
+pub(super) fn subtract_mask_overlap(
+    mask: &mut image::GrayImage,
+    occupied: &mut image::GrayImage,
+) -> bool {
+    debug_assert_eq!(mask.dimensions(), occupied.dimensions());
+    let mut nonempty = false;
+    for (pixel, claimed) in mask.as_mut().iter_mut().zip(occupied.as_mut()) {
+        if *claimed != 0 {
+            *pixel = 0;
+        } else if *pixel != 0 {
+            *claimed = *pixel;
+            nonempty = true;
         }
     }
-    if union > 0 {
-        intersection as f32 / union as f32
-    } else {
-        0.0
-    }
+    nonempty
 }
 
 pub fn dedupe_with_masks<T: Clone>(
@@ -288,30 +304,41 @@ pub fn dedupe_with_masks<T: Clone>(
             .total_cmp(&entries[a].0.score)
             .then_with(|| a.cmp(&b))
     };
-    // Give a baseline match first claim on an overlapping proposal for the same product.
+    order.sort_unstable_by(by_score);
+    let mut mask_kept: Vec<usize> = Vec::new();
+    for index in order {
+        if let Some(mask) = entries[index].1
+            && mask_kept.iter().any(|&prior| {
+                entries[prior]
+                    .1
+                    .is_some_and(|other| masks_overlap(mask, other))
+            })
+        {
+            continue;
+        }
+        mask_kept.push(index);
+    }
+
+    // Preserve baseline match priority for the same-product box check.
     let is_matched = |index: usize| entries[index].0.class == MatchClass::Matched;
-    order.sort_unstable_by(|&a, &b| {
+    mask_kept.sort_unstable_by(|&a, &b| {
         is_matched(b)
             .cmp(&is_matched(a))
             .then_with(|| by_score(&a, &b))
     });
     let mut kept: Vec<usize> = Vec::new();
-    for index in order {
-        let (entry, mask) = entries[index];
+    for index in mask_kept {
+        let (entry, _) = entries[index];
         let known_product = entry
             .top_product
             .filter(|_| entry.class != MatchClass::Unknown);
         let duplicate = known_product.is_some_and(|product| {
             kept.iter().any(|&prior| {
-                let (prior, prior_mask) = entries[prior];
+                let (prior, _) = entries[prior];
                 prior.class != MatchClass::Unknown
                     && prior.top_product == Some(product)
                     && (bbox_iou(prior.bbox, entry.bbox) > DEDUPE_BOX_IOU_THRESHOLD
-                        || bbox_containment(prior.bbox, entry.bbox) > DEDUPE_CONTAINMENT_THRESHOLD
-                        || matches!(
-                            (prior_mask, mask),
-                            (Some(a), Some(b)) if mask_iou(a, b) > DEDUPE_MASK_IOU_THRESHOLD
-                        ))
+                        || bbox_containment(prior.bbox, entry.bbox) > DEDUPE_CONTAINMENT_THRESHOLD)
             })
         });
         if !duplicate {
@@ -846,7 +873,42 @@ mod tests {
     }
 
     #[test]
-    fn dedupe_with_masks_respects_boundary_skus_unknowns_and_invalid_masks() {
+    fn dedupe_with_masks_suppresses_at_inclusive_iou_or_containment_across_classes() {
+        let mask = |columns: &[(u32, u32)]| {
+            image::GrayImage::from_fn(16, 1, |x, _| {
+                image::Luma([u8::from(
+                    columns.iter().any(|&(lo, hi)| (lo..hi).contains(&x)),
+                )])
+            })
+        };
+        for (label, first, second) in [
+            (
+                "IoU 0.25, containment 0.4",
+                mask(&[(0, 5)]),
+                mask(&[(3, 8)]),
+            ),
+            (
+                "containment 0.50, IoU < 0.25",
+                mask(&[(0, 10)]),
+                mask(&[(8, 12)]),
+            ),
+        ] {
+            let strong = dedupe_key(0.95, [0., 0., 10., 1.], None, MatchClass::Unknown);
+            let weak = dedupe_key(
+                0.88,
+                [3., 0., 9., 1.],
+                Some(Uuid::new_v4()),
+                MatchClass::Matched,
+            );
+            let kept = dedupe_with_masks(vec![(weak, &second), (strong, &first)], |(key, mask)| {
+                (*key, Some(DedupeMask::from_gray(mask)))
+            });
+            assert_eq!(kept, [(strong, &first)], "{label}");
+        }
+    }
+
+    #[test]
+    fn dedupe_with_masks_preserves_candidates_with_insufficient_or_invalid_overlap() {
         let a = Uuid::new_v4();
         let b = Uuid::new_v4();
         let gray_a =
@@ -857,11 +919,7 @@ mod tests {
             Some(DedupeMask::from_gray(&gray_a)),
         );
 
-        // Exact boundary mask IoU = 2 / 4 = 0.5 (not > 0.5) -> preserved.
-        let at_half = make_mask(10, 10, &[(3, 2), (4, 2), (5, 2)]);
-        // High mask IoU (3 / 3 = 1.0) with different SKU -> preserved.
-        let identical = make_mask(10, 10, &[(2, 2), (3, 2), (4, 2)]);
-        // Mismatched dimensions, empty, and malformed masks -> mask IoU safely 0.0 -> preserved.
+        let small_overlap = make_mask(10, 10, &[(4, 2), (5, 2), (6, 2)]);
         let mismatched = make_mask(5, 5, &[(2, 2), (3, 2), (4, 2)]);
         let empty = vec![0u8; 100];
         let malformed = vec![255u8; 3];
@@ -872,7 +930,7 @@ mod tests {
                 Some(DedupeMask {
                     width: 10,
                     height: 10,
-                    pixels: &at_half,
+                    pixels: &small_overlap,
                 }),
             ),
             (
@@ -880,7 +938,7 @@ mod tests {
                 Some(DedupeMask {
                     width: 10,
                     height: 10,
-                    pixels: &identical,
+                    pixels: &small_overlap,
                 }),
             ),
             (
@@ -888,7 +946,7 @@ mod tests {
                 Some(DedupeMask {
                     width: 10,
                     height: 10,
-                    pixels: &identical,
+                    pixels: &small_overlap,
                 }),
             ),
             (

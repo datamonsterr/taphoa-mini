@@ -1,12 +1,9 @@
-import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { Camera, X } from '@/components/icons';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Modal, StyleSheet, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 
-import { Shutter } from '@/components/camera';
-import { CircleButton, Icon, PressableScale, Text } from '@/components/ui';
+import { PressableScale, Text } from '@/components/ui';
 import {
   isApiError,
   useAddProductImage,
@@ -20,14 +17,7 @@ import { formatVnd } from '@/lib/format';
 import { newUuid } from '@/lib/uuid';
 import { useCartStore } from '@/stores/cart';
 import { useWarmRecognition } from '@/features/recognition/useWarmRecognition';
-import {
-  colors,
-  fontFamily,
-  fontSize,
-  radius,
-  space,
-  typography,
-} from '@/theme';
+import { colors, radius, space, typography } from '@/theme';
 
 import {
   ProductForm,
@@ -44,69 +34,9 @@ import {
   type EnrollFailure,
 } from './enrollError';
 import { toLocalPhoto } from './localPhoto';
+import { enqueueProductImport } from './asyncImportQueue';
 
-const MAX_PHOTOS = 5;
 const FALLBACK_NAME = 'Hàng mới';
-
-type CaptureProps = {
-  visible: boolean;
-  onCancel: () => void;
-  onCaptured: (uri: string) => void;
-};
-
-function CaptureModal({ visible, onCancel, onCaptured }: CaptureProps) {
-  const [permission, requestPermission] = useCameraPermissions();
-  const camRef = useRef<CameraView>(null);
-  const [busy, setBusy] = useState(false);
-
-  const shoot = useCallback(async () => {
-    setBusy(true);
-    try {
-      const shot = await camRef.current?.takePictureAsync({ quality: 0.8 });
-      if (shot) onCaptured(shot.uri);
-    } finally {
-      setBusy(false);
-    }
-  }, [onCaptured]);
-
-  return (
-    <Modal
-      visible={visible}
-      transparent
-      animationType="fade"
-      onRequestClose={onCancel}
-    >
-      <View style={styles.captureRoot}>
-        <View style={styles.captureClose}>
-          <CircleButton
-            icon={X}
-            variant="ink"
-            accessibilityLabel="Hủy chụp"
-            onPress={onCancel}
-          />
-        </View>
-        {permission?.granted ? (
-          <>
-            <CameraView ref={camRef} facing="back" style={styles.captureView} />
-            <Shutter label="Chụp" busy={busy} onPress={shoot} />
-          </>
-        ) : permission ? (
-          <View style={styles.captureDenied}>
-            <Text style={styles.deniedText}>Cần quyền camera để chụp ảnh</Text>
-            <PressableScale
-              accessibilityRole="button"
-              accessibilityLabel="Cấp quyền camera"
-              onPress={requestPermission}
-              style={styles.grant}
-            >
-              <Icon icon={Camera} color={colors.ink} />
-            </PressableScale>
-          </View>
-        ) : null}
-      </View>
-    </Modal>
-  );
-}
 
 export function EnrollScreen() {
   useWarmRecognition();
@@ -180,7 +110,6 @@ export function EnrollScreen() {
     barcode: barcodeParam ?? '',
     price: Number(priceParam) || 0,
   });
-  const [capturing, setCapturing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [barcodeError, setBarcodeError] = useState('');
   const [failed, setFailed] = useState<EnrollFailure | null>(null);
@@ -190,13 +119,6 @@ export function EnrollScreen() {
   const uploaded = useRef(new Map<string, string>()).current;
 
   const close = useCallback(() => router.back(), [router]);
-  const openCapture = useCallback(() => setCapturing(true), []);
-  const closeCapture = useCallback(() => setCapturing(false), []);
-  const onCaptured = useCallback((uri: string) => {
-    const photo = { id: newUuid(), uri };
-    setPhotos((list) => (list.length < MAX_PHOTOS ? [...list, photo] : list));
-    setCapturing(false);
-  }, []);
 
   const save = useCallback(
     async (mode: 'check' | 'force' | 'merge' = 'check') => {
@@ -206,7 +128,7 @@ export function EnrollScreen() {
       setBarcodeError('');
       try {
         const imageIds: string[] = [];
-        for (const [index, photo] of photos.entries()) {
+        for (const [index, photo] of photos.slice(0, 1).entries()) {
           let id = uploaded.get(photo.id);
           if (!id) {
             const image = await upload.mutateAsync({
@@ -250,6 +172,10 @@ export function EnrollScreen() {
             ...(manualLineId ? { from_manual_line_id: manualLineId } : {}),
             ...(trimmed ? { name: trimmed } : {}),
           });
+          const extraFrames = photos
+            .slice(1)
+            .map((photo) => ({ uri: photo.uri }));
+          void enqueueProductImport(product.id, extraFrames);
           // A manual line is already sold: enrolling it must not put the product in the cart.
           if (!manualLineId) {
             addToCart({
@@ -313,8 +239,6 @@ export function EnrollScreen() {
   return (
     <ProductForm
       photos={photos}
-      maxPhotos={MAX_PHOTOS}
-      onAddPhoto={openCapture}
       onSave={onSave}
       onValuesChange={(next) => {
         values.current = next;
@@ -327,7 +251,7 @@ export function EnrollScreen() {
       barcodeError={barcodeError}
       onBarcodeChange={() => setBarcodeError('')}
       onClose={close}
-      replaceKeypad={
+      formSupplement={
         duplicate ? (
           <View style={styles.duplicate}>
             <Text accessibilityRole="alert" style={styles.error}>
@@ -363,13 +287,7 @@ export function EnrollScreen() {
           ) : null}
         </View>
       }
-    >
-      <CaptureModal
-        visible={capturing}
-        onCancel={closeCapture}
-        onCaptured={onCaptured}
-      />
-    </ProductForm>
+    ></ProductForm>
   );
 }
 
@@ -396,34 +314,4 @@ const styles = StyleSheet.create({
   choiceAlt: { backgroundColor: colors.surfaceSoft },
   choiceAltText: { ...typography.label, color: colors.ink },
   error: { ...typography.label, color: colors.danger, textAlign: 'center' },
-  captureRoot: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: space[6],
-    padding: space[4],
-    backgroundColor: colors.cameraBg,
-  },
-  captureClose: { alignSelf: 'flex-start' },
-  captureView: {
-    width: '100%',
-    aspectRatio: 1,
-    borderRadius: radius.lg,
-    overflow: 'hidden',
-  },
-  captureDenied: { alignItems: 'center', gap: space[4] },
-  deniedText: {
-    fontFamily: fontFamily.medium,
-    fontSize: fontSize[18],
-    color: colors.cameraInk,
-    textAlign: 'center',
-  },
-  grant: {
-    width: 64,
-    height: 64,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: radius.full,
-    backgroundColor: colors.surface,
-  },
 });

@@ -9,7 +9,6 @@ import {
 import { router, useLocalSearchParams } from 'expo-router';
 import { Dimensions } from 'react-native';
 
-import { ApiError } from '@/lib/api/errors';
 import * as productsApi from '@/lib/api/products';
 import * as stockApi from '@/lib/api/stock';
 import * as storeApi from '@/lib/api/store';
@@ -580,67 +579,11 @@ describe('product threshold override', () => {
   });
 });
 
-test('product edit saves and clears the base barcode without changing price', async () => {
-  const patch = jest.spyOn(productsApi, 'patchProduct');
+test('price edit exposes no manual barcode field', async () => {
   await renderProduct();
   await screen.findByRole('header', { name: 'Coca-Cola lon 330ml' });
   await fireEvent.press(screen.getByLabelText('Sửa giá'));
-  await fireEvent.changeText(
-    screen.getByLabelText('Mã vạch (không bắt buộc)'),
-    '4006381333931',
-  );
-  await fireEvent.press(screen.getByLabelText('Lưu giá'));
-  await waitFor(() =>
-    expect(patch).toHaveBeenCalledWith(PRODUCT_IDS.coca, {
-      barcode: '4006381333931',
-    }),
-  );
-  await screen.findByText('Mã vạch · 4006381333931');
-  await fireEvent.press(screen.getByLabelText('Sửa giá'));
-  expect(screen.getByLabelText('Mã vạch (không bắt buộc)')).toHaveDisplayValue(
-    '4006381333931',
-  );
-  await fireEvent.changeText(
-    screen.getByLabelText('Mã vạch (không bắt buộc)'),
-    '',
-  );
-  await fireEvent.press(screen.getByLabelText('Lưu giá'));
-  await waitFor(() =>
-    expect(patch).toHaveBeenCalledWith(PRODUCT_IDS.coca, { barcode: null }),
-  );
-});
-
-test('product edit preserves a duplicate code and allows correction after 409', async () => {
-  await productsApi.patchProduct(PRODUCT_IDS.pepsi, {
-    barcode: '4006381333931',
-  });
-  const patch = jest
-    .spyOn(productsApi, 'patchProduct')
-    .mockRejectedValueOnce(
-      new ApiError(409, { error: 'barcode already used', code: 'conflict' }),
-    );
-  await renderProduct();
-  await screen.findByRole('header', { name: 'Coca-Cola lon 330ml' });
-  await fireEvent.press(screen.getByLabelText('Sửa giá'));
-  await fireEvent.changeText(
-    screen.getByLabelText('Mã vạch (không bắt buộc)'),
-    '4006381333931',
-  );
-  await fireEvent.press(screen.getByLabelText('Lưu giá'));
-  await screen.findByText('Mã vạch đã dùng cho Pepsi lon 330ml');
-  expect(screen.getByLabelText('Mã vạch (không bắt buộc)')).toHaveDisplayValue(
-    '4006381333931',
-  );
-  await fireEvent.changeText(
-    screen.getByLabelText('Mã vạch (không bắt buộc)'),
-    '12345678',
-  );
-  await fireEvent.press(screen.getByLabelText('Lưu giá'));
-  await waitFor(() =>
-    expect(patch).toHaveBeenLastCalledWith(PRODUCT_IDS.coca, {
-      barcode: '12345678',
-    }),
-  );
+  expect(screen.queryByLabelText('Mã vạch (không bắt buộc)')).toBeNull();
 });
 
 test('product board hierarchy', async () => {
@@ -704,4 +647,16 @@ test('price history shows a loading state', async () => {
     await screen.findByLabelText('Đang tải lịch sử giá'),
   ).toBeOnTheScreen();
   release();
+});
+
+test('shows a subtle profile-building status while product indexing is pending', async () => {
+  const product = (await productsApi.getProduct(PRODUCT_IDS.coca)) as Product;
+  jest
+    .spyOn(productsApi, 'getProduct')
+    .mockResolvedValue({ ...product, index_status: 'pending' });
+  await renderProduct();
+  expect(
+    await screen.findByText('Đang hoàn thiện góc nhìn…'),
+  ).toBeOnTheScreen();
+  expect(screen.getByLabelText('Ảnh 1 trên 2')).toBeOnTheScreen();
 });

@@ -2,6 +2,7 @@
 use super::enroll::vector_text;
 use crate::model_holder::{ModelHolder, ModelLease};
 use crate::{
+    AppState,
     events::{self, Event},
     recognition::service::CROP_PADDING,
     storage::ObjectStore,
@@ -10,7 +11,7 @@ use anyhow::{Context, ensure};
 use serde_json::json;
 use sqlx::{PgConnection, PgPool, postgres::PgListener};
 use std::{sync::Arc, time::Duration};
-use taphoa_recognition::{Embedder, crop};
+use taphoa_recognition::{EmbedError, Embedder, crop, profile};
 use tokio::{sync::watch, task::JoinHandle};
 use uuid::Uuid;
 
@@ -32,7 +33,8 @@ pub async fn enqueue(
     .fetch_one(&mut *conn)
     .await?;
     let existing = sqlx::query_scalar(
-        "SELECT id FROM index_jobs WHERE store_id=$1 AND product_id=$2 AND status='queued'
+        "SELECT id FROM index_jobs WHERE store_id=$1 AND product_id=$2
+           AND (status='queued' OR (status='running' AND cardinality(profile_image_ids)>0))
          ORDER BY created_at, id LIMIT 1",
     )
     .bind(store_id)
@@ -54,6 +56,21 @@ pub async fn enqueue(
     sqlx::query("SELECT pg_notify('index_jobs', $1)")
         .bind(format!("{id}"))
         .execute(&mut *conn)
+        .await?;
+    Ok(id)
+}
+
+pub(super) async fn enqueue_profile(
+    conn: &mut PgConnection,
+    store_id: Uuid,
+    product_id: Uuid,
+    image_ids: &[Uuid],
+) -> Result<Uuid, sqlx::Error> {
+    let id = enqueue(conn, store_id, product_id).await?;
+    sqlx::query("UPDATE index_jobs SET profile_image_ids=$2 WHERE id=$1")
+        .bind(id)
+        .bind(image_ids)
+        .execute(conn)
         .await?;
     Ok(id)
 }
@@ -84,6 +101,7 @@ pub fn spawn(
     inference_slots: Arc<tokio::sync::Semaphore>,
     mut shutdown: watch::Receiver<bool>,
     config: WorkerConfig,
+    state: AppState,
 ) -> JoinHandle<()> {
     let embedder = embedder.into();
     tokio::spawn(async move {
@@ -96,7 +114,7 @@ pub fn spawn(
                     }
                 }
             } => {},
-            () = worker_loop(pool, embedder, storage, inference_slots, config) => {},
+            () = worker_loop(pool, embedder, storage, inference_slots, config, state) => {},
         }
         // A cancelled claim remains running and is recovered after its lease expires.
         // Blocking inference retains its permit until it actually finishes.
@@ -110,6 +128,7 @@ async fn worker_loop(
     storage: Arc<dyn ObjectStore>,
     slots: Arc<tokio::sync::Semaphore>,
     config: WorkerConfig,
+    state: AppState,
 ) {
     let mut listener = None;
     loop {
@@ -133,6 +152,7 @@ async fn worker_loop(
                 storage.clone(),
                 slots.clone(),
                 &config,
+                &state,
             )
             .await
             {
@@ -167,6 +187,7 @@ struct ClaimedJob {
     product_id: Uuid,
     attempts: i32,
     failure_attempts: i32,
+    profile_image_ids: Vec<Uuid>,
 }
 
 /// Recover expired leases and process at most one due job. `false` means no work.
@@ -177,22 +198,74 @@ pub async fn process_next(
     storage: Arc<dyn ObjectStore>,
     inference_slots: Arc<tokio::sync::Semaphore>,
     config: &WorkerConfig,
+    state: &AppState,
+) -> anyhow::Result<bool> {
+    process_next_inner(
+        pool,
+        embedder,
+        storage,
+        inference_slots,
+        config,
+        state,
+        None,
+    )
+    .await
+}
+
+/// Process one due job for a store, isolating integration tests from queued jobs
+/// created by other suites that share the test database.
+pub async fn process_next_for_store(
+    pool: &PgPool,
+    embedder: impl Into<ModelHolder<dyn Embedder>>,
+    storage: Arc<dyn ObjectStore>,
+    inference_slots: Arc<tokio::sync::Semaphore>,
+    config: &WorkerConfig,
+    state: &AppState,
+    store_id: Uuid,
+) -> anyhow::Result<bool> {
+    process_next_inner(
+        pool,
+        embedder,
+        storage,
+        inference_slots,
+        config,
+        state,
+        Some(store_id),
+    )
+    .await
+}
+
+async fn process_next_inner(
+    pool: &PgPool,
+    embedder: impl Into<ModelHolder<dyn Embedder>>,
+    storage: Arc<dyn ObjectStore>,
+    inference_slots: Arc<tokio::sync::Semaphore>,
+    config: &WorkerConfig,
+    state: &AppState,
+    store_filter: Option<Uuid>,
 ) -> anyhow::Result<bool> {
     let embedder = embedder.into();
     sqlx::query(
         "UPDATE index_jobs SET status='queued', run_after=now(), updated_at=now()
          WHERE id IN (SELECT id FROM index_jobs WHERE status='running'
-             AND updated_at < now() - make_interval(secs => $1) FOR UPDATE SKIP LOCKED)",
+             AND updated_at < now() - make_interval(secs => $1)
+             AND ($2::uuid IS NULL OR store_id=$2) FOR UPDATE SKIP LOCKED)",
     )
     .bind(config.stale_lease.as_secs_f64())
+    .bind(store_filter)
     .execute(pool)
     .await?;
     let job: Option<ClaimedJob> = sqlx::query_as(
         "UPDATE index_jobs SET status='running', attempts=attempts+1, updated_at=now()
-         WHERE id=(SELECT id FROM index_jobs WHERE status='queued' AND run_after<=now()
-             ORDER BY run_after, created_at, id FOR UPDATE SKIP LOCKED LIMIT 1)
-         RETURNING id, store_id, product_id, attempts, failure_attempts",
+         WHERE id=(SELECT j.id FROM index_jobs j WHERE j.status='queued' AND j.run_after<=now()
+             AND ($1::uuid IS NULL OR j.store_id=$1)
+             AND NOT EXISTS (SELECT 1 FROM recognition_imports i
+                 WHERE i.store_id=j.store_id AND i.product_id=j.product_id
+                   AND i.state IN ('queued','running','published'))
+             ORDER BY j.run_after, j.created_at, j.id FOR UPDATE SKIP LOCKED LIMIT 1)
+         RETURNING id, store_id, product_id, attempts, failure_attempts, profile_image_ids",
     )
+    .bind(store_filter)
     .fetch_optional(pool)
     .await?;
     let Some(job) = job else { return Ok(false) };
@@ -200,7 +273,7 @@ pub async fn process_next(
     let span = crate::telemetry::job_span("index_job", i64::from(job.attempts));
     let mut outcome = crate::telemetry::Outcome::new(&span, "taphoa.job.outcome");
     async {
-        let result = run_job(pool, embedder, storage, inference_slots, &job).await;
+        let result = run_job(pool, embedder, storage, inference_slots, &job, state).await;
         outcome.finish(result.is_ok());
         if let Err(error) = result {
             crate::error::log_anyhow_error!(
@@ -211,7 +284,15 @@ pub async fn process_next(
                 "index job failed"
             );
             let unavailable = model_unavailable(&error);
-            schedule_retry(pool, &job, format!("{error:#}"), unavailable, config).await?;
+            schedule_retry(
+                pool,
+                &job,
+                format!("{error:#}"),
+                unavailable,
+                error.is::<profile::InsufficientViews>(),
+                config,
+            )
+            .await?;
         }
         Ok::<_, anyhow::Error>(())
     }
@@ -226,6 +307,7 @@ struct ProductImage {
     image_id: Uuid,
     object_key: String,
     cutout_object_key: Option<String>,
+    cutout_image_id: Option<Uuid>,
     bbox: Option<Vec<f32>>,
 }
 
@@ -234,7 +316,7 @@ async fn references(
     job: &ClaimedJob,
 ) -> Result<Vec<ProductImage>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT pi.image_id, i.object_key, ci.object_key AS cutout_object_key, pi.bbox
+        "SELECT pi.image_id, i.object_key, ci.object_key AS cutout_object_key, pi.cutout_image_id, pi.bbox
          FROM product_images pi JOIN images i ON i.id=pi.image_id AND i.store_id=$2
          LEFT JOIN images ci ON ci.id=pi.cutout_image_id AND ci.store_id=$2
          WHERE pi.product_id=$1 ORDER BY pi.position, pi.image_id",
@@ -245,10 +327,131 @@ async fn references(
     .await
 }
 
+#[derive(Clone)]
 struct Embedding {
     image_id: Uuid,
     kind: &'static str,
     vector: Vec<f32>,
+}
+
+async fn curate_profile(
+    images: &[ProductImage],
+    cohort: &[Uuid],
+    embedder: &ModelLease<dyn Embedder>,
+    storage: &Arc<dyn ObjectStore>,
+    slots: &Arc<tokio::sync::Semaphore>,
+    state: &AppState,
+) -> anyhow::Result<Vec<Embedding>> {
+    let segmenter = state
+        .model_point_segmenter()
+        .await
+        .map_err(|error| crate::model_holder::ModelUnavailable(error.code.to_string()))?
+        .context("enrollment segmentation is not configured")?;
+    let mut candidates = Vec::new();
+    for image in images
+        .iter()
+        .filter(|image| cohort.contains(&image.image_id))
+    {
+        let (Some(bbox), Some(cutout_key)) = (&image.bbox, &image.cutout_object_key) else {
+            continue;
+        };
+        let bbox = <[f32; 4]>::try_from(bbox.as_slice()).context("invalid reference bbox")?;
+        let bytes = storage.get(&image.object_key).await?;
+        let segmenter = segmenter.clone();
+        let permit = slots.clone().acquire_owned().await?;
+        let quality = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let Ok(image) = crop::decode_limited(&bytes) else {
+                return Ok(None);
+            };
+            profile::segment_foreground(&*segmenter, &bytes, &image.into_rgb8(), bbox)
+                .map(|foreground| foreground.map(|f| f.quality))
+        })
+        .await??;
+        let Some(quality) = quality else {
+            continue;
+        };
+        // Use the uploaded segmentation cutout, which is also the duplicate-check input.
+        let vector = match embed_image(
+            embedder.clone(),
+            slots.clone(),
+            storage.get(cutout_key).await?,
+            None,
+        )
+        .await
+        {
+            Ok(vector) => vector,
+            Err(error)
+                if matches!(
+                    error.downcast_ref::<EmbedError>(),
+                    Some(EmbedError::InvalidImage(_))
+                ) =>
+            {
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        let embedding = Embedding {
+            image_id: image.image_id,
+            kind: "cutout",
+            vector,
+        };
+        candidates.push((embedding, quality));
+    }
+    let metrics: Vec<_> = candidates
+        .iter()
+        .map(|(embedding, quality)| profile::Candidate {
+            embedding: &embedding.vector,
+            quality: *quality,
+        })
+        .collect();
+    let selection = profile::select_distinct_angles(&metrics);
+    tracing::debug!(?selection, "selected enrollment profile");
+    Ok(selection
+        .require_minimum()?
+        .views
+        .iter()
+        .map(|view| candidates[view.index].0.clone())
+        .collect())
+}
+
+async fn persist_curated_images(
+    conn: &mut PgConnection,
+    job: &ClaimedJob,
+    images: &[ProductImage],
+    curated: &[Embedding],
+) -> anyhow::Result<()> {
+    // The product lock keeps image edits out until publication. Reinsert the original
+    // cohort in quality order while preserving slots belonging to later manual edits.
+    sqlx::query("DELETE FROM product_images WHERE product_id=$1 AND image_id=ANY($2)")
+        .bind(job.product_id)
+        .bind(&job.profile_image_ids)
+        .execute(&mut *conn)
+        .await?;
+    let taken: Vec<i16> =
+        sqlx::query_scalar("SELECT position FROM product_images WHERE product_id=$1")
+            .bind(job.product_id)
+            .fetch_all(&mut *conn)
+            .await?;
+    let slots = (0..super::model::MAX_IMAGES as i16).filter(|position| !taken.contains(position));
+    for (kept, position) in curated.iter().zip(slots) {
+        let image = images
+            .iter()
+            .find(|image| image.image_id == kept.image_id)
+            .context("selected image missing from reference snapshot")?;
+        sqlx::query(
+            "INSERT INTO product_images (product_id,image_id,position,cutout_image_id,bbox)
+             VALUES ($1,$2,$3,$4,$5)",
+        )
+        .bind(job.product_id)
+        .bind(image.image_id)
+        .bind(position)
+        .bind(image.cutout_image_id)
+        .bind(&image.bbox)
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
 }
 
 /// Serialize with enqueue, then fence workers whose lease was reclaimed.
@@ -275,12 +478,29 @@ async fn run_job(
     storage: Arc<dyn ObjectStore>,
     slots: Arc<tokio::sync::Semaphore>,
     job: &ClaimedJob,
+    state: &AppState,
 ) -> anyhow::Result<()> {
     let images = references(&mut *pool.acquire().await?, job).await?;
     let embedder = embedder.get().await?;
     let model = embedder.model().to_owned();
+    let curated = if job.profile_image_ids.is_empty() {
+        Vec::new()
+    } else {
+        curate_profile(
+            &images,
+            &job.profile_image_ids,
+            &embedder,
+            &storage,
+            &slots,
+            state,
+        )
+        .await?
+    };
     let mut embeddings = Vec::with_capacity(images.len() * 2);
-    for image in &images {
+    for image in images.iter().filter(|image| {
+        !job.profile_image_ids.contains(&image.image_id)
+            || curated.iter().any(|kept| kept.image_id == image.image_id)
+    }) {
         let bbox = image
             .bbox
             .as_deref()
@@ -293,7 +513,13 @@ async fn run_job(
             kind: "crop",
             vector: embed_image(embedder.clone(), slots.clone(), bytes, bbox).await?,
         });
-        if let Some(key) = &image.cutout_object_key {
+        if let Some(kept) = curated.iter().find(|kept| kept.image_id == image.image_id) {
+            embeddings.push(Embedding {
+                image_id: kept.image_id,
+                kind: kept.kind,
+                vector: kept.vector.clone(),
+            });
+        } else if let Some(key) = &image.cutout_object_key {
             embeddings.push(Embedding {
                 // Both views belong to the reference, distinguished by kind.
                 image_id: image.image_id,
@@ -308,8 +534,24 @@ async fn run_job(
             });
         }
     }
-    let prototype = compute_prototype(&embeddings);
-    let reference_count = images.len() as i32;
+    let prototype_views = if curated.is_empty() {
+        &embeddings
+    } else {
+        &curated
+    };
+    let prototype = compute_prototype(
+        prototype_views
+            .iter()
+            .map(|embedding| embedding.vector.as_slice()),
+    );
+    let reference_count = if curated.is_empty() {
+        embeddings
+            .iter()
+            .filter(|embedding| embedding.kind == "crop")
+            .count() as i32
+    } else {
+        curated.len() as i32
+    };
     let mut tx = pool.begin().await?;
     if !lock_claim(&mut tx, job).await? {
         return Ok(());
@@ -320,6 +562,9 @@ async fn run_job(
         references(&mut tx, job).await? == images,
         "references changed during indexing"
     );
+    if !curated.is_empty() {
+        persist_curated_images(&mut tx, job, &images, &curated).await?;
+    }
     const INSERT_EMBEDDING_384: &str =
         "INSERT INTO product_embeddings (store_id, product_id, image_id, model, kind, embedding)
          VALUES ($1,$2,$3,$4,$5,$6::vector)
@@ -356,27 +601,15 @@ async fn run_job(
     .execute(&mut *tx)
     .await?;
     if let Some(prototype) = prototype {
-        const INSERT_PROTOTYPE_384: &str =
-            "INSERT INTO product_prototypes (store_id,product_id,model,embedding,reference_count)
-             VALUES ($1,$2,$3,$4::vector,$5) ON CONFLICT (product_id,model)
-             DO UPDATE SET embedding=EXCLUDED.embedding, reference_count=EXCLUDED.reference_count, updated_at=now()";
-        const INSERT_PROTOTYPE_768: &str =
-            "INSERT INTO product_prototypes (store_id,product_id,model,embedding_768,reference_count)
-             VALUES ($1,$2,$3,$4::vector,$5) ON CONFLICT (product_id,model)
-             DO UPDATE SET embedding_768=EXCLUDED.embedding_768, reference_count=EXCLUDED.reference_count, updated_at=now()";
-        let insert_prototype_sql = match embedder.dim() {
-            384 => INSERT_PROTOTYPE_384,
-            768 => INSERT_PROTOTYPE_768,
-            dim => anyhow::bail!("unsupported embedding dimension: {dim}"),
-        };
-        sqlx::query(insert_prototype_sql)
-            .bind(job.store_id)
-            .bind(job.product_id)
-            .bind(&model)
-            .bind(vector_text(&prototype))
-            .bind(reference_count)
-            .execute(&mut *tx)
-            .await?;
+        persist_prototype(
+            &mut tx,
+            job.store_id,
+            job.product_id,
+            &model,
+            &prototype,
+            reference_count,
+        )
+        .await?;
     } else {
         sqlx::query(
             "DELETE FROM product_prototypes WHERE store_id=$1 AND product_id=$2 AND model=$3",
@@ -410,6 +643,7 @@ async fn schedule_retry(
     job: &ClaimedJob,
     error: String,
     unavailable: bool,
+    permanent: bool,
     config: &WorkerConfig,
 ) -> anyhow::Result<()> {
     let mut tx = pool.begin().await?;
@@ -422,7 +656,7 @@ async fn schedule_retry(
         .bind(failures)
         .execute(&mut *tx)
         .await?;
-    if failures >= MAX_ATTEMPTS {
+    if permanent || failures >= MAX_ATTEMPTS {
         sqlx::query(
             "UPDATE index_jobs SET status='failed', last_error=$2, updated_at=now() WHERE id=$1",
         )
@@ -432,11 +666,14 @@ async fn schedule_retry(
         .await?;
         sqlx::query("UPDATE products SET index_status='failed', updated_at=now() WHERE id=$1 AND store_id=$2")
             .bind(job.product_id).bind(job.store_id).execute(&mut *tx).await?;
-        let count: i64 =
+        let count: i64 = if job.profile_image_ids.is_empty() {
             sqlx::query_scalar("SELECT count(*) FROM product_images WHERE product_id=$1")
                 .bind(job.product_id)
                 .fetch_one(&mut *tx)
-                .await?;
+                .await?
+        } else {
+            0
+        };
         emit_indexed(&mut tx, job, "failed", count as i32).await?;
     } else {
         let delay = retry_delay(config.backoff_base, job.attempts);
@@ -477,7 +714,7 @@ async fn embed_image(
     let permit = slots.acquire_owned().await?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let decoded = crop::decode_limited(&bytes).map_err(anyhow::Error::msg)?;
+        let decoded = crop::decode_limited(&bytes).map_err(EmbedError::InvalidImage)?;
         let cropped;
         let input = if let Some(bbox) = bbox {
             let image = crop::crop_with_padding(&decoded.into_rgb8(), bbox, CROP_PADDING)
@@ -501,26 +738,52 @@ async fn embed_image(
     .await?
 }
 
-fn compute_prototype(embeddings: &[Embedding]) -> Option<Vec<f32>> {
-    let dim = embeddings.first()?.vector.len();
-    if dim == 0 {
-        return None;
-    }
-    let mut mean = vec![0f64; dim];
-    for embedding in embeddings {
-        if embedding.vector.len() != dim {
+pub(crate) fn compute_prototype<'a>(
+    vectors: impl IntoIterator<Item = &'a [f32]>,
+) -> Option<Vec<f32>> {
+    let mut vectors = vectors.into_iter();
+    let first = vectors.next()?;
+    let mut mean: Vec<f64> = first.iter().map(|&value| f64::from(value)).collect();
+    let mut count = 1;
+    for vector in vectors {
+        if vector.len() != mean.len() {
             return None;
         }
-        for (sum, value) in mean.iter_mut().zip(&embedding.vector) {
+        for (sum, value) in mean.iter_mut().zip(vector) {
             *sum += f64::from(*value);
         }
+        count += 1;
     }
     let mut mean: Vec<f32> = mean
         .iter()
-        .map(|sum| (sum / embeddings.len() as f64) as f32)
+        .map(|sum| (sum / f64::from(count)) as f32)
         .collect();
     crop::l2_normalize(&mut mean);
     Some(mean)
+}
+
+pub(crate) async fn persist_prototype(
+    conn: &mut PgConnection,
+    store_id: Uuid,
+    product_id: Uuid,
+    model: &str,
+    prototype: &[f32],
+    reference_count: i32,
+) -> anyhow::Result<()> {
+    let column = crate::vector::embedding_column(prototype.len())?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO product_prototypes (store_id,product_id,model,{column},reference_count)
+         VALUES ($1,$2,$3,$4::vector,$5) ON CONFLICT (product_id,model)
+         DO UPDATE SET {column}=EXCLUDED.{column}, reference_count=EXCLUDED.reference_count, updated_at=now()"
+    )))
+    .bind(store_id)
+    .bind(product_id)
+    .bind(model)
+    .bind(vector_text(prototype))
+    .bind(reference_count)
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 /// The claim count remains monotonic for stale-worker fencing and backoff;

@@ -361,17 +361,11 @@ fn import_conflict() -> ApiError {
     )
 }
 
-pub(crate) struct EnrollmentFrame {
-    pub frame_count: i16,
-    pub object_key: String,
-    pub bbox: [f32; 4],
-}
-
 pub(crate) async fn load_for_enrollment(
     state: &AppState,
     store_id: Uuid,
     id: Uuid,
-) -> ApiResult<EnrollmentFrame> {
+) -> ApiResult<i16> {
     let mut conn = pool(state)?.acquire().await?;
     let status = load_status(&mut conn, store_id, id).await?;
     if status.state != "uploading"
@@ -381,21 +375,33 @@ pub(crate) async fn load_for_enrollment(
     {
         return Err(import_conflict());
     }
+    Ok(status.frame_count)
+}
+
+pub(crate) async fn first_frame(
+    state: &AppState,
+    store_id: Uuid,
+    id: Uuid,
+) -> ApiResult<(Vec<u8>, [f32; 4])> {
     let (object_key, bbox): (String, Vec<f32>) = sqlx::query_as(
         "SELECT object_key, bbox FROM recognition_import_frames
          WHERE store_id = $1 AND import_id = $2 AND ordinal = 0 AND uploaded_at IS NOT NULL",
     )
     .bind(store_id)
     .bind(id)
-    .fetch_optional(&mut *conn)
+    .fetch_optional(pool(state)?)
     .await?
     .ok_or_else(import_conflict)?;
     let bbox = bbox.try_into().map_err(|_| ApiError::internal())?;
-    Ok(EnrollmentFrame {
-        frame_count: status.frame_count,
-        object_key,
-        bbox,
-    })
+    let storage = state
+        .temp_storage
+        .as_ref()
+        .ok_or_else(ApiError::unavailable)?;
+    let bytes = storage
+        .get(&object_key)
+        .await
+        .map_err(|_| ApiError::unavailable())?;
+    Ok((bytes, bbox))
 }
 
 pub(crate) async fn queue(

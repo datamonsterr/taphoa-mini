@@ -19,7 +19,7 @@ beforeEach(() => {
     );
 });
 
-it('enrolls a captured photo: price on the keypad, save, product exists and is in the cart', async () => {
+it('enrolls a captured photo: system price input, save, product exists and is in the cart', async () => {
   await renderApp('/');
   await testRouter.push(
     `/enroll?photoUri=${encodeURIComponent('file:///captured.jpg')}`,
@@ -34,10 +34,7 @@ it('enrolls a captured photo: price on the keypad, save, product exists and is i
     screen.getByLabelText('Tên (không bắt buộc)'),
     'Kẹo dừa',
   );
-  for (const key of ['2', '5', '000']) {
-    await fireEvent.press(screen.getByRole('button', { name: key }));
-  }
-  expect(screen.getByLabelText('Giá bán')).toHaveTextContent('25.000đ');
+  await fireEvent.changeText(screen.getByLabelText('Giá bán'), '25000');
   await fireEvent.press(save());
 
   await waitFor(() => expect(screen).toHavePathname('/'));

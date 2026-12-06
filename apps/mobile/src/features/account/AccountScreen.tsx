@@ -475,6 +475,20 @@ export function AccountScreen() {
         {isLead ? (
           <StockThresholdRow value={store.data.low_stock_threshold} />
         ) : null}
+        <PressableScale
+          accessibilityRole="button"
+          accessibilityLabel="Hướng dẫn sử dụng"
+          onPress={() => {
+            useSettingsStore.getState().resetTutorial();
+            router.replace('/');
+          }}
+          style={[styles.row, styles.rowRight16]}
+        >
+          <ScaledText variant="label" style={styles.grow}>
+            Hướng dẫn sử dụng
+          </ScaledText>
+          <Icon icon={ChevronRight} color={colors.inkMuted} />
+        </PressableScale>
         <ScaledText variant="label" accessibilityRole="header">
           {t('group.accessibility')}
         </ScaledText>

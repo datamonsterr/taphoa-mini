@@ -82,10 +82,14 @@ test('Close: keys shrink and save stays pinned at 320x640', async () => {
   expectKeysShrunk();
 });
 
-test('Enroll: keys shrink and save stays pinned at 320x640', async () => {
+test('Enroll: system inputs and save fit at 320x640', async () => {
   await renderWithProviders(<EnrollScreen />, undefined, small);
-  expectSavePinned('Lưu vào kho và thêm vào giỏ');
-  expectKeysShrunk();
+  expect(screen.getByTestId('enroll-form')).toBeOnTheScreen();
+  expect(screen.getByLabelText('Giá bán')).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: '5' })).toBeNull();
+  expect(
+    screen.getByRole('button', { name: 'Lưu vào kho và thêm vào giỏ' }),
+  ).toBeOnTheScreen();
 });
 
 test('Edit price: keys shrink and save stays pinned at 320x640', async () => {
