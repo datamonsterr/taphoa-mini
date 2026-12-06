@@ -20,10 +20,10 @@ appId: com.datamonsterr.taphoamini
     timeout: 18000
 - takeScreenshot: video-enroll-01-coverage
 - extendedWaitUntil:
-    visible:
-      id: 'inline-enroll-bar'
+    visible: 'Nói tên và giá'
     timeout: 25000
-- assertVisible: 'Nói tên và giá'
+- assertVisible:
+    id: 'inline-enroll-bar'
 - tapOn: 'Tên (không bắt buộc)'
 - inputText: 'Mi Hao Hao Video E2E'
 - pressKey: Enter
