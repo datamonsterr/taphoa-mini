@@ -10,6 +10,11 @@ import { typography } from '@/theme';
 
 import { AccountScreen } from './AccountScreen';
 
+const mockRouterReplace = jest.fn();
+jest.mock('expo-router', () => ({
+  useRouter: () => ({ replace: mockRouterReplace }),
+}));
+
 afterEach(() => jest.restoreAllMocks());
 
 const open = async () => {
@@ -42,6 +47,16 @@ test('groups settings and reveals advanced options on demand', async () => {
       .expanded,
   ).toBe(false);
   expect(screen.queryByTestId('account-sessions')).toBeNull();
+});
+
+test('Account replay resets tutorial completion and returns to camera onboarding', async () => {
+  useSettingsStore.getState().setTutorialCompleted(true);
+  await open();
+  await fireEvent.press(
+    screen.getByRole('button', { name: 'Hướng dẫn sử dụng' }),
+  );
+  expect(useSettingsStore.getState().tutorialCompleted).toBe(false);
+  expect(mockRouterReplace).toHaveBeenCalledWith('/');
 });
 
 test('shows a loading indicator under the title', async () => {

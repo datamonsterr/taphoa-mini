@@ -305,11 +305,19 @@ jobs:
         run: >-
           cargo nextest run --archive-file nextest.tar.zst --workspace-remap .
           --profile ci --test-threads 1 --no-tests=pass -E 'test(dod_)'
+      - name: APK redesign DoD endpoint integration tests
+        if: matrix.partition == 1
+        timeout-minutes: 3
+        working-directory: apps/backend
+        run: >-
+          cargo nextest run --archive-file nextest.tar.zst --workspace-remap .
+          --profile ci --run-ignored only --test-threads 1 --no-tests=pass
+          -E 'test(dod_)'
       - name: APK redesign DoD summary
         if: always() && matrix.partition == 1
         run: |
           echo '## APK redesign DoD (backend)' >> "$GITHUB_STEP_SUMMARY"
-          echo 'Named compact mask PNG/disjointness and distinct-profile-angle checks ran in rust-integration.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Mask JSON/disjointness and asynchronous pending-enrollment endpoint checks plus profile-angle filtering ran in rust-integration.' >> "$GITHUB_STEP_SUMMARY"
       - name: Summary
         if: always()
         env:
