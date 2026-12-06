@@ -19,6 +19,7 @@ import { createSynchronizable, scheduleOnRN } from 'react-native-worklets';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { discardProbePhoto } from './capture';
 import type { BarcodeScanningResult } from 'expo-camera';
+import type { Size } from '@/lib/bbox';
 import { PostHogMaskView } from '@/components/ui/ReplayMask';
 import type { PictureTaker } from './capture';
 import {
@@ -26,15 +27,21 @@ import {
   useObjectDetector,
   type DetectedObject,
 } from './vision/objectDetection';
+import { frameSharpness } from './vision/frameSharpness';
 import { addDetectionLuma } from './videoEnroll/yPlane';
 import type { CameraVideoFrame } from './videoEnroll/useVideoKeyframes';
 
-const OBJECT_DETECTION_INTERVAL_MS = 125;
+export const OBJECT_DETECTION_INTERVAL_MS = 125;
 
 export type ObjectDetectionProps = {
   objectDetection?: boolean;
   /** Called on the React Native thread with the camera's timestamp in milliseconds. */
-  onObjects?: (objects: DetectedObject[], timestampMs: number) => void;
+  onObjects?: (
+    objects: DetectedObject[],
+    timestampMs: number,
+    sharpness: number | undefined,
+    size: Size,
+  ) => void;
   /** Warm the detector while the seller lines up the product before pressing the shutter. */
   prepareVideoDetection?: boolean;
   /** Include Y thumbnails and upright dimensions while taking enrollment keyframes. */
@@ -95,9 +102,14 @@ export function NativeLivePreview({
     onVideoFrameRef.current = onVideoFrame;
   }, [onObjects, onVideoFrame]);
   const deliverObjects = useCallback(
-    (objects: DetectedObject[], timestampMs: number) => {
+    (
+      objects: DetectedObject[],
+      timestampMs: number,
+      sharpness: number | undefined,
+      size: Size,
+    ) => {
       if (objectsEnabled.getBlocking()) {
-        onObjectsRef.current?.(objects, timestampMs);
+        onObjectsRef.current?.(objects, timestampMs, sharpness, size);
       }
     },
     [objectsEnabled],
@@ -125,19 +137,29 @@ export function NativeLivePreview({
           lastObjectFrame.setBlocking(timestampMs);
           try {
             const objects = detectObjects(frame);
+            const sideways =
+              metadata.rotation === 90 || metadata.rotation === 270;
+            const size = {
+              width: sideways ? metadata.height : metadata.width,
+              height: sideways ? metadata.width : metadata.height,
+            };
             if (sampleLuma) {
-              const sideways =
-                metadata.rotation === 90 || metadata.rotation === 270;
               scheduleOnRN(deliverVideoFrame, {
                 detections: addDetectionLuma(frame, metadata, objects),
-                size: {
-                  width: sideways ? metadata.height : metadata.width,
-                  height: sideways ? metadata.width : metadata.height,
-                },
+                size,
               });
             }
             if (reportObjects) {
-              scheduleOnRN(deliverObjects, objects, timestampMs);
+              const sharpness = objects.length
+                ? frameSharpness(frame)
+                : undefined;
+              scheduleOnRN(
+                deliverObjects,
+                objects,
+                timestampMs,
+                sharpness,
+                size,
+              );
             }
           } catch (error) {
             console.warn('Camera object detection failed', error);

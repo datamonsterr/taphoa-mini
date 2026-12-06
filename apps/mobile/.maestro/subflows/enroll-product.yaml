@@ -1,16 +1,13 @@
 appId: com.datamonsterr.taphoamini
 ---
-# From an empty store: scan the virtual camera and use the unknown "?" pill for legacy
-# single-photo enrollment. The tag now toggles quick enrollment. Saving also fills the cart.
-# Input: PRODUCT_NAME. The price is 15.000đ (keys 1, 5, 000).
-- tapOn: 'Chụp'
+# Stage a product through the dedicated enrollment route for stock and checkout tests.
+# Input: PRODUCT_NAME, optional BARCODE. The price is 15.000đ.
+- openLink: 'taphoa://enroll'
 - extendedWaitUntil:
-    visible: 'Chưa có trong kho, nhập giá'
-    timeout: 30000
-- tapOn: 'Chưa có trong kho, nhập giá'
-- extendedWaitUntil:
-    visible: 'Lưu vào kho và thêm vào giỏ'
+    visible: 'Thêm ảnh góc khác'
     timeout: 20000
+- tapOn: 'Thêm ảnh góc khác'
+- tapOn: 'Chụp'
 - extendedWaitUntil:
     visible: '1/5'
     timeout: 20000
@@ -19,6 +16,13 @@ appId: com.datamonsterr.taphoamini
 # Enter blurs the single-line name field and closes the keyboard. Android Back can close
 # the enroll sheet when keyboard detection fails.
 - pressKey: Enter
+- runFlow:
+    when:
+      true: ${typeof BARCODE !== 'undefined' && BARCODE !== ''}
+    commands:
+      - tapOn: 'Mã vạch (không bắt buộc)'
+      - inputText: ${BARCODE}
+      - pressKey: Enter
 - assertVisible: 'Lưu vào kho và thêm vào giỏ'
 - extendedWaitUntil:
     visible: 'Lưu vào kho và thêm vào giỏ'
@@ -29,5 +33,5 @@ appId: com.datamonsterr.taphoamini
 - assertVisible: '15.000đ'
 - tapOn: 'Lưu vào kho và thêm vào giỏ'
 - extendedWaitUntil:
-    visible: 'Giỏ hàng: 1 món, 15.000đ'
+    visible: 'Thanh toán, 1 món, 15.000đ'
     timeout: 30000

@@ -3,39 +3,42 @@ import { StyleSheet, View } from 'react-native';
 import { PointOverlay } from '@/components/camera';
 import type { Product } from '@/lib/api';
 
-import { styles } from './cameraStyles';
 import type { QuickPoint, Shot } from './quickEnroll';
-import { QuickEnrollSheet } from './QuickEnrollSheet';
+import { QuickEnrollForm, type OneTripOptions } from './QuickEnrollForm';
 
 type Props = {
   currentShot: Shot | undefined;
   acceptedCount: number;
-  sheetOpen: boolean;
-  addingAngle: boolean;
+  formOpen: boolean;
   onTap: (point: QuickPoint) => void;
   onUndo: () => void;
   onRetake: () => void;
   onNext: () => void;
-  onCloseSheet: () => void;
-  onAddPhoto: () => void;
+  onCloseForm: () => void;
   onCreated: (product: Product) => void;
-  oneTrip?: { fixture?: string; preparing?: boolean };
+  oneTrip?: OneTripOptions;
+  scanning?: boolean;
+  scannedBarcode?: string;
+  onScan?: () => void;
+  onClearBarcode?: () => void;
 };
 
-/** Quick-enroll overlays on top of the board: the point prompt and the "new product" sheet. */
+/** Quick-enroll overlays the point prompt and inline product form on the camera. */
 export function QuickEnrollLayer({
   currentShot,
   acceptedCount,
-  sheetOpen,
-  addingAngle,
+  formOpen,
   onTap,
   onUndo,
   onRetake,
   onNext,
-  onCloseSheet,
-  onAddPhoto,
+  onCloseForm,
   onCreated,
   oneTrip,
+  scanning,
+  scannedBarcode,
+  onScan,
+  onClearBarcode,
 }: Props) {
   return (
     <>
@@ -52,21 +55,18 @@ export function QuickEnrollLayer({
           onNext={onNext}
         />
       ) : null}
-      {sheetOpen ? (
+      {formOpen ? (
         <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
-          <View
-            style={addingAngle ? styles.hidden : StyleSheet.absoluteFill}
-            pointerEvents={addingAngle ? 'none' : 'auto'}
-            accessibilityElementsHidden={addingAngle}
-            importantForAccessibility={
-              addingAngle ? 'no-hide-descendants' : 'auto'
-            }
-          >
-            <QuickEnrollSheet
-              onClose={onCloseSheet}
-              onAddPhoto={onAddPhoto}
+          <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
+            <QuickEnrollForm
+              active={formOpen}
+              onClose={onCloseForm}
               onCreated={onCreated}
               oneTrip={oneTrip}
+              scanning={scanning}
+              scannedBarcode={scannedBarcode}
+              onScan={onScan ?? (() => {})}
+              onClearBarcode={onClearBarcode ?? (() => {})}
             />
           </View>
         </View>

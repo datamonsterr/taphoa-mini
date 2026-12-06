@@ -5,6 +5,8 @@ export const strings: Dict = {
   vi: {
     unnamed: 'Sản phẩm',
     readReceipt: 'Đọc hóa đơn nhập',
+    receiptShutter: 'Chụp và đọc hóa đơn',
+    receiptCameraPermissionTitle: 'Cho phép máy ảnh để đọc hóa đơn',
     readingReceipt: 'Đang đọc hóa đơn…',
     receiptNoText: 'Không đọc được chữ trên hóa đơn',
     receiptPermission: 'Bạn không có quyền nhập hóa đơn',
@@ -30,6 +32,8 @@ export const strings: Dict = {
   en: {
     unnamed: 'Product',
     readReceipt: 'Read import receipt',
+    receiptShutter: 'Capture and read receipt',
+    receiptCameraPermissionTitle: 'Allow the camera to read receipts',
     readingReceipt: 'Reading receipt…',
     receiptNoText: 'Could not read text on the receipt',
     receiptPermission: 'You do not have permission to import receipts',

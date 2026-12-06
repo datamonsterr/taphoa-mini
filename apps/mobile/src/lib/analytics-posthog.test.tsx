@@ -101,6 +101,15 @@ const samples = {
     voice_used: true,
   },
   scan_tap_to_result: { duration_ms: 2100, ok: true, detection_count: 2 },
+  live_camera_feedback: {
+    type: 'tap_add',
+    scanId: '019ae71c-b900-7d54-9584-012345678901',
+    detectionId: '019ae71c-b900-7d54-9584-0ff423bd7bee',
+    originalProductId: '019ae71c-b900-7d54-9584-0ff423bd7bef',
+    selectedProductId: '019ae71c-b900-7d54-9584-0ff423bd7bf0',
+    quantity: 1,
+    source: 'ui_list',
+  },
   'enroll.video_completed': {
     duration_ms: 15000,
     keyframe_count: 6,
@@ -127,6 +136,15 @@ const requiredKeys: Record<keyof AppEventProps, string[]> = {
   voice_sale_abandoned: ['stage'],
   one_trip_enrollment_completed: ['duration_ms', 'shot_count', 'voice_used'],
   scan_tap_to_result: ['duration_ms', 'ok', 'detection_count'],
+  live_camera_feedback: [
+    'type',
+    'scanId',
+    'detectionId',
+    'originalProductId',
+    'selectedProductId',
+    'quantity',
+    'source',
+  ],
   'enroll.video_completed': [
     'duration_ms',
     'keyframe_count',

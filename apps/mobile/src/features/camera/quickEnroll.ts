@@ -1,7 +1,9 @@
 import { create, type StoreApi, type UseBoundStore } from 'zustand';
 
+import { discardProbePhoto } from './capture';
+
 export const MIN_SHOTS = 3;
-export const MAX_SHOTS = 8;
+export const MAX_SHOTS = 15;
 export const MAX_POINTS = 2;
 
 export type QuickPoint = { x: number; y: number; label: 0 | 1 }; // photo pixel coords
@@ -20,6 +22,7 @@ export type Shot = {
   bbox?: [number, number, number, number];
   cutoutImageId?: string;
   videoKeyframe?: boolean;
+  temporaryPreview?: boolean;
   status: ShotStatus;
   error?: string;
 };
@@ -77,7 +80,10 @@ export function quickEnrollReducer(
       }
       return {
         ...state,
-        shots: [...state.shots, { ...action.shot, status: 'accepted' }],
+        shots: [
+          ...state.shots,
+          { ...action.shot, status: 'accepted', temporaryPreview: true },
+        ],
       };
 
     case 'captured': {
@@ -307,8 +313,21 @@ export const selectReferences = (
 export const useQuickEnrollStore: UseBoundStore<
   StoreApi<QuickEnrollState & { dispatch: (a: QuickEnrollAction) => void }>
 > = create<QuickEnrollState & { dispatch: (a: QuickEnrollAction) => void }>()(
-  (set) => ({
+  (set, get) => ({
     ...initialQuickEnroll,
-    dispatch: (action) => set((state) => quickEnrollReducer(state, action)),
+    dispatch: (action) => {
+      const state = get();
+      const next = quickEnrollReducer(state, action);
+      set(next);
+      if (next.shots.length >= state.shots.length) return;
+      for (const shot of state.shots) {
+        if (
+          shot.temporaryPreview &&
+          !next.shots.some(({ uri }) => uri === shot.uri)
+        ) {
+          discardProbePhoto(shot.uri);
+        }
+      }
+    },
   }),
 );

@@ -3,11 +3,28 @@ import {
   selectBoxAtPoint,
   type DetectedObject,
 } from './geometry';
-import { selectAutoLockTarget, trackLockedObject } from './tracker';
+import {
+  isSteadyTarget,
+  selectAutoLockTarget,
+  STEADY_IOU,
+  STEADY_MS,
+  TRACK_LOST_MS,
+  trackLockedObject,
+} from './tracker';
 
 const object = (trackingId: number | null, x = 0.3): DetectedObject => ({
   trackingId,
   box: { x, y: 0.3, width: 0.4, height: 0.4 },
+});
+
+it('locks sooner and accepts a steady box with a little more movement', () => {
+  expect(STEADY_MS).toBe(350);
+  expect(STEADY_IOU).toBe(0.7);
+  const first = object(1);
+  const nearby = object(1, 0.37);
+  const moved = object(1, 0.372);
+  expect(isSteadyTarget(first, nearby)).toBe(true);
+  expect(isSteadyTarget(first, moved)).toBe(false);
 });
 
 it('calculates IoU for matching, partial, disjoint and empty boxes', () => {
@@ -40,16 +57,17 @@ it('falls back to the highest IoU on id changes and uses the new id afterwards',
   ).toMatchObject({ status: 'visible', object: object(3, 0.6) });
 });
 
-it('ignores null ids, reports missing before one second and expires at one second', () => {
+it('ignores null ids and tolerates dropped detections for up to 1.5 seconds', () => {
+  expect(TRACK_LOST_MS).toBe(1500);
   const last = { object: object(null, 0), seenAtMs: 400 };
   expect(trackLockedObject(last, [object(null, 0.6)], 500)).toEqual({
     status: 'missing',
   });
-  expect(trackLockedObject(last, [], 1399)).toEqual({ status: 'missing' });
-  expect(trackLockedObject(last, [object(null, 0.01)], 1399)).toMatchObject({
+  expect(trackLockedObject(last, [], 1899)).toEqual({ status: 'missing' });
+  expect(trackLockedObject(last, [object(null, 0.01)], 1899)).toMatchObject({
     status: 'visible',
   });
-  expect(trackLockedObject(last, [last.object], 1400)).toEqual({
+  expect(trackLockedObject(last, [last.object], 1900)).toEqual({
     status: 'lost',
   });
 });

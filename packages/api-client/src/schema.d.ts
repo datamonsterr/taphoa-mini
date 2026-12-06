@@ -467,13 +467,14 @@ export interface paths {
         get: operations["listProducts"];
         put?: never;
         /**
-         * Enroll a product from 1–8 photos and a price (C1, C4, C5)
+         * Enroll a product from 1–15 photos and a price (C1, C4, C5)
          * @description Requires Lead or `can_enroll`. Accepts either quick-enroll multi-angle `references`
-         *     (3..8 photos with cutouts and bounding boxes) or legacy `image_ids` (1..5 photos).
+         *     (3..15 photos with cutouts and bounding boxes) or `image_ids` (1..15 photos).
          *     Exactly one of `references` or `image_ids` is required (422 `validation_failed`
          *     for both or neither). Minimum 3 applies only to `references` (422 below 3).
          *     Reference image IDs must be distinct; bounding boxes must be finite with positive
-         *     width and height (422 `validation_failed`). Returns 409 `image_limit` above 8.
+         *     width and height (422 `validation_failed`). More than 15 references returns 409
+         *     `image_limit`. Invalid `image_ids` returns 400 `validation_failed`.
          *     The synchronous duplicate check embeds only the first cutout (first image for legacy).
          *     Cutout storage reads retry for up to 1 second, then fall back to a padded bbox crop.
          *     An async index job embeds reference cutouts into the database;
@@ -534,7 +535,7 @@ export interface paths {
         put?: never;
         /**
          * Add a reference photo, e.g. "merge" answer to "Same as X?" (C2)
-         * @description Max 8 reference images per product (positions 0..7, 409 above). Accepts optional
+         * @description Max 15 reference images per product (positions 0..14, 409 above). Accepts optional
          *     `cutout_image_id` and `bbox` together; enqueues a background index job without
          *     synchronous embedding writes. Invalid pairs and non-finite or non-positive-size
          *     bounding boxes return 422 `validation_failed`. `detection_id` selects a detection
@@ -1896,6 +1897,13 @@ export interface components {
             id: string;
             bbox: number[];
             score: number;
+            /** @description Whole-photo mask returned on scan creation. The longest side is at most 256 pixels. */
+            mask?: {
+                width: number;
+                height: number;
+                /** @description Base64-encoded PNG. Foreground is opaque and background is transparent. */
+                png_base64: string;
+            };
             /**
              * Format: uri
              * @description Presigned URL of the crop thumbnail, null when none was stored. Thumbnails upload in the background after the response, so the object can answer 404 for about a second; retry.
@@ -1986,6 +1994,7 @@ export interface components {
             category_id?: string | null;
             /** @description Extra units beyond the base one (C5). */
             units: components["schemas"]["ProductUnit"][];
+            /** @description Catalog images. Voice enrollment can create a product without images. */
             images: components["schemas"]["ProductImage"][];
             /**
              * @description Status of the background reference embedding and prototype job.
@@ -2117,11 +2126,11 @@ export interface components {
              */
             id: string;
             price: components["schemas"]["Money"];
-            /** @description Legacy enrollment path (1..5 photos from checkout unknown pill). */
+            /** @description Enrollment from 1..15 distinct image IDs. */
             image_ids?: string[];
             /**
-             * @description Quick enroll multi-angle references (3..8 photos).
-             *     Minimum 3 applies only to `references` (422 below 3, 409 when total images exceed 8).
+             * @description Quick enroll multi-angle references (3..15 photos).
+             *     Minimum 3 applies only to `references` (422 below 3, 409 when total images exceed 15).
              */
             references?: components["schemas"]["ProductReference"][];
             name?: string;
@@ -2856,7 +2865,7 @@ export interface components {
             /** Format: uuid */
             message_id: string;
             /** @enum {string} */
-            kind: "stock_adjustment" | "expense" | "price_change" | "threshold_update" | "reorder_list" | "receipt_line_update" | "receipt_confirm" | "repayment" | "debt_adjustment" | "invite";
+            kind: "stock_adjustment" | "expense" | "price_change" | "threshold_update" | "reorder_list" | "receipt_line_update" | "receipt_confirm" | "repayment" | "debt_adjustment" | "invite" | "cart_edit" | "voice_enroll";
             /** @enum {string} */
             status: "proposed" | "executing" | "done" | "failed" | "rejected" | "expired";
             /** @description Validated tool arguments. Shape depends on kind; proposing never executes a write. */
@@ -4251,7 +4260,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
-            /** @description `image_limit` when the product already has 8 reference images. */
+            /** @description `image_limit` when the product already has 15 reference images. */
             409: {
                 headers: {
                     [name: string]: unknown;

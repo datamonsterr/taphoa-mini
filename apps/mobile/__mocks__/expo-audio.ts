@@ -48,6 +48,14 @@ export const recorder = {
 export const requestRecordingPermissionsAsync = jest.fn();
 export const getRecordingPermissionsAsync = jest.fn();
 export const setAudioModeAsync = jest.fn();
+const makePlayer = () => ({
+  play: jest.fn(),
+  pause: jest.fn(),
+  remove: jest.fn(),
+  playing: false,
+  addListener: jest.fn(() => ({ remove: jest.fn() })),
+});
+export const createAudioPlayer = jest.fn(makePlayer);
 
 export const RecordingPresets = {
   HIGH_QUALITY: {
@@ -102,6 +110,7 @@ function reset() {
     status: 'undetermined',
   });
   setAudioModeAsync.mockReset().mockResolvedValue(undefined);
+  createAudioPlayer.mockReset().mockImplementation(makePlayer);
 }
 reset();
 

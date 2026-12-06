@@ -17,6 +17,7 @@ fn fake() -> Models {
         segmenter: Arc::new(MockSegmenter::default()),
         points: Arc::new(MockPointSegmenter::default()),
         embedder: Arc::new(MockEmbedder),
+        embedders: Default::default(),
         detector: Arc::new(FakeTextDetector::default()),
         ocr: Arc::new(FakeReceiptOcr::default()),
     }

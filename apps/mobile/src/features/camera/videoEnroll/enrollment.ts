@@ -1,17 +1,17 @@
 import { intersectionOverUnion, type Box } from './geometry';
 
 export const MIN_KEYFRAMES = 3;
-export const DEFAULT_KEYFRAMES = 6;
-export const MAX_KEYFRAMES = 8;
+export const DEFAULT_KEYFRAMES = 15;
+export const MAX_KEYFRAMES = 15;
 export const THUMB_SIZE = 16;
-export const EVALUATE_MS = 285;
-export const CAPTURE_LIMIT_MS = 8000;
+export const EVALUATE_MS = 200;
+export const CAPTURE_LIMIT_MS = 15000;
 export const COVERAGE_TARGET = 0.75;
 
-// Initial thresholds from #301 for an 8-bit luma thumbnail.
-const SHARPNESS_FLOOR = 100;
-const VIEW_MAD_FLOOR = 12;
-const VIEW_IOU_FLOOR = 0.6;
+// Thresholds for an 8-bit luma thumbnail in indoor shop lighting.
+export const SHARPNESS_FLOOR = 65;
+export const VIEW_MAD_FLOOR = 10;
+export const VIEW_IOU_FLOOR = 0.65;
 const FULL_VIEW_DISTANCE = 0.4;
 const LUMA_DISTANCE_SCALE = 100;
 

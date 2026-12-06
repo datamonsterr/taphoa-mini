@@ -50,7 +50,73 @@ const TABLES: &[&str] = &[
     "assistant_feedback",
     "devices",
     "push_tickets",
+    "recognition_imports",
+    "recognition_import_frames",
+    "recognition_sku_bundles",
+    "recognition_sku_vectors",
+    "recognition_gallery_changes",
+    "recognition_store_state",
 ];
+
+#[tokio::test]
+#[ignore = "real Postgres required"]
+async fn recognition_import_store_scoping_and_nullable_references() {
+    let Some(pool) = pool().await else { return };
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO stores (id, name) VALUES
+            ('00000000-0000-0000-0000-000000000021', 'imports'),
+            ('00000000-0000-0000-0000-000000000022', 'foreign');
+         WITH member AS (
+            INSERT INTO members (clerk_user_id, store_id, display_name, role)
+            VALUES ('fixture_' || gen_random_uuid()::text, '00000000-0000-0000-0000-000000000021', 'Lead', 'lead')
+            RETURNING id, store_id
+         )
+         INSERT INTO products (id, store_id, name, price, request_hash, created_by)
+         SELECT '00000000-0000-0000-0000-000000000023', store_id, 'SKU', 1, '\\x00', id FROM member;
+         INSERT INTO recognition_imports (store_id, id, actor_id, product_id, request_hash, capture_ms, frame_count, state, expires_at)
+         VALUES ('00000000-0000-0000-0000-000000000021', '00000000-0000-0000-0000-000000000024',
+            gen_random_uuid(), '00000000-0000-0000-0000-000000000023', '\\x00', 1000, 3, 'queued', now());
+         WITH bundle AS (
+            INSERT INTO recognition_sku_bundles (store_id, product_id, model_key, accept_threshold)
+            VALUES ('00000000-0000-0000-0000-000000000021', '00000000-0000-0000-0000-000000000023', 'model', 0.8)
+            RETURNING id, store_id, product_id
+         )
+         INSERT INTO recognition_gallery_changes (store_id, model_key, epoch, product_id, bundle_id)
+         SELECT store_id, 'model', 1, product_id, id FROM bundle;"
+    ).execute(&mut *tx).await.unwrap();
+
+    let mut cross_store = sqlx::Acquire::begin(&mut tx).await.unwrap();
+    let error = sqlx::query(
+        "UPDATE recognition_imports SET store_id = '00000000-0000-0000-0000-000000000022'
+         WHERE store_id = '00000000-0000-0000-0000-000000000021'
+           AND id = '00000000-0000-0000-0000-000000000024'",
+    )
+    .execute(&mut *cross_store)
+    .await
+    .unwrap_err();
+    assert!(
+        error
+            .as_database_error()
+            .unwrap()
+            .is_foreign_key_violation()
+    );
+    cross_store.rollback().await.unwrap();
+    sqlx::query("DELETE FROM products WHERE id = '00000000-0000-0000-0000-000000000023'")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    for (table, fk) in [
+        ("recognition_imports", "product_id"),
+        ("recognition_gallery_changes", "bundle_id"),
+    ] {
+        let (store, is_null): (uuid::Uuid, bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT store_id, {fk} IS NULL FROM {table} WHERE store_id = '00000000-0000-0000-0000-000000000021'"
+        ))).fetch_one(&mut *tx).await.unwrap();
+        assert_eq!(store.as_u128(), 0x21);
+        assert!(is_null);
+    }
+}
 
 #[tokio::test]
 #[ignore = "real Postgres required"]
@@ -64,6 +130,55 @@ async fn every_table_exists_and_migrations_are_idempotent() {
             .await
             .unwrap();
         assert!(found, "missing table {table}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "real Postgres required"]
+async fn recognition_policy_relationships_require_the_same_store_and_model() {
+    let Some(pool) = pool().await else { return };
+    let mut tx = pool.begin().await.unwrap();
+    let stores: Vec<uuid::Uuid> =
+        sqlx::query_scalar("INSERT INTO stores (name) VALUES ('policy'), ('other') RETURNING id")
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+    let parent: i64 = sqlx::query_scalar(
+        "INSERT INTO recognition_policies (store_id, model_key) VALUES ($1, 'same') RETURNING id",
+    )
+    .bind(stores[0])
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+
+    for sql in [
+        "INSERT INTO recognition_policies (store_id, model_key, parent_policy_id) VALUES ($1, $2, $3)",
+        "INSERT INTO recognition_store_state (store_id, model_key, policy_id) VALUES ($1, $2, $3)",
+    ] {
+        for (store, model) in [(stores[0], "other"), (stores[1], "same")] {
+            let mut savepoint = sqlx::Acquire::begin(&mut tx).await.unwrap();
+            let result = sqlx::query(sql)
+                .bind(store)
+                .bind(model)
+                .bind(parent)
+                .execute(&mut *savepoint)
+                .await;
+            savepoint.rollback().await.unwrap();
+            let error = result.expect_err(sql);
+            assert!(
+                error
+                    .as_database_error()
+                    .unwrap()
+                    .is_foreign_key_violation()
+            );
+        }
+        sqlx::query(sql)
+            .bind(stores[0])
+            .bind("same")
+            .bind(parent)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
     }
 }
 
@@ -225,10 +340,10 @@ async fn quick_enroll_schema_and_constraints() {
     .await
     .unwrap();
 
-    // product_images position 7 accepted with cutout_image_id and bbox
-    let pos7 = sqlx::query(
+    // product_images position 14 accepted with cutout_image_id and bbox
+    let pos14 = sqlx::query(
         "INSERT INTO product_images(product_id, image_id, position, cutout_image_id, bbox) \
-         VALUES ($1, $2, 7, $3, $4)",
+         VALUES ($1, $2, 14, $3, $4)",
     )
     .bind(product)
     .bind(img1)
@@ -236,21 +351,25 @@ async fn quick_enroll_schema_and_constraints() {
     .bind(&[10.0_f32, 20.0, 100.0, 200.0][..])
     .execute(&mut *tx)
     .await;
-    assert!(pos7.is_ok(), "position 7 should be accepted: {pos7:?}");
+    assert!(pos14.is_ok(), "position 14 should be accepted: {pos14:?}");
 
-    // product_images position 8 rejected
+    // product_images position 15 rejected
     sqlx::query("SAVEPOINT sp2")
         .execute(&mut *tx)
         .await
         .unwrap();
-    let pos8 = sqlx::query(
-        "INSERT INTO product_images(product_id, image_id, position) VALUES ($1, $2, 8)",
+    let err = sqlx::query(
+        "INSERT INTO product_images(product_id, image_id, position) VALUES ($1, $2, 15)",
     )
     .bind(product)
     .bind(img2)
     .execute(&mut *tx)
-    .await;
-    assert!(pos8.is_err(), "position 8 should be rejected");
+    .await
+    .expect_err("position 15 should be rejected");
+    assert_eq!(
+        err.as_database_error().and_then(|err| err.constraint()),
+        Some("product_images_position_check")
+    );
     sqlx::query("ROLLBACK TO SAVEPOINT sp2")
         .execute(&mut *tx)
         .await

@@ -5,13 +5,16 @@ appId: com.datamonsterr.taphoamini
 # when the app is already on a shop tab it only taps the tab. Ends on the top of the account
 # screen, once the person's own name is shown ("Đang dùng: <name>").
 - extendedWaitUntil:
-    visible: '(Vuốt lên: cửa hàng|Tài khoản)'
+    visible: '(Chụp để quét|Bắt đầu quét trực tiếp|Tài khoản)'
     timeout: 60000
 - runFlow:
     when:
-      visible: 'Vuốt lên: cửa hàng'
+      visible:
+        id: 'live-camera-finder'
     commands:
-      - tapOn: 'Vuốt lên: cửa hàng'
+      - swipe:
+          start: '50%,48%'
+          end: '50%,16%'
       - extendedWaitUntil:
           visible: 'Tài khoản'
           timeout: 15000

@@ -10,6 +10,7 @@ pub const DEFAULT_MATCH_MARGIN: f32 = 0.05;
 pub const DEFAULT_MATCH_FLOOR: f32 = 0.60;
 pub const DEFAULT_DUPLICATE_THRESHOLD: f32 = 0.88;
 pub const DEFAULT_MAX_DETECTIONS: usize = 24;
+pub const DEFAULT_SECOND_PASS_BUDGET_MS: u64 = 350;
 
 /// Two vertical centres less than this share of the smaller box height apart
 /// land in the same display row.
@@ -20,6 +21,7 @@ pub const MATCH_MARGIN: &str = "MATCH_MARGIN";
 pub const MATCH_FLOOR: &str = "MATCH_FLOOR";
 pub const DUPLICATE_THRESHOLD: &str = "DUPLICATE_THRESHOLD";
 pub const SCAN_MAX_DETECTIONS: &str = "SCAN_MAX_DETECTIONS";
+pub const SECOND_PASS_BUDGET_MS: &str = "SECOND_PASS_BUDGET_MS";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RecognitionConfig {
@@ -29,6 +31,13 @@ pub struct RecognitionConfig {
     /// Enrollment runs the same classification with this threshold (C2).
     pub duplicate_threshold: f32,
     pub max_detections: usize,
+    pub second_pass_budget_ms: u64,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct GalleryAcceptance {
+    pub accept_threshold: f32,
+    pub suggest_only: bool,
 }
 impl Default for RecognitionConfig {
     fn default() -> Self {
@@ -38,26 +47,50 @@ impl Default for RecognitionConfig {
             match_floor: DEFAULT_MATCH_FLOOR,
             duplicate_threshold: DEFAULT_DUPLICATE_THRESHOLD,
             max_detections: DEFAULT_MAX_DETECTIONS,
+            second_pass_budget_ms: DEFAULT_SECOND_PASS_BUDGET_MS,
         }
     }
 }
 impl RecognitionConfig {
+    pub(super) fn classify_candidate(
+        self,
+        top: Option<f32>,
+        runner_up: Option<f32>,
+        enrollment: bool,
+        gallery: Option<GalleryAcceptance>,
+    ) -> MatchClass {
+        let threshold = if enrollment {
+            gallery.map_or(self.duplicate_threshold, |sku| {
+                self.duplicate_threshold.max(sku.accept_threshold)
+            })
+        } else {
+            gallery.map_or(self.match_threshold, |sku| {
+                sku.accept_threshold.max(self.match_floor)
+            })
+        };
+        let class = classify(
+            top,
+            runner_up,
+            threshold,
+            self.match_margin,
+            self.match_floor,
+        );
+        if class == MatchClass::Matched && gallery.is_some_and(|sku| sku.suggest_only) {
+            MatchClass::Ambiguous
+        } else {
+            class
+        }
+    }
+
     pub fn for_model(model: &str) -> anyhow::Result<Self> {
         Ok(match model {
-            "" | "dinov2" => Self::default(),
+            "" | "dinov2" | "mock" => Self::default(),
             "siglip2" => Self {
                 match_threshold: 0.8201577,
                 match_margin: 0.07806492,
                 match_floor: 0.7970497,
                 duplicate_threshold: 0.97275853,
-                max_detections: DEFAULT_MAX_DETECTIONS,
-            },
-            "mock" => Self {
-                match_threshold: 0.80,
-                match_margin: 0.05,
-                match_floor: 0.60,
-                duplicate_threshold: 0.88,
-                max_detections: DEFAULT_MAX_DETECTIONS,
+                ..Self::default()
             },
             _ => anyhow::bail!("EMBEDDER must be dinov2 or siglip2 (mock is for local/e2e only)"),
         })
@@ -100,12 +133,21 @@ impl RecognitionConfig {
                 parsed
             }
         };
+        let second_pass_budget_ms = get(SECOND_PASS_BUDGET_MS)
+            .map(|value| {
+                value
+                    .parse()
+                    .context("SECOND_PASS_BUDGET_MS must be a nonnegative integer")
+            })
+            .transpose()?
+            .unwrap_or(defaults.second_pass_budget_ms);
         Ok(Self {
             match_threshold,
             match_margin,
             match_floor,
             duplicate_threshold,
             max_detections,
+            second_pass_budget_ms,
         })
     }
 }
@@ -152,8 +194,12 @@ pub fn classify(
     }
 }
 
-/// Repeats of one product's top candidate overlap so strongly that the smaller
-/// crop duplicates the kept detection; `unknown` detections survive always.
+const DEDUPE_BOX_IOU_THRESHOLD: f32 = 0.5;
+const DEDUPE_CONTAINMENT_THRESHOLD: f32 = 0.85;
+const DEDUPE_MASK_IOU_THRESHOLD: f32 = 0.25;
+const DEDUPE_MASK_CONTAINMENT_THRESHOLD: f32 = 0.50;
+
+/// Segment confidence and the classification used for box-based deduplication.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DedupeKey {
     pub score: f32,
@@ -162,29 +208,149 @@ pub struct DedupeKey {
     pub class: MatchClass,
 }
 
-pub fn dedupe<T: Clone>(items: Vec<T>, key: impl Fn(&T) -> DedupeKey) -> Vec<T> {
+/// Optional whole-frame binary mask (`0` = background, non-zero = foreground)
+/// passed to [`dedupe_with_masks`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DedupeMask<'a> {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: &'a [u8],
+}
+
+impl<'a> DedupeMask<'a> {
+    pub fn from_gray(mask: &'a image::GrayImage) -> Self {
+        Self {
+            width: mask.width(),
+            height: mask.height(),
+            pixels: mask.as_raw(),
+        }
+    }
+}
+
+fn valid_box(bbox: [f32; 4]) -> bool {
+    bbox.iter().all(|v| v.is_finite()) && bbox[2] > 0.0 && bbox[3] > 0.0
+}
+
+fn bbox_containment(a: [f32; 4], b: [f32; 4]) -> f32 {
+    if !valid_box(a) || !valid_box(b) {
+        return 0.0;
+    }
+    let width = (a[0] + a[2]).min(b[0] + b[2]) - a[0].max(b[0]);
+    let height = (a[1] + a[3]).min(b[1] + b[3]) - a[1].max(b[1]);
+    let intersection = width.max(0.0) * height.max(0.0);
+    let min_area = (a[2] * a[3]).min(b[2] * b[3]);
+    if min_area > 0.0 {
+        intersection / min_area
+    } else {
+        0.0
+    }
+}
+
+fn masks_overlap(a: DedupeMask<'_>, b: DedupeMask<'_>) -> bool {
+    if a.width == 0 || a.height == 0 || a.width != b.width || a.height != b.height {
+        return false;
+    }
+    let Some(expected_len) = (a.width as usize).checked_mul(a.height as usize) else {
+        return false;
+    };
+    if a.pixels.len() != expected_len || b.pixels.len() != expected_len {
+        return false;
+    }
+    let mut intersection = 0_u64;
+    let mut area_a = 0_u64;
+    let mut area_b = 0_u64;
+    for (&pa, &pb) in a.pixels.iter().zip(b.pixels.iter()) {
+        let fa = pa != 0;
+        let fb = pb != 0;
+        area_a += u64::from(fa);
+        area_b += u64::from(fb);
+        intersection += u64::from(fa && fb);
+    }
+    intersection > 0
+        && (intersection as f32 / (area_a + area_b - intersection) as f32
+            >= DEDUPE_MASK_IOU_THRESHOLD
+            || intersection as f32 / area_a.min(area_b) as f32 >= DEDUPE_MASK_CONTAINMENT_THRESHOLD)
+}
+
+/// Removes pixels already claimed by higher-scoring masks, then claims the
+/// remaining foreground. Both images share one whole-photo pixel grid.
+pub(super) fn subtract_mask_overlap(
+    mask: &mut image::GrayImage,
+    occupied: &mut image::GrayImage,
+) -> bool {
+    debug_assert_eq!(mask.dimensions(), occupied.dimensions());
+    let mut nonempty = false;
+    for (pixel, claimed) in mask.as_mut().iter_mut().zip(occupied.as_mut()) {
+        if *claimed != 0 {
+            *pixel = 0;
+        } else if *pixel != 0 {
+            *claimed = *pixel;
+            nonempty = true;
+        }
+    }
+    nonempty
+}
+
+pub fn dedupe_with_masks<T: Clone>(
+    items: Vec<T>,
+    key: impl Fn(&T) -> (DedupeKey, Option<DedupeMask<'_>>),
+) -> Vec<T> {
+    let entries: Vec<(DedupeKey, Option<DedupeMask<'_>>)> = items.iter().map(&key).collect();
     let mut order: Vec<usize> = (0..items.len()).collect();
-    let keys: Vec<DedupeKey> = items.iter().map(&key).collect();
-    order.sort_by(|&a, &b| keys[b].score.total_cmp(&keys[a].score));
-    let mut kept: Vec<(usize, [f32; 4], Uuid)> = Vec::new();
+    let by_score = |&a: &usize, &b: &usize| {
+        entries[b]
+            .0
+            .score
+            .total_cmp(&entries[a].0.score)
+            .then_with(|| a.cmp(&b))
+    };
+    order.sort_unstable_by(by_score);
+    let mut mask_kept: Vec<usize> = Vec::new();
     for index in order {
-        let entry = &keys[index];
-        let drop_name = entry
-            .top_product
-            .filter(|_| entry.class != MatchClass::Unknown)
-            .is_some_and(|product| {
-                kept.iter().any(|(_, kept_box, kept_product)| {
-                    *kept_product == product && bbox_iou(*kept_box, entry.bbox) > 0.5
-                })
-            });
-        if drop_name {
+        if let Some(mask) = entries[index].1
+            && mask_kept.iter().any(|&prior| {
+                entries[prior]
+                    .1
+                    .is_some_and(|other| masks_overlap(mask, other))
+            })
+        {
             continue;
         }
-        kept.push((index, entry.bbox, entry.top_product.unwrap_or_default()));
+        mask_kept.push(index);
     }
-    kept.into_iter()
-        .map(|(index, ..)| items[index].clone())
-        .collect()
+
+    // Preserve baseline match priority for the same-product box check.
+    let is_matched = |index: usize| entries[index].0.class == MatchClass::Matched;
+    mask_kept.sort_unstable_by(|&a, &b| {
+        is_matched(b)
+            .cmp(&is_matched(a))
+            .then_with(|| by_score(&a, &b))
+    });
+    let mut kept: Vec<usize> = Vec::new();
+    for index in mask_kept {
+        let (entry, _) = entries[index];
+        let known_product = entry
+            .top_product
+            .filter(|_| entry.class != MatchClass::Unknown);
+        let duplicate = known_product.is_some_and(|product| {
+            kept.iter().any(|&prior| {
+                let (prior, _) = entries[prior];
+                prior.class != MatchClass::Unknown
+                    && prior.top_product == Some(product)
+                    && (bbox_iou(prior.bbox, entry.bbox) > DEDUPE_BOX_IOU_THRESHOLD
+                        || bbox_containment(prior.bbox, entry.bbox) > DEDUPE_CONTAINMENT_THRESHOLD)
+            })
+        });
+        if !duplicate {
+            kept.push(index);
+        }
+    }
+    kept.sort_unstable_by(by_score);
+    kept.into_iter().map(|index| items[index].clone()).collect()
+}
+
+pub fn dedupe<T: Clone>(items: Vec<T>, key: impl Fn(&T) -> DedupeKey) -> Vec<T> {
+    dedupe_with_masks(items, |item| (key(item), None))
 }
 
 /// Row-major left-to-right display order: centres are grouped into rows
@@ -307,6 +473,31 @@ mod tests {
     }
 
     #[test]
+    fn checkout_uses_calibrated_threshold_without_bypassing_replay() {
+        let config = RecognitionConfig::default();
+        let accepts_at = |accept_threshold, suggest_only| GalleryAcceptance {
+            accept_threshold,
+            suggest_only,
+        };
+        assert_eq!(
+            config.classify_candidate(Some(0.75), None, false, Some(accepts_at(0.72, false))),
+            MatchClass::Matched,
+        );
+        assert_eq!(
+            config.classify_candidate(Some(0.90), None, false, Some(accepts_at(0.72, true))),
+            MatchClass::Ambiguous,
+        );
+        assert_eq!(
+            config.classify_candidate(Some(0.75), None, true, Some(accepts_at(0.72, false))),
+            MatchClass::Ambiguous,
+        );
+        assert_eq!(
+            config.classify_candidate(Some(0.75), Some(0.71), false, Some(accepts_at(0.72, false))),
+            MatchClass::Ambiguous,
+        );
+    }
+
+    #[test]
     fn config_env_parsing_validates_ranges() {
         let defaults = RecognitionConfig::from_lookup(|_| None).unwrap();
         assert_eq!(
@@ -316,7 +507,8 @@ mod tests {
                 match_margin: 0.05,
                 match_floor: 0.60,
                 duplicate_threshold: 0.88,
-                max_detections: 24
+                max_detections: 24,
+                second_pass_budget_ms: 350,
             }
         );
         let parsed = RecognitionConfig::from_lookup(|name| match name {
@@ -325,6 +517,7 @@ mod tests {
             MATCH_FLOOR => Some("0.7".into()),
             DUPLICATE_THRESHOLD => Some("0.95".into()),
             SCAN_MAX_DETECTIONS => Some("3".into()),
+            SECOND_PASS_BUDGET_MS => Some("0".into()),
             _ => None,
         })
         .unwrap();
@@ -333,6 +526,7 @@ mod tests {
         assert_eq!(parsed.match_floor, 0.7);
         assert_eq!(parsed.duplicate_threshold, 0.95);
         assert_eq!(parsed.max_detections, 3);
+        assert_eq!(parsed.second_pass_budget_ms, 0);
         for (name, value) in [
             (MATCH_THRESHOLD, "1.01"),
             (MATCH_THRESHOLD, "-0.1"),
@@ -341,6 +535,7 @@ mod tests {
             (MATCH_MARGIN, "1.01"),
             (MATCH_FLOOR, "1.1"),
             (DUPLICATE_THRESHOLD, "2"),
+            (SECOND_PASS_BUDGET_MS, "-1"),
         ] {
             assert!(
                 RecognitionConfig::from_lookup(|key| (key == name).then(|| value.into())).is_err(),
@@ -543,5 +738,253 @@ mod tests {
         ];
         let kept = dedupe(keys.clone(), |key| *key);
         assert_eq!(kept, vec![keys[1], keys[2], keys[0]]);
+    }
+
+    #[test]
+    fn dedupe_suppresses_contained_partial_views_and_respects_boundary() {
+        let product = Uuid::new_v4();
+        let kept_full = dedupe_key(
+            0.9,
+            [0., 0., 100., 100.],
+            Some(product),
+            MatchClass::Matched,
+        );
+        // Fully contained small crop: IoU = 0.09 <= 0.5, containment = 1.0 > 0.85.
+        let inner = dedupe_key(
+            0.8,
+            [10., 10., 30., 30.],
+            Some(product),
+            MatchClass::Matched,
+        );
+        // Mostly contained ambiguous crop: inter = 20*50 = 1000, min_area = 1100, containment ≈ 0.909 > 0.85.
+        let mostly_inside = dedupe_key(
+            0.75,
+            [80., 10., 22., 50.],
+            Some(product),
+            MatchClass::Ambiguous,
+        );
+        // Exact boundary 0.85: inter = 17*50 = 850, min_area = 1000, containment = 0.85 <= 0.85 -> kept.
+        let at_boundary = dedupe_key(
+            0.7,
+            [83., 10., 20., 50.],
+            Some(product),
+            MatchClass::Matched,
+        );
+
+        let kept = dedupe(vec![kept_full, inner, mostly_inside, at_boundary], |key| {
+            *key
+        });
+        assert_eq!(kept, vec![kept_full, at_boundary]);
+
+        // Symmetry when the smaller inner crop scores higher than the enclosing box.
+        let inner_stronger = dedupe_key(
+            0.95,
+            [10., 10., 30., 30.],
+            Some(product),
+            MatchClass::Matched,
+        );
+        let outer_weaker = dedupe_key(
+            0.85,
+            [0., 0., 100., 100.],
+            Some(product),
+            MatchClass::Matched,
+        );
+        let kept = dedupe(vec![outer_weaker, inner_stronger], |key| *key);
+        assert_eq!(kept, vec![inner_stronger]);
+    }
+
+    #[test]
+    fn dedupe_preserves_adjacent_repeats_different_skus_and_unknowns_with_candidate() {
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+        // Unknown with highest segment score and candidate `Some(a)` must survive
+        // AND must not suppress the real `Matched` detection of `a`.
+        let unknown_with_candidate =
+            dedupe_key(0.99, [0., 0., 100., 100.], Some(a), MatchClass::Unknown);
+        let first_a = dedupe_key(0.95, [0., 0., 100., 100.], Some(a), MatchClass::Matched);
+        // Adjacent repeated unit of `a`: slight overlap (IoU ≈ 0.053, containment = 0.10).
+        let adjacent_a = dedupe_key(0.90, [90., 0., 100., 100.], Some(a), MatchClass::Matched);
+        // Contained different SKU `b`: must survive.
+        let nested_b = dedupe_key(0.85, [10., 10., 30., 30.], Some(b), MatchClass::Matched);
+
+        let kept = dedupe(
+            vec![unknown_with_candidate, first_a, adjacent_a, nested_b],
+            |key| *key,
+        );
+        assert_eq!(
+            kept,
+            vec![unknown_with_candidate, first_a, adjacent_a, nested_b]
+        );
+    }
+
+    #[derive(Clone)]
+    struct MaskedDetection {
+        key: DedupeKey,
+        mask: Option<Vec<u8>>,
+        dims: (u32, u32),
+    }
+
+    fn make_mask(width: u32, height: u32, coords: &[(u32, u32)]) -> Vec<u8> {
+        let mut buf = vec![0u8; (width * height) as usize];
+        for &(x, y) in coords {
+            buf[(y * width + x) as usize] = 255;
+        }
+        buf
+    }
+
+    #[test]
+    fn dedupe_with_masks_suppresses_matching_sku_beyond_half_mask_iou() {
+        let product = Uuid::new_v4();
+        // Box IoU = 36 / 92 ≈ 0.391 <= 0.5; containment = 36 / 64 = 0.5625 <= 0.85.
+        let shared: Vec<(u32, u32)> = (2..6).flat_map(|y| (2..7).map(move |x| (x, y))).collect();
+        let mut coords_a = shared.clone();
+        coords_a.extend([(0, 0), (1, 0)]);
+        let mut coords_b = shared;
+        coords_b.extend([(8, 8), (9, 8)]);
+        // Mask intersection = 20, union = 24 -> mask IoU = 20 / 24 ≈ 0.833 > 0.5.
+        let det_a = MaskedDetection {
+            key: dedupe_key(0.9, [0., 0., 8., 8.], Some(product), MatchClass::Matched),
+            mask: Some(make_mask(10, 10, &coords_a)),
+            dims: (10, 10),
+        };
+        let det_b = MaskedDetection {
+            key: dedupe_key(0.8, [2., 2., 8., 8.], Some(product), MatchClass::Matched),
+            mask: Some(make_mask(10, 10, &coords_b)),
+            dims: (10, 10),
+        };
+
+        // Without masks, boxes alone are below both IoU (0.5) and containment (0.85).
+        let kept_box_only = dedupe(vec![det_a.clone(), det_b.clone()], |d| d.key);
+        assert_eq!(kept_box_only.len(), 2);
+
+        // With masks, mask IoU > 0.5 suppresses the lower-scored duplicate.
+        let kept_masked = dedupe_with_masks(vec![det_a, det_b], |d| {
+            (
+                d.key,
+                d.mask.as_deref().map(|pixels| DedupeMask {
+                    width: d.dims.0,
+                    height: d.dims.1,
+                    pixels,
+                }),
+            )
+        });
+        assert_eq!(kept_masked.len(), 1);
+        assert_eq!(kept_masked[0].key.score, 0.9);
+    }
+
+    #[test]
+    fn dedupe_with_masks_suppresses_at_inclusive_iou_or_containment_across_classes() {
+        let mask = |columns: &[(u32, u32)]| {
+            image::GrayImage::from_fn(16, 1, |x, _| {
+                image::Luma([u8::from(
+                    columns.iter().any(|&(lo, hi)| (lo..hi).contains(&x)),
+                )])
+            })
+        };
+        for (label, first, second) in [
+            (
+                "IoU 0.25, containment 0.4",
+                mask(&[(0, 5)]),
+                mask(&[(3, 8)]),
+            ),
+            (
+                "containment 0.50, IoU < 0.25",
+                mask(&[(0, 10)]),
+                mask(&[(8, 12)]),
+            ),
+        ] {
+            let strong = dedupe_key(0.95, [0., 0., 10., 1.], None, MatchClass::Unknown);
+            let weak = dedupe_key(
+                0.88,
+                [3., 0., 9., 1.],
+                Some(Uuid::new_v4()),
+                MatchClass::Matched,
+            );
+            let kept = dedupe_with_masks(vec![(weak, &second), (strong, &first)], |(key, mask)| {
+                (*key, Some(DedupeMask::from_gray(mask)))
+            });
+            assert_eq!(kept, [(strong, &first)], "{label}");
+        }
+    }
+
+    #[test]
+    fn dedupe_with_masks_preserves_candidates_with_insufficient_or_invalid_overlap() {
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+        let gray_a =
+            image::GrayImage::from_raw(10, 10, make_mask(10, 10, &[(2, 2), (3, 2), (4, 2)]))
+                .unwrap();
+        let anchor = (
+            dedupe_key(0.95, [0., 0., 8., 8.], Some(a), MatchClass::Matched),
+            Some(DedupeMask::from_gray(&gray_a)),
+        );
+
+        let small_overlap = make_mask(10, 10, &[(4, 2), (5, 2), (6, 2)]);
+        let mismatched = make_mask(5, 5, &[(2, 2), (3, 2), (4, 2)]);
+        let empty = vec![0u8; 100];
+        let malformed = vec![255u8; 3];
+
+        for candidate in [
+            (
+                dedupe_key(0.90, [2., 2., 8., 8.], Some(a), MatchClass::Matched),
+                Some(DedupeMask {
+                    width: 10,
+                    height: 10,
+                    pixels: &small_overlap,
+                }),
+            ),
+            (
+                dedupe_key(0.85, [0., 0., 8., 8.], Some(b), MatchClass::Matched),
+                Some(DedupeMask {
+                    width: 10,
+                    height: 10,
+                    pixels: &small_overlap,
+                }),
+            ),
+            (
+                dedupe_key(0.80, [0., 0., 8., 8.], Some(a), MatchClass::Unknown),
+                Some(DedupeMask {
+                    width: 10,
+                    height: 10,
+                    pixels: &small_overlap,
+                }),
+            ),
+            (
+                dedupe_key(0.75, [2., 2., 8., 8.], Some(a), MatchClass::Matched),
+                None,
+            ),
+            (
+                dedupe_key(0.70, [2., 2., 8., 8.], Some(a), MatchClass::Matched),
+                Some(DedupeMask {
+                    width: 5,
+                    height: 5,
+                    pixels: &mismatched,
+                }),
+            ),
+            (
+                dedupe_key(0.65, [2., 2., 8., 8.], Some(a), MatchClass::Matched),
+                Some(DedupeMask {
+                    width: 10,
+                    height: 10,
+                    pixels: &empty,
+                }),
+            ),
+            (
+                dedupe_key(0.60, [2., 2., 8., 8.], Some(a), MatchClass::Matched),
+                Some(DedupeMask {
+                    width: 10,
+                    height: 10,
+                    pixels: &malformed,
+                }),
+            ),
+        ] {
+            let kept = dedupe_with_masks(vec![anchor, candidate], |item| *item);
+            assert_eq!(
+                kept.len(),
+                2,
+                "expected candidate {:?} to survive",
+                candidate.0
+            );
+        }
     }
 }

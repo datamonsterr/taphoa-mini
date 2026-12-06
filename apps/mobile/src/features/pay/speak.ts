@@ -32,5 +32,5 @@ export function useSpokenTotal(opts: {
     );
     return () => clearTimeout(timer);
   }, [enabled, change]);
-  useEffect(() => stopSpeech, []);
+  useEffect(() => (enabled ? stopSpeech : undefined), [enabled]);
 }

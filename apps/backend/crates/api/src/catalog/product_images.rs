@@ -150,7 +150,7 @@ pub(crate) async fn add(
     if positions.len() >= model::MAX_IMAGES {
         return Err(ApiError::conflict(
             "image_limit",
-            "product already has 8 images",
+            format!("product already has {} images", model::MAX_IMAGES),
         ));
     }
     let position = first_free_position(positions);

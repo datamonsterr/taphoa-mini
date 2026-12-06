@@ -90,12 +90,14 @@ pub struct AppState {
     pub decisions: Option<Arc<dyn decisions::DecisionClient>>,
     pub push: Option<Arc<dyn push::PushApi>>,
     pub segment_cache: Arc<recognition::EncodingCache>,
+    pub gallery_cache: Arc<recognition::gallery_cache::GalleryCache>,
     /// Catalog enrollment embeds reference photos. None -> 503 on enroll.
     pub embedder: Option<Arc<dyn Embedder>>,
     /// Duplicate-check search port. None -> catalog queries product_embeddings in SQL.
     pub vector_index: Option<Arc<dyn vector::VectorIndex>>,
     pub recognition: RecognitionConfig,
     pub storage: Option<Arc<dyn storage::ObjectStore>>,
+    pub temp_storage: Option<Arc<dyn storage::ObjectStore>>,
     /// Short-lived memo of a successful bucket check, so `/readyz` skips S3 on most calls.
     pub storage_ready: StorageReadiness,
     pub image_repository: Option<Arc<dyn images::ImageRepository>>,
@@ -167,10 +169,12 @@ impl Default for AppState {
             decisions: None,
             push: None,
             segment_cache: Arc::new(recognition::EncodingCache::default()),
+            gallery_cache: Arc::default(),
             embedder: None,
             vector_index: None,
             recognition: RecognitionConfig::default(),
             storage: None,
+            temp_storage: None,
             storage_ready: StorageReadiness::default(),
             image_repository: None,
             image_url_ttl: Duration::from_secs(900),
@@ -296,6 +300,7 @@ pub fn router(state: AppState) -> Router {
         .merge(events::router())
         .merge(catalog::router())
         .merge(recognition::router())
+        .merge(recognition::imports::router())
         .merge(sales::router())
         .merge(debts::router())
         .merge(stock::router())

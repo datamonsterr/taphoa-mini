@@ -10,7 +10,9 @@ appId: com.datamonsterr.taphoamini
       STORE_NAME: 'Tạp hóa Sổ nợ'
       OWNER_NAME: 'Cô Ba'
 # Create the customer away from checkout.
-- tapOn: 'Vuốt lên: cửa hàng'
+- swipe:
+    start: '50%,48%'
+    end: '50%,16%'
 - extendedWaitUntil:
     visible: 'Báo cáo'
     timeout: 15000
@@ -44,18 +46,14 @@ appId: com.datamonsterr.taphoamini
 - tapOn: 'Quay lại'
 - tapOn: 'Mở camera'
 - extendedWaitUntil:
-    visible: 'Chụp'
+    visible: '(Chụp để quét|Bắt đầu quét trực tiếp)'
     timeout: 15000
 - runFlow:
     file: subflows/enroll-product.yaml
     env:
       PRODUCT_NAME: 'Kẹo dừa'
 # cart: the product enrolled and added itself (15.000đ)
-- tapOn: 'Giỏ hàng:.*'
-- extendedWaitUntil:
-    visible: 'Hiện mã QR thanh toán'
-    timeout: 20000
-- tapOn: 'Hiện mã QR thanh toán'
+- tapOn: 'Thanh toán, 1 món, 15.000đ'
 # Select the profile created from Sổ nợ.
 - extendedWaitUntil:
     visible: 'Ghi nợ'
@@ -79,7 +77,9 @@ appId: com.datamonsterr.taphoamini
     visible: 'Giỏ hàng trống'
     timeout: 30000
 # the dashboard card shows the debt as the server computed it
-- tapOn: 'Vuốt lên: cửa hàng'
+- swipe:
+    start: '50%,48%'
+    end: '50%,16%'
 - extendedWaitUntil:
     visible: 'Báo cáo'
     timeout: 15000

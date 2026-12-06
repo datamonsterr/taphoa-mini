@@ -5,7 +5,7 @@ import {
   type VideoEnrollAction,
   type VideoEnrollFrame,
 } from './capture';
-import { CAPTURE_LIMIT_MS, COVERAGE_TARGET } from './enrollment';
+import { COVERAGE_TARGET } from './enrollment';
 import type { DetectedObject } from './geometry';
 
 const product: DetectedObject = {
@@ -61,11 +61,11 @@ function session(k?: number) {
   };
 }
 
-it('starts idle, then waits for the same best central view to stay steady for 500 ms', () => {
+it('starts idle, then waits for the same best central view to stay steady for 350 ms', () => {
   const run = session();
   expect(run.state()).toMatchObject({
     phase: 'idle',
-    targetCount: 6,
+    targetCount: 15,
     coverage: 0,
   });
   expect(run.frame(0)).toBeNull();
@@ -73,13 +73,13 @@ it('starts idle, then waits for the same best central view to stay steady for 50
   expect(getVideoEnrollPrompt(run.state())).toBe('videoEnrollCenter');
   run.frame(10);
   expect(getVideoEnrollPrompt(run.state())).toBe('videoEnrollHold');
-  run.frame(509);
+  run.frame(359);
   expect(run.state().phase).toBe('searching');
   const moved = { ...product, box: { ...product.box, x: 0.44 } };
-  run.frame(510, [moved]);
-  run.frame(1009, [moved]);
+  run.frame(360, [moved]);
+  run.frame(709, [moved]);
   expect(run.state().phase).toBe('searching');
-  run.frame(1010, [moved, { ...product, box: { ...product.box, width: 0.2 } }]);
+  run.frame(710, [moved, { ...product, box: { ...product.box, width: 0.2 } }]);
   expect(run.state()).toMatchObject({ phase: 'locked', lockedObject: moved });
 });
 
@@ -87,7 +87,7 @@ it('can auto-lock and request a sharp frame at the same timestamp', () => {
   const run = session();
   run.start();
   run.frame(0);
-  expect(run.sample(500)).toMatchObject({ timestampMs: 500, box: product.box });
+  expect(run.sample(350)).toMatchObject({ timestampMs: 350, box: product.box });
   expect(run.state().phase).toBe('locked');
 });
 
@@ -96,47 +96,49 @@ it('hit-tests a tap, allows an off-center lock and ignores stale detections and 
   const edge = { ...product, box: { ...product.box, x: 0, width: 0.2 } };
   run.start();
   run.frame(0, [edge]);
-  run.tap(1000, { x: 0.1, y: 0.5 });
+  run.tap(1500, { x: 0.1, y: 0.5 });
   expect(run.state()).toMatchObject({ phase: 'searching', detections: [] });
-  run.frame(900, [edge]);
+  run.frame(1499, [edge]);
   expect(run.state().detections).toHaveLength(0);
-  run.frame(1001, [edge]);
-  run.tap(1001);
+  run.frame(1501, [edge]);
+  run.tap(1501);
   expect(run.state().phase).toBe('searching');
-  expect(run.tap(1002, { x: 0.1, y: 0.5 })).toBeNull();
+  expect(run.tap(1502, { x: 0.1, y: 0.5 })).toBeNull();
   expect(run.state()).toMatchObject({ phase: 'locked', lockedObject: edge });
 });
 
-it('pauses on missing detections and requires the known id after one second', () => {
+it('pauses on missing detections and requires the known id after 1.5 seconds', () => {
   const run = session();
   run.lock();
   run.frame(500, []);
   expect(run.state().lockedObject).toEqual(product);
   expect(getVideoEnrollPrompt(run.state())).toBe('videoEnrollHold');
   const newId = { ...product, trackingId: 2 };
-  run.frame(999, [newId]);
+  run.frame(1499, [newId]);
   expect(run.state().lockedObject).toEqual(newId);
-  run.dispatch({ type: 'tick', timestampMs: 1999 });
+  run.dispatch({ type: 'tick', timestampMs: 2998 });
+  expect(run.state().lockedObject).toEqual(newId);
+  run.dispatch({ type: 'tick', timestampMs: 2999 });
   expect(run.state().lockedObject).toBeNull();
   expect(getVideoEnrollPrompt(run.state())).toBe('videoEnrollCenter');
-  expect(run.sample(2000)).toBeNull();
-  run.frame(2001, [newId]);
+  expect(run.sample(3000)).toBeNull();
+  run.frame(3001, [newId]);
   expect(run.state().lockedObject).toEqual(newId);
-  run.dispatch({ type: 'tick', timestampMs: CAPTURE_LIMIT_MS });
+  run.dispatch({ type: 'tick', timestampMs: 15000 });
   expect(run.state().phase).toBe('failed');
 });
 
 it('gates blurry and repeated views and counts only a confirmed photo for each request', () => {
   const run = session();
   run.lock();
-  expect(run.sample(0, luma(30, 0))).toBeNull();
-  expect(run.sample(284)).toBeNull();
-  const first = run.sample(285)!;
+  expect(run.sample(0, luma(30, 2))).toBeNull();
+  expect(run.sample(199)).toBeNull();
+  const first = run.sample(200, luma(30, 2.25))!;
   expect(first).toEqual({
     requestId: 1,
-    timestampMs: 285,
+    timestampMs: 200,
     box: product.box,
-    sharpness: 6400,
+    sharpness: 81,
   });
   expect(run.state()).toMatchObject({
     phase: 'locked',
@@ -160,7 +162,7 @@ it('keeps the sharpest first-view photo first even when another angle is sharper
   const run = session(3);
   run.lock();
   const front = run.capture(0, luma(30, 20));
-  const sharperFront = run.capture(300, luma(30, 40));
+  const sharperFront = run.capture(300, luma(30, 36));
   expect(run.state().keyframes).toEqual([sharperFront]);
   expect(sharperFront.sharpness).toBeGreaterThan(front.sharpness);
   const side = run.capture(600, luma(100, 45));
@@ -189,16 +191,16 @@ it('keeps a pool when K frames lack coverage and selects a better subset on the 
 });
 
 it.each([2, 3])(
-  'times out with %i confirmed photos and ignores the late pending result',
+  'times out after fifteen seconds with %i confirmed photos and ignores the late pending result',
   (count) => {
     const run = session();
     run.lock();
     for (let i = 0; i < count; i++) run.capture(i * 300, luma(30 + i * 50));
     const pending = run.sample(count * 300, luma(220))!;
     expect(pending).not.toBeNull();
-    run.dispatch({ type: 'tick', timestampMs: CAPTURE_LIMIT_MS - 1 });
+    run.dispatch({ type: 'tick', timestampMs: 14999 });
     expect(run.state().phase).toBe('capturing');
-    run.dispatch({ type: 'tick', timestampMs: CAPTURE_LIMIT_MS });
+    run.dispatch({ type: 'tick', timestampMs: 15000 });
     expect(run.state().phase).toBe(count === 3 ? 'done' : 'failed');
     run.result(pending.requestId);
     expect(run.state().keyframes).toHaveLength(count);

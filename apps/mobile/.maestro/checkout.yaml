@@ -13,32 +13,32 @@ appId: com.datamonsterr.taphoamini
     file: subflows/enroll-product.yaml
     env:
       PRODUCT_NAME: 'Kẹo dừa'
-# cart: the product enrolled and added itself
-# Tap count: 4 taps total to complete cash checkout from the cart (down from 5)
-# Tap 1: Open cart
-- tapOn: 'Giỏ hàng:.*'
+# The live Pay button opens checkout directly.
+- tapOn: 'Thanh toán, 1 món, 15.000đ'
 - extendedWaitUntil:
     visible: 'Tiền mặt'
     timeout: 20000
 - assertVisible: 'Kẹo dừa'
-- takeScreenshot: checkout-01-cart
-# Tap 2: Select cash payment directly in cart (preselects cash in pay sheet, skipping QR step)
+- takeScreenshot: checkout-01-pay
+# Select cash payment.
 - tapOn: 'Tiền mặt'
-# Tap 3: Hand over 100.000 for 15.000 -> 85.000 change
+# Hand over 100.000 for 15.000 -> 85.000 change
 - extendedWaitUntil:
     visible: 'Tiền thối'
     timeout: 20000
 - tapOn: '100.000'
 - assertVisible: '85.000đ'
 - takeScreenshot: checkout-02-pay-cash
-# Tap 4: Confirm received cash
+# Confirm received cash
 - tapOn: 'Đã nhận tiền'
 # back at the camera with an empty cart
 - extendedWaitUntil:
     visible: 'Giỏ hàng trống'
     timeout: 30000
 # the sale is in the day's report, as the server computed it
-- tapOn: 'Vuốt lên: cửa hàng'
+- swipe:
+    start: '50%,48%'
+    end: '50%,16%'
 - extendedWaitUntil:
     visible: 'Báo cáo'
     timeout: 15000

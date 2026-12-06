@@ -1,4 +1,5 @@
 import type { components } from '@taphoa/api-client';
+import type { ClientFeedbackEvent } from '@/features/camera/liveMode';
 
 export type NextStepKind =
   | 'receipt_detected'
@@ -89,6 +90,7 @@ export type AppEventProps = {
     ok: boolean;
     detection_count: number;
   };
+  live_camera_feedback: ClientFeedbackEvent;
 };
 
 export type AppEventName = keyof AppEventProps;

@@ -20,6 +20,8 @@ beforeEach(() => {
   jest.useFakeTimers({ now: 1_000_000 });
 });
 
+afterEach(() => jest.restoreAllMocks());
+
 async function setup(options: Parameters<typeof useVoiceRecorder>[0] = {}) {
   const onFinished = jest.fn();
   const hook = await renderHook(() =>
@@ -210,6 +212,125 @@ test('cancel during the permission prompt stops a recording that would start lat
   expect(audioMock.recorder.record).not.toHaveBeenCalled();
   expect(onFinished).not.toHaveBeenCalled();
   expect(hook.result.current.status).toBe('idle');
+});
+
+test.each(['audio mode', 'prepare'] as const)(
+  'cancel while setting %s prevents late recording',
+  async (step) => {
+    const blocked =
+      step === 'audio mode'
+        ? jest.mocked(setAudioModeAsync)
+        : audioMock.recorder.prepareToRecordAsync;
+    let finish!: () => void;
+    blocked.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const { hook, onFinished } = await setup();
+    let started!: Promise<boolean>;
+    await act(async () => {
+      started = hook.result.current.start();
+    });
+    expect(blocked).toHaveBeenCalledTimes(1);
+    await act(() => hook.result.current.cancel());
+    expect(audioMock.recorder.stop).not.toHaveBeenCalled();
+    let result;
+    await act(async () => {
+      finish();
+      result = await started;
+    });
+    expect(result).toBe(false);
+    expect(audioMock.recorder.prepareToRecordAsync).toHaveBeenCalledTimes(
+      step === 'audio mode' ? 0 : 1,
+    );
+    expect(audioMock.recorder.stop).toHaveBeenCalledTimes(
+      step === 'prepare' ? 1 : 0,
+    );
+    expect(audioMock.recorder.record).not.toHaveBeenCalled();
+    expect(onFinished).not.toHaveBeenCalled();
+    expect(hook.result.current.status).toBe('idle');
+  },
+);
+
+test('cancelling iOS preparation resets recording mode when stop is a no-op', async () => {
+  jest.replaceProperty(Platform, 'OS', 'ios');
+  let prepared!: () => void;
+  audioMock.recorder.prepareToRecordAsync.mockReturnValueOnce(
+    new Promise<void>((resolve) => {
+      prepared = resolve;
+    }),
+  );
+  audioMock.recorder.stop.mockResolvedValueOnce(undefined);
+
+  const { hook, onFinished } = await setup();
+  let started!: Promise<boolean>;
+  await act(async () => {
+    started = hook.result.current.start();
+  });
+  expect(audioMock.recorder.prepareToRecordAsync).toHaveBeenCalledTimes(1);
+  await act(() => hook.result.current.cancel());
+  await act(async () => {
+    prepared();
+    expect(await started).toBe(false);
+  });
+
+  expect(audioMock.recorder.stop).toHaveBeenCalledTimes(1);
+  expect(setAudioModeAsync).toHaveBeenLastCalledWith({
+    allowsRecording: false,
+    playsInSilentMode: true,
+  });
+  expect(audioMock.recorder.record).not.toHaveBeenCalled();
+  expect(onFinished).not.toHaveBeenCalled();
+  expect(hook.result.current.status).toBe('idle');
+});
+
+test('an immediate restart waits for cancelled preparation and audio teardown', async () => {
+  let prepared!: () => void;
+  audioMock.recorder.prepareToRecordAsync.mockReturnValueOnce(
+    new Promise<void>((resolve) => {
+      prepared = resolve;
+    }),
+  );
+  let reset!: () => void;
+  const resetting = new Promise<void>((resolve) => {
+    reset = resolve;
+  });
+  jest
+    .mocked(setAudioModeAsync)
+    .mockImplementation(({ allowsRecording }) =>
+      allowsRecording ? Promise.resolve() : resetting,
+    );
+  audioMock.recorder.stop.mockRejectedValueOnce(new Error('not recording'));
+
+  const { hook } = await setup();
+  let started!: Promise<boolean>;
+  let restarted!: Promise<boolean>;
+  await act(async () => {
+    started = hook.result.current.start();
+  });
+  await act(async () => {
+    void hook.result.current.cancel();
+    restarted = hook.result.current.start();
+  });
+  expect(audioMock.recorder.prepareToRecordAsync).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    prepared();
+  });
+  expect(setAudioModeAsync).toHaveBeenLastCalledWith({
+    allowsRecording: false,
+    playsInSilentMode: true,
+  });
+  expect(audioMock.recorder.prepareToRecordAsync).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    reset();
+    expect(await started).toBe(false);
+    expect(await restarted).toBe(true);
+  });
+  expect(audioMock.recorder.prepareToRecordAsync).toHaveBeenCalledTimes(2);
+  expect(audioMock.recorder.record).toHaveBeenCalledTimes(1);
+  expect(hook.result.current.status).toBe('recording');
 });
 
 test('unmounting stops the microphone', async () => {

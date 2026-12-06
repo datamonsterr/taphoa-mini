@@ -34,7 +34,7 @@ it('logs shutter-to-result latency for a scan (gate C3)', async () => {
   setApiTransport(createMockFetch());
   const info = jest.spyOn(console, 'info').mockImplementation(() => {});
   await renderWithProviders(<CameraScreen />);
-  await fireEvent.press(screen.getByRole('button', { name: 'Chụp' }));
+  await fireEvent.press(screen.getByRole('button', { name: 'Chụp để quét' }));
   await waitFor(() =>
     expect(info).toHaveBeenCalledWith('scan.tap_to_result', {
       duration_ms: expect.any(Number),
@@ -61,7 +61,7 @@ it('logs a failed scan as not ok', async () => {
   });
   const info = jest.spyOn(console, 'info').mockImplementation(() => {});
   await renderWithProviders(<CameraScreen />);
-  await fireEvent.press(screen.getByRole('button', { name: 'Chụp' }));
+  await fireEvent.press(screen.getByRole('button', { name: 'Chụp để quét' }));
   await waitFor(() =>
     expect(info).toHaveBeenCalledWith('scan.tap_to_result', {
       duration_ms: expect.any(Number),

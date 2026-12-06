@@ -5,12 +5,17 @@ import {
 } from 'react-native-gesture-handler/jest-utils';
 import { fireEvent, screen } from '@testing-library/react-native';
 import type { ReactElement } from 'react';
-import { Dimensions, Text } from 'react-native';
+import { Dimensions, Platform, Text } from 'react-native';
 
 import { renderWithProviders as render, type TestMetrics } from '@/test/render';
 import { colors, radius, space } from '@/theme';
 
-import { Sheet, SHEET_PAN_TEST_ID, shouldDismiss } from './Sheet';
+import {
+  Sheet,
+  SHEET_PAN_TEST_ID,
+  SheetDismissHandle,
+  shouldDismiss,
+} from './Sheet';
 
 const renderWithProviders = (ui: ReactElement, metrics?: TestMetrics) =>
   render(
@@ -51,13 +56,52 @@ test('scrim tap closes', async () => {
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 
-test('scrim is not an accessibility element (no duplicate "Đóng")', async () => {
+test('handle is the only accessible close button and has a swipe hint', async () => {
+  const onClose = jest.fn();
   await renderWithProviders(
-    <Sheet onClose={jest.fn()}>
+    <Sheet onClose={onClose}>
       <Text>x</Text>
     </Sheet>,
   );
-  expect(screen.queryByRole('button', { name: 'Đóng' })).toBeNull();
+  const handle = screen.getByRole('button', { name: 'Đóng' });
+  expect(handle).toHaveProp('accessible', true);
+  expect(handle).toHaveProp(
+    'accessibilityHint',
+    'Chạm hoặc vuốt xuống để đóng',
+  );
+  expect(flat(handle).minHeight).toBeGreaterThanOrEqual(44);
+  await fireEvent(handle, 'accessibilityTap');
+  expect(onClose).toHaveBeenCalledTimes(1);
+  await fireEvent(handle, 'accessibilityAction', {
+    nativeEvent: { actionName: 'activate' },
+  });
+  expect(onClose).toHaveBeenCalledTimes(2);
+});
+
+test('handle tap closes', async () => {
+  const onClose = jest.fn();
+  await renderWithProviders(
+    <Sheet onClose={onClose}>
+      <Text>x</Text>
+    </Sheet>,
+  );
+  fireGestureHandler(getByGestureTestId('sheet-tap'), [{}]);
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+test('standalone handle supports web keyboard activation without duplicating pointer taps', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web');
+  const onClose = jest.fn();
+  try {
+    await renderWithProviders(<SheetDismissHandle onClose={onClose} />);
+    const handle = screen.getByRole('button', { name: 'Đóng' });
+    await fireEvent(handle, 'click', { nativeEvent: { detail: 1 } });
+    expect(onClose).not.toHaveBeenCalled();
+    await fireEvent(handle, 'click', { nativeEvent: { detail: 0 } });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  } finally {
+    platform.restore();
+  }
 });
 
 describe('small screens', () => {

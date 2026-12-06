@@ -1,80 +1,142 @@
 import { StyleSheet } from 'react-native';
 
-import { camera, colors, size, space } from '@/theme';
-
-export const BOARD_VIEWFINDER = 358;
-export const STRIP_SLOT = 80;
-/** Everything on the board except the viewfinder, so small phones can shrink the square. */
-/** Gap between the mode toggle and the viewfinder on the board (76 -> 136). */
-export const FINDER_GAP = 60;
-export const FIXED_HEIGHT =
-  20 + 56 + FINDER_GAP + 8 + STRIP_SLOT + 8 + 64 + 16 + 56 + 32;
+import { camera, colors, radius, size, space, typography } from '@/theme';
 
 export const styles = StyleSheet.create({
-  receiptBusy: {
+  liveScreen: {
     flex: 1,
+    justifyContent: 'flex-end',
+    backgroundColor: colors.cameraBg,
+  },
+  liveFinder: {
+    ...StyleSheet.absoluteFill,
+    overflow: 'hidden',
+    backgroundColor: camera.viewfinderBg,
+  },
+  livePhoto: { ...StyleSheet.absoluteFill },
+  liveStatus: {
+    position: 'absolute',
+    alignSelf: 'center',
+    maxWidth: '90%',
+    backgroundColor: camera.chipDark,
+    borderRadius: radius.full,
+    paddingHorizontal: space[3],
+    paddingVertical: space[2],
+    gap: space[1],
+  },
+  liveStatusText: { ...typography.caption, color: colors.cameraInk },
+  liveEnrollGuide: {
+    position: 'absolute',
+    top: '38%',
+    alignSelf: 'center',
+    width: '78%',
+    maxWidth: 320,
+    backgroundColor: camera.chipDark,
+    borderRadius: radius.sm,
+    padding: space[3],
+    gap: space[2],
+  },
+  liveDock: {
+    marginHorizontal: space[3],
+    backgroundColor: colors.surface,
+    borderRadius: radius.md,
+  },
+  liveSearchDock: {
+    height: 220,
+    backgroundColor: `${colors.surface}dc`,
+    borderRadius: radius.md,
+    paddingHorizontal: space[3],
+    paddingVertical: space[2],
+  },
+  liveAgent: {
+    position: 'absolute',
+    left: space[3],
+    right: space[3],
+  },
+  liveSearchHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: space[2],
+  },
+  liveSearchTitle: { ...typography.label, color: colors.ink, flex: 1 },
+  liveCancel: {
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: space[2],
+  },
+  liveCancelText: { ...typography.label, color: colors.accent },
+  liveControls: {
+    alignSelf: 'stretch',
+    minHeight: size.shutter,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingVertical: space[2],
+  },
+  liveSideButton: {
+    position: 'absolute',
+    bottom: (size.shutter - size.tapLg) / 2,
+    width: size.tapLg,
+    height: size.tapLg,
+    borderRadius: radius.full,
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: camera.chipDark,
+  },
+  liveMic: { left: space[3] },
+  liveMicOn: { backgroundColor: colors.accent },
+  liveMicDisabled: { opacity: 0.45 },
+  liveCartBubble: { right: space[3] },
+  liveCartBadge: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    minWidth: 20,
+    paddingHorizontal: space[1],
+    alignItems: 'center',
+    borderRadius: radius.full,
+    backgroundColor: colors.accent,
+  },
+  liveCartBadgeText: { ...typography.caption, color: colors.onAccent },
+  liveRetake: {
+    minHeight: size.tapLg,
+    flexDirection: 'row',
+    gap: space[2],
+    alignItems: 'center',
+    backgroundColor: camera.chipDark,
+    paddingHorizontal: space[4],
+    borderRadius: radius.full,
+  },
+  liveRetakeText: { ...typography.label, color: camera.white },
+  livePay: {
+    alignSelf: 'flex-end',
+    margin: space[2],
+    minHeight: 44,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: space[3],
+    paddingVertical: space[1],
+    borderRadius: radius.full,
+    backgroundColor: colors.accent,
+  },
+  livePayTitle: { ...typography.label, color: colors.onAccent },
+  receiptActions: {
+    alignItems: 'center',
+    paddingTop: space[2],
+    backgroundColor: camera.pillDark,
+  },
+  receiptBusy: {
+    ...StyleSheet.absoluteFill,
     backgroundColor: colors.scrim,
     alignItems: 'center',
     justifyContent: 'center',
     gap: space[4],
   },
+  receiptNotice: {
+    ...typography.label,
+    color: colors.cameraInk,
+    textAlign: 'center',
+    margin: space[2],
+  },
   hidden: { display: 'none' },
-  screen: { flex: 1, backgroundColor: colors.cameraBg },
-  modeRow: { alignItems: 'center' },
-  codeModeButton: {
-    position: 'absolute',
-    right: space[4],
-    minHeight: 48,
-    justifyContent: 'center',
-    paddingHorizontal: space[2],
-  },
-  codeModeText: { color: camera.white },
-  finderRow: { alignItems: 'center', marginTop: FINDER_GAP },
-  stripSlot: {
-    height: STRIP_SLOT,
-    marginTop: space[2],
-    justifyContent: 'center',
-  },
-  indexChip: {
-    color: colors.accent,
-    backgroundColor: camera.glass,
-    alignSelf: 'center',
-    paddingHorizontal: space[3],
-    paddingVertical: space[1],
-    borderRadius: 999,
-  },
-  quickHint: { color: colors.accent, textAlign: 'center' },
-  controls: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-around',
-    marginTop: space[2],
-  },
-  arrow: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    top: -38,
-    alignItems: 'center',
-  },
-  spacer: { flex: 1, minHeight: 16 },
-  bottomRow: {
-    height: size.tapMin,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: space[4],
-  },
-  handle: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    alignItems: 'center',
-  },
-  busy: {
-    ...StyleSheet.absoluteFill,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: camera.pillDark,
-  },
 });

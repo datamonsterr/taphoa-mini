@@ -17,6 +17,7 @@ import { boxCenter, type Box, type Point } from './geometry';
 export type VideoEnrollOverlayProps = {
   state: VideoEnrollState;
   previewSize: Size;
+  topInset?: number;
   /** Upright camera frame size before the live preview crops it to cover the view. */
   frameSize?: Size;
   onTap: (point: Point) => void;
@@ -82,6 +83,7 @@ function ActiveOverlay({
   state,
   previewSize,
   frameSize = previewSize,
+  topInset = 0,
   onTap,
   prompt,
 }: VideoEnrollOverlayProps & {
@@ -185,7 +187,10 @@ function ActiveOverlay({
           ]}
         />
       )}
-      <View pointerEvents="none" style={styles.status}>
+      <View
+        pointerEvents="none"
+        style={[styles.status, { marginTop: topInset + space[4] }]}
+      >
         <Text style={styles.prompt}>{translate(prompt)}</Text>
         {state.phase !== 'searching' && (
           <CoverageRing

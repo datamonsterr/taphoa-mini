@@ -4,9 +4,9 @@ import {
   type DetectedObject,
 } from './geometry';
 
-export const STEADY_MS = 500;
-export const TRACK_LOST_MS = 1000;
-const STEADY_IOU = 0.8;
+export const STEADY_MS = 350;
+export const TRACK_LOST_MS = 1500;
+export const STEADY_IOU = 0.7;
 const REACQUIRE_IOU = 0.3;
 
 export type ObjectTrack = {

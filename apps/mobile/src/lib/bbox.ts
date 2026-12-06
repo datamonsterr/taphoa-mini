@@ -10,6 +10,32 @@ function clamp(value: number, min: number, max: number) {
   return Math.min(Math.max(value, min), max);
 }
 
+/** Scale and position of an image centered in the view, before clipping. */
+export function fitImage(image: Size, view: Size, fit: Fit) {
+  if (
+    [image.width, image.height, view.width, view.height].some(
+      (dimension) => !Number.isFinite(dimension) || dimension <= 0,
+    )
+  )
+    return null;
+
+  const scale = (fit === 'cover' ? Math.max : Math.min)(
+    view.width / image.width,
+    view.height / image.height,
+  );
+  const width = image.width * scale;
+  const height = image.height * scale;
+  if (scale <= 0 || !Number.isFinite(width) || !Number.isFinite(height))
+    return null;
+  return {
+    scale,
+    x: (view.width - width) / 2,
+    y: (view.height - height) / 2,
+    width,
+    height,
+  };
+}
+
 /**
  * Map an image-pixel box into view coordinates for an image drawn with the given fit
  * (`cover` crops the overflow, `contain` letterboxes). The result is clamped to the view.
@@ -20,19 +46,9 @@ export function mapBox(
   viewSize: Size,
   fit: Fit,
 ): Rect {
-  if (
-    imageSize.width <= 0 ||
-    imageSize.height <= 0 ||
-    viewSize.width <= 0 ||
-    viewSize.height <= 0
-  ) {
-    return EMPTY;
-  }
-  const sx = viewSize.width / imageSize.width;
-  const sy = viewSize.height / imageSize.height;
-  const scale = fit === 'cover' ? Math.max(sx, sy) : Math.min(sx, sy);
-  const offsetX = (viewSize.width - imageSize.width * scale) / 2;
-  const offsetY = (viewSize.height - imageSize.height * scale) / 2;
+  const image = fitImage(imageSize, viewSize, fit);
+  if (!image) return EMPTY;
+  const { scale, x: offsetX, y: offsetY } = image;
 
   const left = clamp(bbox[0] * scale + offsetX, 0, viewSize.width);
   const top = clamp(bbox[1] * scale + offsetY, 0, viewSize.height);

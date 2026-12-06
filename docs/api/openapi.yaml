@@ -772,14 +772,15 @@ paths:
     post:
       tags: [Catalog]
       operationId: createProduct
-      summary: Enroll a product from 1–8 photos and a price (C1, C4, C5)
+      summary: Enroll a product from 1–15 photos and a price (C1, C4, C5)
       description: |
         Requires Lead or `can_enroll`. Accepts either quick-enroll multi-angle `references`
-        (3..8 photos with cutouts and bounding boxes) or legacy `image_ids` (1..5 photos).
+        (3..15 photos with cutouts and bounding boxes) or `image_ids` (1..15 photos).
         Exactly one of `references` or `image_ids` is required (422 `validation_failed`
         for both or neither). Minimum 3 applies only to `references` (422 below 3).
         Reference image IDs must be distinct; bounding boxes must be finite with positive
-        width and height (422 `validation_failed`). Returns 409 `image_limit` above 8.
+        width and height (422 `validation_failed`). More than 15 references returns 409
+        `image_limit`. Invalid `image_ids` returns 400 `validation_failed`.
         The synchronous duplicate check embeds only the first cutout (first image for legacy).
         Cutout storage reads retry for up to 1 second, then fall back to a padded bbox crop.
         An async index job embeds reference cutouts into the database;
@@ -888,7 +889,7 @@ paths:
       operationId: addProductImage
       summary: Add a reference photo, e.g. "merge" answer to "Same as X?" (C2)
       description: |
-        Max 8 reference images per product (positions 0..7, 409 above). Accepts optional
+        Max 15 reference images per product (positions 0..14, 409 above). Accepts optional
         `cutout_image_id` and `bbox` together; enqueues a background index job without
         synchronous embedding writes. Invalid pairs and non-finite or non-positive-size
         bounding boxes return 422 `validation_failed`. `detection_id` selects a detection
@@ -935,7 +936,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409':
-          description: '`image_limit` when the product already has 8 reference images.'
+          description: '`image_limit` when the product already has 15 reference images.'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -3175,6 +3176,16 @@ components:
           minItems: 4
           maxItems: 4
         score: { type: number }
+        mask:
+          type: object
+          description: Whole-photo mask returned on scan creation. The longest side is at most 256 pixels.
+          required: [width, height, png_base64]
+          properties:
+            width: { type: integer, minimum: 1, maximum: 256 }
+            height: { type: integer, minimum: 1, maximum: 256 }
+            png_base64:
+              type: string
+              description: Base64-encoded PNG. Foreground is opaque and background is transparent.
         crop_url:
           {
             type: [string, 'null'],
@@ -3236,7 +3247,7 @@ components:
         image_id: { type: string, format: uuid }
         url: { type: string, format: uri }
         url_expires_at: { type: string, format: date-time }
-        position: { type: integer, minimum: 0, maximum: 7 }
+        position: { type: integer, minimum: 0, maximum: 14 }
         cutout_image_id: { type: string, format: uuid }
         bbox:
           type: array
@@ -3296,8 +3307,8 @@ components:
           items: { $ref: '#/components/schemas/ProductUnit' }
         images:
           type: array
-          minItems: 1
-          maxItems: 8
+          maxItems: 15
+          description: Catalog images. Voice enrollment can create a product without images.
           items: { $ref: '#/components/schemas/ProductImage' }
         index_status:
           type: string
@@ -3470,17 +3481,17 @@ components:
         image_ids:
           type: array
           minItems: 1
-          maxItems: 5
+          maxItems: 15
           items: { type: string, format: uuid }
-          description: Legacy enrollment path (1..5 photos from checkout unknown pill).
+          description: Enrollment from 1..15 distinct image IDs.
         references:
           type: array
           minItems: 3
-          maxItems: 8
+          maxItems: 15
           items: { $ref: '#/components/schemas/ProductReference' }
           description: |
-            Quick enroll multi-angle references (3..8 photos).
-            Minimum 3 applies only to `references` (422 below 3, 409 when total images exceed 8).
+            Quick enroll multi-angle references (3..15 photos).
+            Minimum 3 applies only to `references` (422 below 3, 409 when total images exceed 15).
         name: { type: string, maxLength: 120 }
         base_unit: { type: string, maxLength: 20 }
         cost_price: { $ref: '#/components/schemas/Money' }
@@ -4665,6 +4676,8 @@ components:
             - repayment
             - debt_adjustment
             - invite
+            - cart_edit
+            - voice_enroll
         status:
           type: string
           enum:

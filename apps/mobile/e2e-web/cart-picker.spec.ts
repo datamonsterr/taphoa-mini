@@ -1,16 +1,7 @@
 import type { Locator } from '@playwright/test';
 import path from 'node:path';
 
-import {
-  button,
-  cartPill,
-  expect,
-  openCamera,
-  scanAndAdd,
-  seedScannableProduct,
-  test,
-  uuid7,
-} from './fixtures';
+import { button, cartPill, expect, openShop, test, uuid7 } from './fixtures';
 
 /**
  * Boards 06 (cart) and 07c (customer picker). The cart row keeps the full product name over up to
@@ -48,15 +39,15 @@ test('cart row and customer picker match boards 06 and 07c', async ({
   store,
 }) => {
   test.setTimeout(120_000);
-  const coca = await seedScannableProduct(store.api, COCA);
+  const coca = await store.api.createProduct(COCA);
   const customerName = 'Chị Lan';
   await store.api.post('/v1/customers', {
     id: uuid7(),
     name: customerName,
     phone: '0912345678',
   });
-  await openCamera(page);
-  await scanAndAdd(page, coca);
+  await openShop(page, '/inventory');
+  await button(page, `Thêm ${coca.name} vào giỏ`).click();
   await cartPill(page).click();
 
   // board 06: the whole name, the close chevron, the total and the QR pill

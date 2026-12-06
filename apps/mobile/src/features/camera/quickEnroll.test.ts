@@ -1,3 +1,4 @@
+import * as capture from './capture';
 import {
   initialQuickEnroll,
   MAX_POINTS,
@@ -41,9 +42,9 @@ const sampleBbox: [number, number, number, number] = [100, 120, 300, 400];
 
 describe('quickEnroll state machine', () => {
   describe('constants & initial state', () => {
-    it('defines MIN_SHOTS=3, MAX_SHOTS=8, MAX_POINTS=2', () => {
+    it('defines MIN_SHOTS=3, MAX_SHOTS=15, MAX_POINTS=2', () => {
       expect(MIN_SHOTS).toBe(3);
-      expect(MAX_SHOTS).toBe(8);
+      expect(MAX_SHOTS).toBe(15);
       expect(MAX_POINTS).toBe(2);
     });
 
@@ -139,15 +140,18 @@ describe('quickEnroll state machine', () => {
       });
     });
 
-    it('is ignored when accepted count reaches MAX_SHOTS (8)', () => {
-      const acceptedShots: Shot[] = Array.from({ length: 8 }, (_, i) => ({
-        id: `s-${i}`,
-        uri: `file:///s-${i}.jpg`,
-        width: 1024,
-        height: 768,
-        points: [],
-        status: 'accepted',
-      }));
+    it('is ignored when accepted count reaches MAX_SHOTS (15)', () => {
+      const acceptedShots: Shot[] = Array.from(
+        { length: MAX_SHOTS },
+        (_, i) => ({
+          id: `s-${i}`,
+          uri: `file:///s-${i}.jpg`,
+          width: 1024,
+          height: 768,
+          points: [],
+          status: 'accepted',
+        }),
+      );
 
       const stateAtMax: QuickEnrollState = {
         active: true,
@@ -156,18 +160,18 @@ describe('quickEnroll state machine', () => {
 
       const afterCapture = quickEnrollReducer(stateAtMax, {
         type: 'captured',
-        id: 'shot-9',
-        uri: 'file:///photo-9.jpg',
+        id: 'shot-16',
+        uri: 'file:///photo-16.jpg',
         width: 1024,
         height: 768,
       });
 
       expect(afterCapture).toBe(stateAtMax);
-      expect(afterCapture.shots).toHaveLength(8);
+      expect(afterCapture.shots).toHaveLength(MAX_SHOTS);
     });
 
     it('allows capture when unaccepted shots exist but accepted count is under MAX_SHOTS', () => {
-      const shots: Shot[] = Array.from({ length: 7 }, (_, i) => ({
+      const shots: Shot[] = Array.from({ length: MAX_SHOTS - 1 }, (_, i) => ({
         id: `s-${i}`,
         uri: `file:///s-${i}.jpg`,
         width: 1024,
@@ -189,7 +193,7 @@ describe('quickEnroll state machine', () => {
         height: 768,
       });
 
-      expect(next.shots).toHaveLength(8);
+      expect(next.shots).toHaveLength(MAX_SHOTS);
       expect(next.currentId).toBe('s-7');
     });
   });
@@ -629,10 +633,12 @@ describe('quickEnroll state machine', () => {
       // has current shot -> false
       expect(selectCanCapture({ ...base, currentId: 'shot-1' })).toBe(false);
 
-      // at 8 shots -> false
+      // at 15 shots -> false
       const full: QuickEnrollState = {
         active: true,
-        shots: Array.from({ length: 8 }, (_, i) => makeAcceptedShot(i + 1)),
+        shots: Array.from({ length: MAX_SHOTS }, (_, i) =>
+          makeAcceptedShot(i + 1),
+        ),
       };
       expect(selectCanCapture(full)).toBe(false);
     });
@@ -733,7 +739,7 @@ describe('quickEnroll state machine', () => {
 });
 
 describe('auto (one-trip shots)', () => {
-  const auto = (id: string): QuickEnrollAction => ({
+  const auto = (id: string, videoKeyframe = false): QuickEnrollAction => ({
     type: 'auto',
     shot: {
       id,
@@ -745,8 +751,36 @@ describe('auto (one-trip shots)', () => {
       mask: { width: 1024, height: 768, pngBase64: 'AA==' },
       bbox: [10, 20, 300, 400],
       cutoutImageId: `cut-${id}`,
+      ...(videoKeyframe && { videoKeyframe: true }),
     },
   });
+
+  it.each(['discard', 'toggle'] as const)(
+    'deletes video previews on removal and one-trip previews on %s',
+    (type) => {
+      const discard = jest.spyOn(capture, 'discardProbePhoto');
+      try {
+        const { dispatch } = useQuickEnrollStore.getState();
+        dispatch({ type: 'toggle' });
+        dispatch(auto('video', true));
+        dispatch(auto('remaining-video', true));
+        dispatch(auto('still'));
+        dispatch({ type: 'captured', ...samplePhoto });
+        expect(discard).not.toHaveBeenCalled();
+
+        dispatch({ type: 'remove', id: 'video' });
+        expect(discard.mock.calls).toEqual([['file:///video.jpg']]);
+        dispatch({ type });
+        expect(discard.mock.calls).toEqual([
+          ['file:///video.jpg'],
+          ['file:///remaining-video.jpg'],
+          ['file:///still.jpg'],
+        ]);
+      } finally {
+        discard.mockRestore();
+      }
+    },
+  );
 
   it('appends an accepted shot without touching the current one', () => {
     const state = run([{ type: 'toggle' }, auto('a'), auto('b'), auto('c')]);
@@ -768,6 +802,7 @@ describe('auto (one-trip shots)', () => {
       { type: 'toggle' },
       ...Array.from({ length: MAX_SHOTS }, (_, i) => auto(`s${i}`)),
     ]);
+    expect(selectReferences(full)).toHaveLength(15);
     expect(run([auto('extra')], full)).toBe(full);
   });
 });

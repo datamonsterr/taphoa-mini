@@ -63,13 +63,15 @@ fn sam_segments_1600px_photo_within_budget() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(2200.0);
     let mut best = f64::MAX;
-    let mut count = 0;
+    let mut segments = Vec::new();
     for _ in 0..3 {
         let t = Instant::now();
-        let segments = sam.segment(bytes).expect("segment 1600 px photo");
+        segments = sam
+            .segment_with_masks(bytes, None)
+            .expect("segment 1600 px photo");
         best = best.min(t.elapsed().as_secs_f64() * 1000.0);
-        count = segments.len();
     }
+    let count = segments.len();
     eprintln!("SAM 1600px best of 3: {best:.0} ms, {count} segments");
     assert!(
         (10..=40).contains(&count),
@@ -79,6 +81,14 @@ fn sam_segments_1600px_photo_within_budget() {
         best < budget_ms,
         "segmentation {best:.0} ms >= {budget_ms} ms"
     );
+    let photo = taphoa_recognition::crop::decode_limited(bytes)
+        .unwrap()
+        .into_rgb8();
+    for (segment, mask) in segments {
+        let mask = mask.expect("automatic SAM returns a mask for each proposal");
+        assert!(mask.as_raw().contains(&255));
+        assert!(taphoa_recognition::crop::cutout(&photo, &mask, segment.bbox, 0.08).is_some());
+    }
 }
 
 #[test]

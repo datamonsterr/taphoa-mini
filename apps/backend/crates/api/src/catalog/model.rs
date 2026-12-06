@@ -9,8 +9,7 @@ pub const NAME_MAX: usize = 120;
 pub const UNIT_MAX: usize = 20;
 pub const BARCODE_MAX: usize = 64;
 pub const CATEGORY_MAX: usize = 40;
-pub const MAX_IMAGES: usize = 8;
-pub const MAX_LEGACY_IMAGE_IDS: usize = 5;
+pub(crate) const MAX_IMAGES: usize = 15;
 pub const MIN_REFERENCES: usize = 3;
 
 pub fn path_id(id: &str) -> ApiResult<Uuid> {
@@ -97,6 +96,7 @@ pub struct CreateProductRequest {
     pub price: i64,
     pub image_ids: Option<Vec<Uuid>>,
     pub references: Option<Vec<ProductReference>>,
+    pub recognition_import_id: Option<Uuid>,
     #[serde(default)]
     pub name: Option<String>,
     pub base_unit: Option<String>,
@@ -131,7 +131,7 @@ impl CreateProductRequest {
         )
     }
 
-    pub fn validate(&self) -> ApiResult<()> {
+    pub(super) fn validate_fields(&self) -> ApiResult<()> {
         if self.price < 0 {
             return Err(ApiError::validation_failed("price must not be negative"));
         }
@@ -149,23 +149,40 @@ impl CreateProductRequest {
         if let Some(barcode) = &self.barcode {
             check_len(barcode, BARCODE_MAX, "barcode")?;
         }
+        Ok(())
+    }
+
+    pub fn validate(&self) -> ApiResult<()> {
+        self.validate_fields()?;
         match (&self.image_ids, &self.references) {
+            (ids, None) if self.recognition_import_id.is_some() => {
+                if ids.as_ref().is_some_and(|ids| ids.len() > 1) {
+                    return Err(ApiError::validation_failed(
+                        "staged enrollment supports at most one catalog image",
+                    ));
+                }
+            }
+            (_, Some(_)) if self.recognition_import_id.is_some() => {
+                return Err(reference_validation(
+                    "recognition_import_id cannot be combined with references",
+                ));
+            }
             (Some(ids), None) => {
                 let mut seen = std::collections::HashSet::new();
                 if ids.is_empty()
-                    || ids.len() > MAX_LEGACY_IMAGE_IDS
+                    || ids.len() > MAX_IMAGES
                     || !ids.iter().all(|id| seen.insert(*id))
                 {
-                    return Err(ApiError::validation_failed(
-                        "expected 1 to 5 distinct image ids",
-                    ));
+                    return Err(ApiError::validation_failed(format!(
+                        "expected 1 to {MAX_IMAGES} distinct image ids"
+                    )));
                 }
             }
             (None, Some(refs)) => {
                 if refs.len() > MAX_IMAGES {
                     return Err(ApiError::conflict(
                         "image_limit",
-                        "product supports at most 8 images",
+                        format!("product supports at most {MAX_IMAGES} images"),
                     ));
                 }
                 if refs.len() < MIN_REFERENCES {
@@ -439,8 +456,9 @@ mod tests {
         CreateProductRequest {
             id: Uuid::now_v7(),
             price,
-            image_ids: Some(vec![Uuid::now_v7(); images]),
+            image_ids: Some((0..images).map(|_| Uuid::now_v7()).collect()),
             references: None,
+            recognition_import_id: None,
             name: None,
             base_unit: None,
             cost_price: None,
@@ -453,10 +471,48 @@ mod tests {
     }
 
     #[test]
+    fn staged_import_allows_a_placeholder_or_one_catalog_photo() {
+        let mut body = json!({
+            "id": Uuid::new_v4(),
+            "price": 100,
+            "recognition_import_id": Uuid::new_v4(),
+            "image_ids": [],
+        });
+        let validate = |body: &Value| {
+            CreateProductRequest::parse(body.clone())
+                .unwrap()
+                .validate()
+        };
+        assert!(validate(&body).is_ok());
+        body.as_object_mut().unwrap().remove("image_ids");
+        assert!(validate(&body).is_ok());
+        body["image_ids"] = json!([Uuid::new_v4()]);
+        assert!(validate(&body).is_ok());
+        body["image_ids"] = json!([Uuid::new_v4(), Uuid::new_v4()]);
+        assert!(validate(&body).is_err());
+        body.as_object_mut().unwrap().remove("image_ids");
+        body["references"] = json!(
+            (0..3)
+                .map(|_| json!({
+                    "image_id": Uuid::new_v4(),
+                    "cutout_image_id": Uuid::new_v4(),
+                    "bbox": [0.0, 0.0, 1.0, 1.0],
+                }))
+                .collect::<Vec<_>>()
+        );
+        assert!(validate(&body).is_err());
+    }
+
+    #[test]
     fn create_validation_rejects_price_images_and_units() {
         assert!(create(-1, 1).validate().is_err());
         assert!(create(1, 0).validate().is_err());
-        assert!(create(1, 6).validate().is_err());
+        assert!(create(1, 15).validate().is_ok());
+        assert!(create(1, 16).validate().is_err());
+        let mut duplicate = create(1, 1);
+        let ids = duplicate.image_ids.as_mut().unwrap();
+        ids.push(ids[0]);
+        assert!(duplicate.validate().is_err());
         let mut request = create(1, 1);
         request.units = Some(vec![ProductUnitInput {
             id: Uuid::now_v7(),

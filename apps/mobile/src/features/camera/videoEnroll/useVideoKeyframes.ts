@@ -135,7 +135,7 @@ export function useVideoKeyframes(cameraRef: RefObject<PictureTaker | null>) {
 
       const { requestId, box } = takeKeyframe;
       const frameSize = run.frameSize;
-      void takePhoto(cameraRef.current).then(
+      void takePhoto(cameraRef.current, { shutterSound: false }).then(
         (photo) => {
           if (session.current !== run) {
             discardProbePhoto(photo.uri);

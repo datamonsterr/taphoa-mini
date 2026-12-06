@@ -11,8 +11,13 @@ export type Role = Schemas['Role'];
 export type Invite = Schemas['Invite'];
 export type Image = Schemas['Image'];
 export type ImagePurpose = Schemas['ImagePurpose'];
-export type Scan = Schemas['Scan'];
-export type Detection = Schemas['Detection'];
+export type Scan = Omit<Schemas['Scan'], 'detections'> & {
+  detections: Detection[];
+};
+export type Detection = Schemas['Detection'] & {
+  mask?: Schemas['Detection']['mask'] | null;
+  proposal_id?: string | null;
+};
 export type Candidate = Schemas['Candidate'];
 export type Category = Schemas['Category'];
 export type Product = Schemas['Product'];

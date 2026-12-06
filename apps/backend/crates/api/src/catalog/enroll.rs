@@ -17,6 +17,15 @@ pub(crate) struct DuplicateHit {
     pub similarity: f64,
 }
 
+pub(crate) async fn has_duplicate_candidates(state: &AppState, store_id: Uuid) -> ApiResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM products WHERE store_id=$1 AND NOT archived)",
+    )
+    .bind(store_id)
+    .fetch_one(pool(state)?)
+    .await?)
+}
+
 pub(crate) async fn resolve_images(
     state: &AppState,
     store_id: Uuid,
@@ -92,6 +101,29 @@ pub(crate) async fn embed_reference(
             bbox,
         ),
     };
+    embed_with_crop(state, embedder, bytes, crop_bbox.map(CropBox::Pixels)).await
+}
+
+pub(crate) async fn embed_staged_frame(
+    state: &AppState,
+    embedder: ModelLease<dyn Embedder>,
+    bytes: Vec<u8>,
+    bbox: [f32; 4],
+) -> ApiResult<Vec<f32>> {
+    embed_with_crop(state, embedder, bytes, Some(CropBox::Normalized(bbox))).await
+}
+
+enum CropBox {
+    Pixels([f32; 4]),
+    Normalized([f32; 4]),
+}
+
+async fn embed_with_crop(
+    state: &AppState,
+    embedder: ModelLease<dyn Embedder>,
+    bytes: Vec<u8>,
+    bbox: Option<CropBox>,
+) -> ApiResult<Vec<f32>> {
     let permit = state
         .inference_slots
         .clone()
@@ -100,8 +132,15 @@ pub(crate) async fn embed_reference(
         .map_err(|_| ApiError::internal())?;
     let _permit = permit;
     crate::inference::spawn_blocking(move || {
-        let input = if let Some(bbox) = crop_bbox {
+        let input = if let Some(bbox) = bbox {
             let decoded = crop::decode_limited(&bytes).map_err(EmbedError::InvalidImage)?;
+            let bbox = match bbox {
+                CropBox::Pixels(bbox) => bbox,
+                CropBox::Normalized([x, y, w, h]) => {
+                    let (width, height) = (decoded.width() as f32, decoded.height() as f32);
+                    [x * width, y * height, w * width, h * height]
+                }
+            };
             let image = crop::crop_with_padding(
                 &decoded.into_rgb8(),
                 bbox,
@@ -227,11 +266,11 @@ pub(crate) async fn duplicate_hits(
     state: &AppState,
     store_id: Uuid,
     model_name: &str,
-    vectors: &[(Uuid, Vec<f32>)],
+    vectors: &[&[f32]],
 ) -> ApiResult<Vec<DuplicateHit>> {
     let duplicate_threshold = state.recognition.duplicate_threshold;
     let mut best: Vec<DuplicateHit> = Vec::new();
-    for (_, vector) in vectors {
+    for vector in vectors {
         let hits = match &state.vector_index {
             Some(index) => {
                 search_index(

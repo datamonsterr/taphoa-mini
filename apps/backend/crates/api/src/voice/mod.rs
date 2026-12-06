@@ -20,6 +20,7 @@ pub mod service;
 pub mod speech;
 pub mod telemetry;
 pub mod text;
+pub mod tts;
 
 use crate::{ApiError, ApiResult, AppState, auth::Actor, error::ValidJson, multipart_error};
 use axum::{
@@ -42,6 +43,8 @@ pub struct VoiceState {
     pub config: Arc<VoiceConfig>,
     pub model: Option<Arc<dyn VoiceModel>>,
     pub hints: Arc<hint::HintCache>,
+    pub tts: Option<Arc<dyn tts::TtsProvider>>,
+    pub tts_cache: Arc<tts::TtsCache>,
 }
 impl Default for VoiceState {
     fn default() -> Self {
@@ -49,6 +52,8 @@ impl Default for VoiceState {
             config: Arc::new(VoiceConfig::default()),
             model: None,
             hints: Arc::default(),
+            tts: None,
+            tts_cache: Arc::default(),
         }
     }
 }
@@ -80,6 +85,7 @@ pub fn router(config: &VoiceConfig) -> Router<AppState> {
             "/v1/voice/utterances/{utterance_id}/outcome",
             post(post_outcome),
         )
+        .route("/v1/voice/tts", post(tts::create_tts))
 }
 
 fn bad(message: &'static str) -> ApiError {

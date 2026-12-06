@@ -38,6 +38,6 @@ appId: com.datamonsterr.taphoamini
 # Enter submits the form (the display-name field's onSubmitEditing).
 - pressKey: Enter
 - extendedWaitUntil:
-    visible: 'Chụp'
+    visible: '(Chụp để quét|Bắt đầu quét trực tiếp)'
     timeout: 60000
 - assertVisible: 'Giỏ hàng trống'

@@ -1,7 +1,7 @@
 appId: com.datamonsterr.taphoamini
 ---
 # The emulator's virtual camera cannot display a barcode. Exercise the real typed field,
-# persistence, and editing here; barcode.spec.ts decodes a fixture with the web camera.
+# persistence, and editing here.
 - runFlow: subflows/launch.yaml
 - runFlow: subflows/sign-in.yaml
 - runFlow:
@@ -9,30 +9,18 @@ appId: com.datamonsterr.taphoamini
     env:
       STORE_NAME: 'Tap hoa Barcode'
       OWNER_NAME: 'Co Ba'
-- tapOn: 'Chụp'
+- runFlow:
+    file: subflows/enroll-product.yaml
+    env:
+      PRODUCT_NAME: 'Hang ma vach'
+      BARCODE: '4006381333931'
+- swipe:
+    start: '50%,48%'
+    end: '50%,16%'
 - extendedWaitUntil:
-    visible: 'Chưa có trong kho, nhập giá'
-    timeout: 30000
-- tapOn: 'Chưa có trong kho, nhập giá'
-- extendedWaitUntil:
-    visible: '1/5'
+    visible: 'Hang ma vach, 15.000đ'
     timeout: 20000
-- tapOn: 'Mã vạch (không bắt buộc)'
-- inputText: '4006381333931'
-- pressKey: Enter
-- takeScreenshot: barcode-01-enroll
-- tapOn: '1'
-- tapOn: '5'
-- tapOn: '000'
-- tapOn: 'Lưu vào kho và thêm vào giỏ'
-- extendedWaitUntil:
-    visible: 'Giỏ hàng: 1 món, 15.000đ'
-    timeout: 30000
-- tapOn: 'Vuốt lên: cửa hàng'
-- extendedWaitUntil:
-    visible: '.*15.000đ'
-    timeout: 20000
-- tapOn: '.*15.000đ'
+- tapOn: 'Hang ma vach, 15.000đ'
 - extendedWaitUntil:
     visible: 'Mã vạch · 4006381333931'
     timeout: 20000

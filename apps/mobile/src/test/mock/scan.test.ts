@@ -2,7 +2,7 @@ import { createMockFetch } from './fetch';
 import { resetMockDb, getMockDb } from './db';
 import { getMockScenario, setMockScenario } from './scenario';
 import { PRODUCT_IDS } from './fixtures';
-import type { Scan } from '@/lib/api/types';
+import type { Detection, Scan } from '@/lib/api/types';
 
 const mockFetch = createMockFetch();
 
@@ -126,4 +126,19 @@ test('ambiguous candidates are close in similarity', async () => {
 test('the scan is stored in the DB', async () => {
   const result = await scan({ mode: 'single' });
   expect(getMockDb().scans.get(result.id)).toEqual(result);
+});
+
+test('detections expose optional image-sized PNG masks', async () => {
+  const result = await scan({ mode: 'single' });
+  const detection = result.detections[0]!;
+  const mask: Detection['mask'] = detection.mask;
+
+  expect(mask).toEqual({
+    width: 192,
+    height: 256,
+    png_base64: expect.any(String),
+  });
+  expect(Buffer.from(mask!.png_base64, 'base64').subarray(0, 8)).toEqual(
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+  );
 });

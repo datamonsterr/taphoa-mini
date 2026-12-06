@@ -6,9 +6,9 @@ name: Android APK
 # The APK is signed with the Expo template's debug keystore, so it does not upgrade an EAS-built
 # install: uninstall that app first.
 # Each build gets versionCode = run number (newer builds install over older ones) and a version
-# name like 1.0.0-test.42+e502744. Test builds are also published as a GitHub prerelease
-# (tag apk-test-<run>) with the APK attached, so a phone downloads it without a GitHub login.
-# Production builds stay workflow artifacts and are never published.
+# name like 1.0.0-test.42+e502744. Both test and production builds are published as GitHub
+# releases (tag apk-<backend>-<run>) with the APK and an install QR attached, so a phone
+# downloads them without a GitHub login: test as a prerelease, production as a normal release.
 
 on:
   workflow_dispatch:
@@ -37,7 +37,7 @@ jobs:
     runs-on: ${{ vars.CI_ANDROID_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 30
     permissions:
-      # gh release create for test builds.
+      # gh release create for published builds.
       contents: write
     steps:
       - uses: actions/checkout@v7
@@ -66,7 +66,7 @@ jobs:
           echo "## Android test build: $BACKEND backend" >> "$GITHUB_STEP_SUMMARY"
           if [ "$BACKEND" = production ]; then
             echo "This APK uses production data. Create a separate test store there." >> "$GITHUB_STEP_SUMMARY"
-            echo "Download the taphoa-mini-production-apk artifact from this run." >> "$GITHUB_STEP_SUMMARY"
+            echo "The production APK is published as a GitHub release on this run." >> "$GITHUB_STEP_SUMMARY"
           fi
 
       # Same URLs as the preview and production profiles in apps/mobile/eas.json.
@@ -75,10 +75,18 @@ jobs:
           BACKEND: ${{ inputs.backend }}
         run: |
           if [ "$BACKEND" = production ]; then
-            echo "EXPO_PUBLIC_API_URL=https://backend-production-5f5c.up.railway.app" >> "$GITHUB_ENV"
-            echo "EXPO_PUBLIC_ENVIRONMENT=production" >> "$GITHUB_ENV"
+            # Same flags as the production profile in apps/mobile/eas.json.
+            {
+              echo "EXPO_PUBLIC_API_URL=https://backend-production-5f5c.up.railway.app"
+              echo "EXPO_PUBLIC_ENVIRONMENT=production"
+              echo "EXPO_PUBLIC_NATIVE_CAMERA=1"
+              echo "EXPO_PUBLIC_ONE_TRIP_ENROLL=1"
+              echo "EXPO_PUBLIC_VIDEO_ENROLL=1"
+              echo "EXPO_PUBLIC_LIVE_CAMERA=1"
+            } >> "$GITHUB_ENV"
+            echo "Flags on: EXPO_PUBLIC_NATIVE_CAMERA=1, EXPO_PUBLIC_ONE_TRIP_ENROLL=1, EXPO_PUBLIC_VIDEO_ENROLL=1, EXPO_PUBLIC_LIVE_CAMERA=1" >> "$GITHUB_STEP_SUMMARY"
           else
-            # Test builds only; production keeps the three flags unset. Same flags as the test profile in apps/mobile/eas.json.
+            # Same flags as the test profile in apps/mobile/eas.json.
             {
               echo "EXPO_PUBLIC_API_URL=https://backend-test-70c2.up.railway.app"
               echo "EXPO_PUBLIC_ENVIRONMENT=test"
@@ -139,19 +147,38 @@ jobs:
           compression-level: 0
 
       # The QR encodes the APK's direct download URL: scan it with the phone camera to install.
-      - name: Publish test prerelease
-        if: inputs.backend == 'test'
+      - name: Publish APK release
         env:
           GH_TOKEN: ${{ github.token }}
+          BACKEND: ${{ inputs.backend }}
           RUN_NUMBER: ${{ github.run_number }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           RELEASES: ${{ github.server_url }}/${{ github.repository }}/releases/download
         run: |
           GITHUB_SHA=$(git rev-parse HEAD)
-          tag="apk-test-${RUN_NUMBER}"
+          tag="apk-${BACKEND}-${RUN_NUMBER}"
           apk_url="${RELEASES}/${tag}/${APK_NAME}"
           # Outside the pnpm workspace, so npm resolves the pinned package on its own.
           (cd "$RUNNER_TEMP" && npm exec --yes --package=qrcode@1.5.4 -- qrcode --width 480 --output "$GITHUB_WORKSPACE/dist/install-qr.png" "$apk_url")
+          if [ "$BACKEND" = production ]; then
+          cat > dist/notes.md <<NOTES
+          Release APK built from ${GITHUB_SHA::7} against the Railway production backend (versionCode ${RUN_NUMBER}).
+
+          **Backend:** ${EXPO_PUBLIC_API_URL} (permanent production URL).
+
+          **Install:** scan with the phone camera, or open [${APK_NAME}](${apk_url}) on the phone.
+
+          ![Install QR](${RELEASES}/${tag}/install-qr.png)
+
+          Open the [health check](${EXPO_PUBLIC_API_URL}/healthz) and wait for HTTP 200 before signing in.
+
+          Flags on: EXPO_PUBLIC_NATIVE_CAMERA=1, EXPO_PUBLIC_ONE_TRIP_ENROLL=1, EXPO_PUBLIC_VIDEO_ENROLL=1, EXPO_PUBLIC_LIVE_CAMERA=1.
+
+          Signed with the debug keystore: uninstall an EAS-built app before installing. Builds from this workflow install over each other.
+
+          Build log: ${RUN_URL}
+          NOTES
+          else
           cat > dist/notes.md <<NOTES
           Release APK built from ${GITHUB_SHA::7} against the Railway test backend (versionCode ${RUN_NUMBER}).
 
@@ -163,17 +190,32 @@ jobs:
 
           Signed with the debug keystore: uninstall an EAS-built app before installing. Builds from this workflow install over each other.
 
+          ### Before you sign in
+
+          The Railway test backend only runs during a temporary [Real-device test backend](https://github.com/datamonsterr/taphoa-mini/actions/workflows/test-hold.yml) hold.
+          Open the [health check](${EXPO_PUBLIC_API_URL}/healthz) and wait for HTTP 200 before signing in.
+
+          If the health check returns HTTP 404 "Application not found", no hold is running. Start one from the workflow linked above with \`ref\` set to \`main\` and \`build_apk\` set to \`false\`.
+
           Build log: ${RUN_URL}
           NOTES
+          fi
           sed -i 's/^          //' dist/notes.md
+          if [ "$BACKEND" = test ]; then
+            release_args=(--prerelease)
+            release_kind="Prerelease"
+          else
+            release_args=()
+            release_kind="Release"
+          fi
           gh release create "$tag" "dist/${APK_NAME}" dist/install-qr.png \
-            --prerelease --target "$GITHUB_SHA" \
-            --title "Android test APK ${APP_VERSION_NAME}" \
+            "${release_args[@]}" --target "$GITHUB_SHA" \
+            --title "Android ${BACKEND} APK ${APP_VERSION_NAME}" \
             --notes-file dist/notes.md
           release_url="$(gh release view "$tag" --json url -q .url)"
-          echo "::notice title=Prerelease::${release_url}"
+          echo "::notice title=${release_kind}::${release_url}"
           {
-            echo "## Android test APK ${APP_VERSION_NAME}"
+            echo "## Android ${BACKEND} APK ${APP_VERSION_NAME}"
             echo "[Release page](${release_url}) · [Direct APK](${apk_url})"
             echo
             echo "![Install QR](${RELEASES}/${tag}/install-qr.png)"

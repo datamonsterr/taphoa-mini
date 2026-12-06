@@ -20,7 +20,14 @@
     "production": {
       "env": {
         "EXPO_PUBLIC_API_URL": "https://backend-production-5f5c.up.railway.app",
-        "EXPO_PUBLIC_ENVIRONMENT": "production"
+        "EXPO_PUBLIC_ENVIRONMENT": "production",
+        "EXPO_PUBLIC_NATIVE_CAMERA": "1",
+        "EXPO_PUBLIC_ONE_TRIP_ENROLL": "1",
+        "EXPO_PUBLIC_VIDEO_ENROLL": "1",
+        "EXPO_PUBLIC_LIVE_CAMERA": "1"
+      },
+      "android": {
+        "buildType": "app-bundle"
       }
     },
     "e2e": {

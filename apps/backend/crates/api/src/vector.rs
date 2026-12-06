@@ -6,7 +6,7 @@ pub const VOTES_PER_PRODUCT: usize = 3;
 pub const DEFAULT_EMBED_KNN: usize = 20;
 pub const KNN_OVERFETCH: usize = 8;
 pub const KNN_OVERFETCH_FLOOR: usize = 32;
-pub const MAX_PRODUCT_REFERENCE_VECTORS: usize = 8 * 2 * 7;
+pub const MAX_PRODUCT_REFERENCE_VECTORS: usize = crate::catalog::model::MAX_IMAGES * 2 * 7;
 
 pub fn embed_knn() -> usize {
     std::env::var("EMBED_KNN")
@@ -98,6 +98,11 @@ pub struct VectorHit {
     pub product_id: Uuid,
     pub similarity: f32,
 }
+pub struct ScanSearch {
+    pub(crate) hits: Vec<Vec<VectorHit>>,
+    pub(crate) catalog: crate::recognition::service::ScanCatalog,
+}
+
 #[async_trait]
 pub trait VectorIndex: Send + Sync {
     async fn upsert(
@@ -130,6 +135,23 @@ pub trait VectorIndex: Send + Sync {
             hits.push(self.search(store_id, model, embedding, limit).await?);
         }
         Ok(hits)
+    }
+    /// Postgres can retrieve the candidates, their metadata and the policy snapshot together.
+    async fn search_for_scan(
+        &self,
+        pool: &sqlx::PgPool,
+        store_id: Uuid,
+        model: &str,
+        embeddings: &[&[f32]],
+        limit: usize,
+    ) -> anyhow::Result<ScanSearch> {
+        let hits = self
+            .search_batch(store_id, model, embeddings, limit)
+            .await?;
+        let product_ids = hits.iter().flatten().map(|hit| hit.product_id).collect();
+        let catalog =
+            crate::recognition::service::scan_catalog(pool, store_id, model, product_ids).await?;
+        Ok(ScanSearch { hits, catalog })
     }
     async fn remove_product(&self, store_id: Uuid, product_id: Uuid) -> anyhow::Result<()>;
 }
@@ -363,7 +385,7 @@ mod tests {
     #[test]
     fn overfetch_reserves_capacity_for_distinct_augmented_products() {
         let (fetch, votes) = search_limits(5, DEFAULT_EMBED_KNN);
-        assert!(fetch >= 5 * 112);
+        assert!(fetch >= 5 * 210);
         assert_eq!(votes, 20);
         assert_eq!(search_limits(10, 7).1, 30);
     }

@@ -15,9 +15,11 @@ import {
   hydrate,
   openCamera,
   openShop,
+  payPill,
   seedTradingDay,
   signInAs,
   signInScreen,
+  shutter,
   test as base,
   TEST_CODE,
   typeAmount,
@@ -712,15 +714,16 @@ test.describe('#180 camera scan', () => {
       // the first scan hangs; the retry goes through to the real backend
       return calls === 1 ? undefined : route.continue();
     });
-    await button(page, 'Chụp').click();
-    await expect(byId(page, 'scan-busy')).toBeVisible();
+    await shutter(page).click();
+    await expect(page.getByText('Đang nhận diện…')).toBeVisible();
     await expect(
       page.getByText('Mạng chậm, chưa nhận diện được. Thử lại.'),
     ).toBeVisible({ timeout: 30_000 });
-    await expect(byId(page, 'scan-busy')).toHaveCount(0);
+    await expect(page.getByText('Đang nhận diện…')).toHaveCount(0);
     await shot(page, testInfo, 'issue-180-scan-timeout');
-    await expect(button(page, 'Thử lại')).toBeVisible();
-    await expect(button(page, 'Chụp lại')).toBeEnabled();
+    await expect(shutter(page)).toBeEnabled();
+    await shutter(page).click();
+    await expect.poll(() => calls).toBe(2);
   });
 
   test('a scan with no network says so and offers a retry', async ({
@@ -728,11 +731,11 @@ test.describe('#180 camera scan', () => {
   }, testInfo) => {
     await openCamera(page);
     await goOffline(page);
-    await button(page, 'Chụp').click();
+    await shutter(page).click();
     await expect(
       page.getByText('Không có mạng. Kiểm tra kết nối rồi thử lại.'),
     ).toBeVisible();
-    await expect(button(page, 'Thử lại')).toBeVisible();
+    await expect(shutter(page)).toBeEnabled();
     await shot(page, testInfo, 'issue-180-scan-offline');
   });
 });
@@ -740,7 +743,7 @@ test.describe('#180 camera scan', () => {
 // ---- #182 ambiguous scan look -----------------------------------------------------------
 
 test.describe('#182 ambiguous match', () => {
-  test('draws the low-match look and keeps the pill inside the viewfinder', async ({
+  test('asks the seller to choose an ambiguous candidate before adding', async ({
     page,
   }, testInfo) => {
     await openCamera(page);
@@ -756,7 +759,7 @@ test.describe('#182 ambiguous match', () => {
         json: {
           id: uuid7(),
           image: { id: uuid7(), url: 'https://example.test/x.jpg' },
-          mode: 'single',
+          mode: 'multi',
           purpose: 'checkout',
           pipeline: { segmenter: 'sam', embedder: 'dino' },
           detections: [
@@ -775,18 +778,15 @@ test.describe('#182 ambiguous match', () => {
         },
       }),
     );
-    await button(page, 'Chụp').click();
-    const badge = byId(page, 'confidence-badge');
-    await expect(badge).toBeVisible();
-    await expect(byId(page, 'box-frame')).toBeVisible();
-    const finder = (await byId(page, 'viewfinder').boundingBox())!;
-    const pill = (await page
-      .getByRole('button', { name: /xem món khác/ })
-      .boundingBox())!;
-    expect(pill.y + pill.height).toBeLessThanOrEqual(
-      finder.y + finder.height - 8,
+    await shutter(page).click();
+    const cart = byId(page, 'live-camera-cart');
+    await expect(cart.getByText('Chọn sản phẩm để thêm')).toBeVisible();
+    await expect(payPill(page)).toHaveCount(0);
+    await expect(button(cart, 'Thêm Sản phẩm a, 15.000đ')).toBeVisible();
+    await button(cart, 'Thêm Sản phẩm b, 12.000đ').click();
+    await expect(payPill(page)).toHaveAccessibleName(
+      'Thanh toán, 1 món, 12.000đ',
     );
-    await expect(page.getByText('?', { exact: true })).toBeVisible();
     await shot(page, testInfo, 'issue-182-ambiguous');
   });
 });

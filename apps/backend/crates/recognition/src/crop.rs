@@ -66,25 +66,33 @@ pub const CUTOUT_BACKGROUND: image::Rgb<u8> = image::Rgb([128, 128, 128]);
 ///
 /// `mask` may be lower resolution than the photo as long as it covers the whole frame with the
 /// same aspect ratio; it is sampled nearest-neighbour over the crop region and thresholded at
-/// 128. Pixels outside the mask become [`CUTOUT_BACKGROUND`]; the rest keep their colour.
+/// 128 (1 for legacy automatic SAM bitmaps). Pixels outside the mask become
+/// [`CUTOUT_BACKGROUND`]; the rest keep their colour.
 pub fn cutout(image: &RgbImage, mask: &GrayImage, bbox: [f32; 4], pad: f32) -> Option<RgbImage> {
     if mask.width() == 0 || mask.height() == 0 {
         return None;
     }
     let (x, y, width, height) = padded_box(image, bbox, pad)?;
-    let mut out = image::imageops::crop_imm(image, x, y, width, height).to_image();
+    let threshold = if mask.as_raw().iter().all(|&value| value <= 1) {
+        1
+    } else {
+        128
+    };
+    let mut out = RgbImage::from_pixel(width, height, CUTOUT_BACKGROUND);
     let scale_x = f64::from(mask.width()) / f64::from(image.width());
     let scale_y = f64::from(mask.height()) / f64::from(image.height());
     let last_x = mask.width() - 1;
     let last_y = mask.height() - 1;
+    let mut has_foreground = false;
     for (dx, dy, pixel) in out.enumerate_pixels_mut() {
-        let mx = (f64::from(x + dx) * scale_x).floor() as u32;
-        let my = (f64::from(y + dy) * scale_y).floor() as u32;
-        if mask.get_pixel(mx.min(last_x), my.min(last_y))[0] < 128 {
-            *pixel = CUTOUT_BACKGROUND;
+        let mx = ((f64::from(x + dx) + 0.5) * scale_x).floor() as u32;
+        let my = ((f64::from(y + dy) + 0.5) * scale_y).floor() as u32;
+        if mask.get_pixel(mx.min(last_x), my.min(last_y))[0] >= threshold {
+            *pixel = *image.get_pixel(x + dx, y + dy);
+            has_foreground = true;
         }
     }
-    Some(out)
+    has_foreground.then_some(out)
 }
 
 /// Exact square resize used for both local tensors and remote RGB transport.
@@ -299,15 +307,16 @@ mod tests {
     #[test]
     fn cutout_upscales_low_resolution_mask() {
         let image = RgbImage::from_pixel(16, 16, image::Rgb([200, 100, 50]));
-        let mut mask = image::GrayImage::new(4, 4);
-        for (x, _y, pixel) in mask.enumerate_pixels_mut() {
-            *pixel = image::Luma([if x < 2 { 255 } else { 0 }]);
+        for foreground in [1, 255] {
+            let mask = image::GrayImage::from_fn(4, 4, |x, _| {
+                image::Luma([if x < 2 { foreground } else { 0 }])
+            });
+            let cut = cutout(&image, &mask, [0., 0., 16., 16.], 0.0).unwrap();
+            assert_eq!(*cut.get_pixel(0, 0), image::Rgb([200, 100, 50]));
+            assert_eq!(*cut.get_pixel(7, 15), image::Rgb([200, 100, 50]));
+            assert_eq!(*cut.get_pixel(8, 0), CUTOUT_BACKGROUND);
+            assert_eq!(*cut.get_pixel(15, 15), CUTOUT_BACKGROUND);
         }
-        let cut = cutout(&image, &mask, [0., 0., 16., 16.], 0.0).unwrap();
-        assert_eq!(*cut.get_pixel(0, 0), image::Rgb([200, 100, 50]));
-        assert_eq!(*cut.get_pixel(7, 15), image::Rgb([200, 100, 50]));
-        assert_eq!(*cut.get_pixel(8, 0), CUTOUT_BACKGROUND);
-        assert_eq!(*cut.get_pixel(15, 15), CUTOUT_BACKGROUND);
     }
 
     #[test]

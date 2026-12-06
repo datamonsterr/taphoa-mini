@@ -11,17 +11,23 @@ use taphoa_api::{
         config::{AssistantConfig, ModelProvider},
         digest::job::{self as digest_job, DigestJobConfig},
         model::{
+            ChatModel,
             openrouter::{OpenRouterChat, OpenRouterConfig},
             rules::RuleModel,
+            zai::{ZaiChat, ZaiConfig},
         },
     },
     catalog::index_jobs::{WorkerConfig, spawn as spawn_index_worker},
     config::Config,
     events,
-    recognition::classify::RecognitionConfig,
+    recognition::{classify::RecognitionConfig, fitter::Fitter},
     retention, router,
-    storage::{S3Store, StorageConfig},
+    storage::{S3Store, StorageConfig, TempStorageConfig},
     vector::VectorIndex,
+    voice::{
+        config::TtsProviderKind,
+        tts::{ElevenLabsTts, ScriptedTts},
+    },
 };
 
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -55,11 +61,29 @@ async fn run() -> anyhow::Result<()> {
     result
 }
 
+fn build_assistant_model(
+    provider: ModelProvider,
+    get: impl Fn(&str) -> Option<String>,
+) -> anyhow::Result<Option<Arc<dyn ChatModel>>> {
+    match provider {
+        ModelProvider::OpenRouter => Ok(OpenRouterConfig::from_lookup(get)?
+            .map(OpenRouterChat::new)
+            .transpose()?
+            .map(|client| Arc::new(client) as Arc<dyn ChatModel>)),
+        ModelProvider::Zai => Ok(Some(Arc::new(ZaiChat::new(ZaiConfig::from_lookup(get)?)?))),
+        ModelProvider::Scripted => Ok(Some(Arc::new(RuleModel))),
+    }
+}
+
 async fn serve(analytics: Option<Arc<PostHogAnalytics>>) -> anyhow::Result<()> {
     let assistant_config = AssistantConfig::from_env()?;
+    let assistant_model = build_assistant_model(assistant_config.model_provider, |name| {
+        std::env::var(name).ok()
+    })?;
     let digest_config = DigestJobConfig::from_env()?;
     let config = Config::from_env()?;
     let storage_config = StorageConfig::from_env()?;
+    let temp_storage_config = TempStorageConfig::from_env(storage_config.as_ref())?;
     let mut state = AppState::connect_with_config(&config, None).await?;
     state.models = taphoa_api::models::LazyModels::from_config(&config)?;
     state.remote_models =
@@ -76,15 +100,9 @@ async fn serve(analytics: Option<Arc<PostHogAnalytics>>) -> anyhow::Result<()> {
         .transpose()?
         .map(|client| Arc::new(client) as Arc<dyn taphoa_api::decisions::DecisionClient>);
     state.assistant.config = Arc::new(assistant_config);
-    if state.assistant.config.model_provider == ModelProvider::OpenRouter {
-        state.assistant.model = OpenRouterConfig::from_env()?
-            .map(OpenRouterChat::new)
-            .transpose()?
-            .map(|client| Arc::new(client) as Arc<dyn taphoa_api::assistant::model::ChatModel>);
-    }
+    state.assistant.model = assistant_model;
     if state.assistant.config.model_provider == ModelProvider::Scripted {
         tracing::warn!("assistant uses the scripted provider for local/e2e runs");
-        state.assistant.model = Some(Arc::new(RuleModel));
     }
     let voice_config = taphoa_api::voice::VoiceConfig::from_env()?;
     match voice_config.provider {
@@ -105,6 +123,22 @@ async fn serve(analytics: Option<Arc<PostHogAnalytics>>) -> anyhow::Result<()> {
             state.voice.model = Some(Arc::new(taphoa_api::voice::scripted::MarkerVoiceModel));
         }
     }
+    state.voice.tts = match (voice_config.tts.provider, &voice_config.tts.api_key) {
+        (TtsProviderKind::Scripted, _) => {
+            tracing::warn!("voice TTS uses the scripted provider for local/e2e runs");
+            Some(Arc::new(ScriptedTts))
+        }
+        (TtsProviderKind::ElevenLabs, Some(api_key)) => Some(Arc::new(ElevenLabsTts::new(
+            api_key.clone(),
+            Duration::from_millis(voice_config.tts.timeout_ms),
+        )?)),
+        (TtsProviderKind::ElevenLabs, None) => {
+            tracing::info!(
+                "voice TTS has no API key and will signal device fallback on cache misses"
+            );
+            None
+        }
+    };
     state.voice.config = Arc::new(voice_config);
     state.recognition = RecognitionConfig::from_env()?;
     state.vector_index = state.postgres.clone().map(|pool| {
@@ -118,6 +152,13 @@ async fn serve(analytics: Option<Arc<PostHogAnalytics>>) -> anyhow::Result<()> {
         }
         state.image_url_ttl = config.url_ttl;
         state.storage = Some(Arc::new(storage));
+    }
+    if let Some(config) = temp_storage_config {
+        let storage = config.new_store().await;
+        if config.create_bucket() {
+            storage.ensure_bucket().await?;
+        }
+        state.temp_storage = Some(Arc::new(storage));
     }
     // Real adapters arrive with the recognition epic; EMBEDDER=mock is for local/e2e only.
     if std::env::var("EMBEDDER").as_deref() == Ok("mock") {
@@ -165,6 +206,9 @@ async fn serve(analytics: Option<Arc<PostHogAnalytics>>) -> anyhow::Result<()> {
                 shutdown_rx.clone(),
             ));
         }
+        if let Some(fitter) = Fitter::new(&state, WorkerConfig::default()) {
+            background.push(fitter.spawn(shutdown_rx.clone()));
+        }
         // Spawn the index-job worker only when all required dependencies are present.
         if let (Some(embedder), Some(storage)) = (state.embedding_holder(), state.storage.clone()) {
             background.push(spawn_index_worker(
@@ -174,6 +218,7 @@ async fn serve(analytics: Option<Arc<PostHogAnalytics>>) -> anyhow::Result<()> {
                 state.inference_slots.clone(),
                 shutdown_rx,
                 WorkerConfig::default(),
+                state.clone(),
             ));
         }
     }
@@ -261,6 +306,50 @@ async fn shutdown() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn assistant_wiring_builds_the_selected_provider() {
+        let error = build_assistant_model(ModelProvider::Zai, |_| None)
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("ZAI_API_KEY"));
+        let zai = build_assistant_model(ModelProvider::Zai, |name| {
+            (name == "ZAI_API_KEY").then(|| "fixture-key".into())
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(zai.server_address(), "api.z.ai");
+
+        assert!(
+            build_assistant_model(ModelProvider::OpenRouter, |_| None)
+                .unwrap()
+                .is_none()
+        );
+        let openrouter = build_assistant_model(ModelProvider::OpenRouter, |name| {
+            (name == "OPENROUTER_API_KEY").then(|| "fixture-key".into())
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(openrouter.server_address(), "openrouter.ai");
+
+        let scripted = build_assistant_model(ModelProvider::Scripted, |_| None)
+            .unwrap()
+            .unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let request = taphoa_api::assistant::model::ChatRequest {
+            model: "ignored".into(),
+            messages: vec![taphoa_api::assistant::model::ChatMessage::user("hello")],
+            tools: Vec::new(),
+            max_tokens: 100,
+            reasoning_effort: None,
+            tool_choice: None,
+        };
+        assert_eq!(
+            scripted.chat(&request, &tx).await.unwrap().model,
+            "scripted"
+        );
+    }
+
     #[tokio::test]
     async fn drain_is_bounded_and_preserves_completed_results() {
         assert_eq!(

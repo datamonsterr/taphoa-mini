@@ -7,9 +7,9 @@ type ModeState = {
   setMode: (mode: CaptureMode) => void;
 };
 
-/** Mode toggle choice (one / many); outlives the screen so it survives navigation. */
+/** Capture mode survives navigation. */
 export const useCaptureModeStore = create<ModeState>()((set) => ({
-  mode: 'one',
+  mode: 'many',
   setMode: (mode) => set({ mode }),
 }));
 

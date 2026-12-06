@@ -1,18 +1,25 @@
 import { act, fireEvent, screen, waitFor } from '@testing-library/react-native';
 
-import { Alert } from 'react-native';
+import { useRef, useState } from 'react';
+import { Alert, Button, Text } from 'react-native';
 
-import { setApiTransport } from '@/lib/api';
-import { createMockFetch, getMockDb, resetMockDb } from '@/test/mock';
+import { setApiTransport, useUploadImage } from '@/lib/api';
+import * as asyncImportQueue from '@/features/enroll/asyncImportQueue';
+import { createMockFetch, resetMockDb } from '@/test/mock';
 import { renderWithProviders } from '@/test/render';
 
-import { CameraScreen } from './CameraScreen';
+import type { PictureTaker } from './capture';
+import { QuickEnrollLayer } from './QuickEnrollLayer';
 import {
   initialQuickEnroll,
+  selectCanAdd,
+  selectCanCapture,
+  selectCurrent,
   selectReferences,
   useQuickEnrollStore,
 } from './quickEnroll';
 import { uploadPartsAsBlobs } from './testing';
+import { useQuickCapture } from './useQuickCapture';
 
 jest.mock('expo-router', () => ({
   useRouter: () => ({ push: jest.fn() }),
@@ -28,12 +35,77 @@ beforeEach(() => {
 });
 afterEach(() => jest.restoreAllMocks());
 
-async function start() {
-  await renderWithProviders(<CameraScreen />);
-  await fireEvent.press(screen.getByLabelText('Thêm vào kho với giá'));
+function Enrollment() {
+  const store = useQuickEnrollStore();
+  const current = selectCurrent(store);
+  const [formOpen, setFormOpen] = useState(false);
+  const [notice, setNotice] = useState('');
+  const cameraRef = useRef<PictureTaker>({
+    takePictureAsync: async () => ({
+      uri: 'file:///shot.jpg',
+      width: 1080,
+      height: 1440,
+    }),
+  });
+  const { mutateAsync: uploadImage } = useUploadImage();
+  const { captureQuickPhoto, cancelCapture, segmentCurrent } = useQuickCapture({
+    cameraRef,
+    canEnroll: true,
+    cameraReady: true,
+    focused: true,
+    reset: () => {},
+    uploadImage,
+  });
+  return (
+    <>
+      <Button
+        title="Chụp"
+        disabled={!selectCanCapture(store)}
+        onPress={() => void captureQuickPhoto()}
+      />
+      {selectCanAdd(store) && !formOpen ? (
+        <Button title="Thêm sản phẩm" onPress={() => setFormOpen(true)} />
+      ) : null}
+      <Text>{notice}</Text>
+      <QuickEnrollLayer
+        currentShot={current}
+        acceptedCount={
+          store.shots.filter((shot) => shot.status === 'accepted').length
+        }
+        formOpen={formOpen}
+        onTap={(point) => {
+          store.dispatch({ type: 'addPoint', point });
+          void segmentCurrent();
+        }}
+        onUndo={() => {
+          store.dispatch({ type: 'undoPoint' });
+          void segmentCurrent();
+        }}
+        onRetake={() => {
+          cancelCapture();
+          store.dispatch({ type: 'retake' });
+          void captureQuickPhoto();
+        }}
+        onNext={() => {
+          store.dispatch({ type: 'accept' });
+        }}
+        onCloseForm={() => setFormOpen(false)}
+        onCreated={(product) => {
+          setNotice(`Đã thêm ${product.name}`);
+          setFormOpen(false);
+        }}
+      />
+    </>
+  );
 }
-async function takeAngle() {
-  await fireEvent.press(screen.getByRole('button', { name: 'Chụp' }));
+
+async function start() {
+  useQuickEnrollStore.getState().dispatch({ type: 'toggle' });
+  await renderWithProviders(<Enrollment />);
+}
+async function takeAngle(capturePhoto = true) {
+  if (capturePhoto)
+    await fireEvent.press(screen.getByRole('button', { name: 'Chụp' }));
   const canvas = await screen.findByTestId('point-overlay-canvas');
   await waitFor(() => expect(canvas).toBeEnabled());
   await fireEvent(canvas, 'layout', {
@@ -46,12 +118,8 @@ async function takeAngle() {
   await fireEvent.press(screen.getByLabelText('Tiếp'));
 }
 
-it('unlocks Add at exactly three accepted angles and saves three references pending then ready', async () => {
+it('unlocks Add at three accepted angles and saves their references', async () => {
   const requests: { body: unknown; status: string | undefined }[] = [];
-  let releaseRead!: () => void;
-  const readGate = new Promise<void>((resolve) => {
-    releaseRead = resolve;
-  });
   const mockFetch = createMockFetch();
   setApiTransport(async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
@@ -60,11 +128,6 @@ it('unlocks Add at exactly three accepted angles and saves three references pend
       new URL(request.url).pathname === '/v1/products'
         ? await request.clone().json()
         : undefined;
-    if (
-      request.method === 'GET' &&
-      new URL(request.url).pathname.startsWith('/v1/products/')
-    )
-      await readGate;
     const response = await mockFetch(request);
     if (body)
       requests.push({
@@ -77,20 +140,38 @@ it('unlocks Add at exactly three accepted angles and saves three references pend
   await takeAngle();
   await takeAngle();
   expect(screen.queryByTestId('quick-enroll-add')).toBeNull();
-  expect(screen.getByText('Xoay sản phẩm')).toBeOnTheScreen();
   await takeAngle();
   const references = selectReferences(useQuickEnrollStore.getState());
-  await fireEvent.press(screen.getByLabelText('Thêm sản phẩm'));
-  expect(screen.getByTestId('quick-enroll-sheet')).toBeOnTheScreen();
-  expect(
-    screen.getByRole('header', { name: 'Thêm hàng nhanh · 3/3' }),
-  ).toBeOnTheScreen();
+  useQuickEnrollStore.setState((state) => ({
+    ...state,
+    shots: [
+      ...state.shots,
+      {
+        id: 'extra-angle',
+        uri: 'file:///extra-angle.jpg',
+        width: 1080,
+        height: 1440,
+        imageId: 'extra-image',
+        cutoutImageId: 'extra-cutout',
+        bbox: [0, 0, 1, 1],
+        points: [],
+        status: 'accepted',
+      },
+    ],
+  }));
+  const enqueue = jest
+    .spyOn(asyncImportQueue, 'enqueueProductImport')
+    .mockImplementation(() => new Promise(() => {}));
+  await fireEvent.press(screen.getByRole('button', { name: 'Thêm sản phẩm' }));
+  expect(screen.getByTestId('inline-enroll-bar')).toBeOnTheScreen();
   await fireEvent.changeText(
     screen.getByLabelText('Tên (không bắt buộc)'),
     'Sữa mới',
   );
-  await fireEvent.press(screen.getByRole('button', { name: '2' }));
-  await fireEvent.press(screen.getByRole('button', { name: '000' }));
+  expect(screen.getByLabelText('Giá bán').props.keyboardType).toBe(
+    'number-pad',
+  );
+  await fireEvent.changeText(screen.getByLabelText('Giá bán'), '2000');
   await fireEvent.press(screen.getByLabelText('Lưu sản phẩm'));
   await screen.findByText('Đã thêm Sữa mới');
   expect(requests).toEqual([
@@ -104,40 +185,24 @@ it('unlocks Add at exactly three accepted angles and saves three references pend
     },
   ]);
   expect(references).toHaveLength(3);
+  expect(enqueue).toHaveBeenCalledWith(expect.any(String), [
+    expect.objectContaining({ uri: 'file:///extra-angle.jpg' }),
+  ]);
   expect(useQuickEnrollStore.getState().active).toBe(false);
-  expect(screen.getByText('đang học')).toBeOnTheScreen();
-  await act(async () => releaseRead());
-  await waitFor(() =>
-    expect(
-      getMockDb().products.find((p) => p.product.name === 'Sữa mới')?.product
-        .index_status,
-    ).toBe('ready'),
-  );
-  await waitFor(() => expect(screen.queryByText('đang học')).toBeNull());
 });
 
-it('keeps metadata while adding a fourth angle and allows removal down to a disabled save', async () => {
+it('shows inline inputs without a gallery or photo editing controls', async () => {
   await start();
   for (let i = 0; i < 3; i++) await takeAngle();
-  await fireEvent.press(screen.getByLabelText('Thêm sản phẩm'));
-  await fireEvent.changeText(
-    screen.getByLabelText('Tên (không bắt buộc)'),
-    'Bánh',
+  await fireEvent.press(screen.getByRole('button', { name: 'Thêm sản phẩm' }));
+  expect(screen.getByTestId('inline-enroll-bar')).toBeOnTheScreen();
+  expect(screen.getByLabelText('Giá bán').props.keyboardType).toBe(
+    'number-pad',
   );
-  await fireEvent.press(screen.getByRole('button', { name: '5' }));
-  await fireEvent.press(screen.getByLabelText('Thêm ảnh góc khác'));
-  expect(screen.queryByTestId('quick-enroll-sheet')).toBeNull();
-  await takeAngle();
-  expect(screen.getByTestId('quick-enroll-sheet')).toBeOnTheScreen();
-  expect(screen.getByLabelText('4 trên 8 ảnh')).toHaveTextContent('4/8');
-  expect(screen.getByLabelText('Tên (không bắt buộc)')).toHaveDisplayValue(
-    'Bánh',
-  );
-  expect(screen.getByLabelText('Giá bán')).toHaveTextContent('5đ');
-  await fireEvent.press(screen.getByLabelText('Xóa ảnh 4'));
-  expect(screen.getByLabelText('Lưu sản phẩm')).toBeEnabled();
-  await fireEvent.press(screen.getByLabelText('Xóa ảnh 3'));
-  expect(screen.getByLabelText('Lưu sản phẩm')).toBeDisabled();
+  expect(screen.getByLabelText('Quét mã vạch')).toBeOnTheScreen();
+  expect(screen.queryByLabelText(/\d+ trên \d+ ảnh/)).toBeNull();
+  expect(screen.queryByLabelText('Thêm ảnh góc khác')).toBeNull();
+  expect(screen.queryByLabelText(/Mã vạch/)).toBeNull();
 });
 
 it('retakes a shot and ignores its unfinished segment response', async () => {
@@ -164,11 +229,14 @@ it('retakes a shot and ignores its unfinished segment response', async () => {
     nativeEvent: { locationX: 200, locationY: 400 },
   });
   await screen.findByText('Đang tách...');
+  const previous = useQuickEnrollStore.getState().currentId;
   await fireEvent.press(screen.getByLabelText('Chụp lại'));
-  expect(useQuickEnrollStore.getState().shots).toHaveLength(0);
-  release();
-  expect(screen.getByRole('button', { name: 'Chụp' })).toBeEnabled();
-  expect(screen.queryByTestId('point-overlay-photo')).toBeNull();
+  await waitFor(() =>
+    expect(useQuickEnrollStore.getState().currentId).toBeDefined(),
+  );
+  expect(useQuickEnrollStore.getState().currentId).not.toBe(previous);
+  await act(() => release());
+  expect(screen.queryByTestId('point-overlay-mask')).toBeNull();
 });
 
 it('shows a loading overlay and disables taps until the upload has an image id', async () => {
@@ -279,16 +347,13 @@ it('allows retrying segmentation after a failure', async () => {
   expect(screen.getByLabelText('Tiếp')).toBeEnabled();
 });
 
-it('hides the camera tile at eight accepted angles', async () => {
+it('keeps photo angle editing controls out of the enrollment form', async () => {
   await start();
   for (let i = 0; i < 3; i++) await takeAngle();
-  await fireEvent.press(screen.getByLabelText('Thêm sản phẩm'));
-  for (let i = 3; i < 8; i++) {
-    await fireEvent.press(screen.getByLabelText('Thêm ảnh góc khác'));
-    await takeAngle();
-  }
-  expect(screen.getByLabelText('8 trên 8 ảnh')).toHaveTextContent('8/8');
-  expect(screen.queryByLabelText('Thêm ảnh góc khác')).toBeNull();
+  await fireEvent.press(screen.getByRole('button', { name: 'Thêm sản phẩm' }));
+  expect(screen.getByTestId('inline-enroll-bar')).toBeOnTheScreen();
+  expect(screen.queryByLabelText(/\d+ trên \d+ ảnh/)).toBeNull();
+  expect(screen.queryByLabelText(/Xóa ảnh/)).toBeNull();
 });
 
 it('retries a suspected duplicate with force_new and the same references and id', async () => {
@@ -325,12 +390,12 @@ it('retries a suspected duplicate with force_new and the same references and id'
   });
   await start();
   for (let i = 0; i < 3; i++) await takeAngle();
-  await fireEvent.press(screen.getByLabelText('Thêm sản phẩm'));
+  await fireEvent.press(screen.getByRole('button', { name: 'Thêm sản phẩm' }));
   await fireEvent.changeText(
     screen.getByLabelText('Tên (không bắt buộc)'),
     'Sữa khác',
   );
-  await fireEvent.press(screen.getByRole('button', { name: '2' }));
+  await fireEvent.changeText(screen.getByLabelText('Giá bán'), '2000');
   await fireEvent.press(screen.getByLabelText('Lưu sản phẩm'));
   await waitFor(() =>
     expect(alert).toHaveBeenCalledWith(
@@ -349,21 +414,15 @@ it('retries a suspected duplicate with force_new and the same references and id'
   expect(bodies).toHaveLength(2);
   expect(bodies[0]).toMatchObject({ force_new: false });
   expect(bodies[1]).toEqual({ ...bodies[0], force_new: true });
-  await waitFor(() => expect(screen.queryByText('đang học')).toBeNull());
 });
 
-it('shows quick enroll header in sheet and updates when removing an angle', async () => {
+it('does not render a gallery count or photo removal controls', async () => {
   await start();
   await takeAngle();
   await takeAngle();
   await takeAngle();
-  await fireEvent.press(screen.getByLabelText('Thêm sản phẩm'));
-  expect(screen.getByTestId('quick-enroll-sheet')).toBeOnTheScreen();
-  expect(
-    screen.getByRole('header', { name: 'Thêm hàng nhanh · 3/3' }),
-  ).toBeOnTheScreen();
-  await fireEvent.press(screen.getByLabelText('Xóa ảnh 3'));
-  expect(
-    screen.getByRole('header', { name: 'Thêm hàng nhanh · 2/3' }),
-  ).toBeOnTheScreen();
+  await fireEvent.press(screen.getByRole('button', { name: 'Thêm sản phẩm' }));
+  expect(screen.getByTestId('inline-enroll-bar')).toBeOnTheScreen();
+  expect(screen.queryByLabelText(/\d+ trên \d+ ảnh/)).toBeNull();
+  expect(screen.queryByLabelText(/Xóa ảnh/)).toBeNull();
 });

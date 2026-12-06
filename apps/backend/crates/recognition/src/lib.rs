@@ -1,7 +1,9 @@
 //! Class-agnostic segmentation. Call synchronous adapters from `spawn_blocking`.
 pub mod crop;
 pub mod embed;
+pub mod finetune;
 pub mod ocr;
+pub mod profile;
 pub mod provider;
 mod sam;
 pub mod wire;
@@ -24,6 +26,9 @@ pub struct Segment {
     /// Number of foreground pixels in the original image.
     pub area: u32,
 }
+
+/// A segment and its optional binary mask at the segmenter's whole-frame resolution.
+pub type MaskedSegment = (Segment, Option<image::GrayImage>);
 
 /// A point prompt in photo pixel coordinates.
 /// `label` 1 = foreground, 0 = background.
@@ -105,6 +110,21 @@ pub trait Segmenter: Send + Sync {
         control.check()?;
         self.segment(image)
     }
+
+    fn segment_with_masks(
+        &self,
+        image: &[u8],
+        control: Option<&work::WorkControl>,
+    ) -> Result<Vec<MaskedSegment>, SegmentError> {
+        let segments = match control {
+            Some(control) => self.segment_with_control(image, control)?,
+            None => self.segment(image)?,
+        };
+        Ok(segments
+            .into_iter()
+            .map(|segment| (segment, None))
+            .collect())
+    }
 }
 
 pub struct YoloSegmenter;
@@ -122,6 +142,28 @@ pub struct MockSegmenter {
 impl Segmenter for MockSegmenter {
     fn segment(&self, _image: &[u8]) -> Result<Vec<Segment>, SegmentError> {
         Ok(self.segments.clone())
+    }
+
+    fn segment_with_masks(
+        &self,
+        bytes: &[u8],
+        control: Option<&work::WorkControl>,
+    ) -> Result<Vec<MaskedSegment>, SegmentError> {
+        work::checkpoint(control)?;
+        let image = crop::decode_limited(bytes).map_err(SegmentError::InvalidImage)?;
+        Ok(self
+            .segments
+            .iter()
+            .map(|segment| {
+                let [x, y, w, h] = segment.bbox;
+                let mask = image::GrayImage::from_fn(image.width(), image.height(), |px, py| {
+                    let inside =
+                        (x..x + w).contains(&(px as f32)) && (y..y + h).contains(&(py as f32));
+                    image::Luma([if inside { 255 } else { 0 }])
+                });
+                (segment.clone(), Some(mask))
+            })
+            .collect())
     }
 }
 
@@ -171,11 +213,21 @@ pub fn bbox_iou(a: [f32; 4], b: [f32; 4]) -> f32 {
 }
 
 pub fn filter_and_nms(
-    mut segments: Vec<Segment>,
+    segments: Vec<Segment>,
     options: &SamOptions,
     image_area: u64,
 ) -> Vec<Segment> {
-    segments.retain(|s| {
+    filter_and_nms_by(segments, options, image_area, |segment| segment)
+}
+
+fn filter_and_nms_by<T>(
+    mut segments: Vec<T>,
+    options: &SamOptions,
+    image_area: u64,
+    segment: impl Fn(&T) -> &Segment,
+) -> Vec<T> {
+    segments.retain(|candidate| {
+        let s = segment(candidate);
         s.score.is_finite()
             && s.score >= options.min_score
             && s.area >= options.min_area
@@ -184,12 +236,12 @@ pub fn filter_and_nms(
             && s.bbox[2] > 0.0
             && s.bbox[3] > 0.0
     });
-    segments.sort_by(|a, b| b.score.total_cmp(&a.score));
-    let mut kept: Vec<Segment> = Vec::new();
+    segments.sort_by(|a, b| segment(b).score.total_cmp(&segment(a).score));
+    let mut kept = Vec::new();
     for candidate in segments {
         if kept
             .iter()
-            .all(|s| bbox_iou(s.bbox, candidate.bbox) <= options.nms_iou)
+            .all(|s| bbox_iou(segment(s).bbox, segment(&candidate).bbox) <= options.nms_iou)
         {
             kept.push(candidate);
         }
@@ -223,13 +275,13 @@ mod tests {
     fn filters_score_area_background_and_nonfinite_then_suppresses_duplicates() {
         let options = SamOptions::default();
         let candidates = vec![
-            segment([0., 0., 10., 10.], 0.95, 100),
-            segment([1., 0., 10., 10.], 0.90, 100),
-            segment([40., 0., 10., 10.], 0.94, 100),
-            segment([60., 0., 10., 10.], 0.1, 100),
+            segment([0., 0., 12., 12.], 0.95, 144),
+            segment([1., 0., 12., 12.], 0.93, 144),
+            segment([40., 0., 12., 12.], 0.94, 144),
+            segment([60., 0., 12., 12.], 0.1, 144),
             segment([80., 0., 1., 1.], 0.99, 1),
             segment([0., 0., 100., 100.], 0.99, 10000),
-            segment([0., 0., 10., 10.], f32::NAN, 100),
+            segment([0., 0., 12., 12.], f32::NAN, 144),
         ];
         let kept = filter_and_nms(candidates, &options, 10000);
         assert_eq!(kept.len(), 2);

@@ -9,18 +9,19 @@ appId: com.datamonsterr.taphoamini
     env:
       STORE_NAME: 'Tạp hóa Video E2E'
       OWNER_NAME: 'Cô Ba'
-- assertVisible: 'Quét mã'
-- tapOn: 'Thêm vào kho với giá'
-- tapOn:
-    text: 'Chụp'
-    waitToSettleTimeoutMs: 500
+- longPressOn: 'Bắt đầu quét trực tiếp'
+- runFlow:
+    when:
+      visible: '(While using the app|Only this time|Allow|Chỉ khi dùng ứng dụng|Cho phép).*'
+    commands:
+      - tapOn: '(While using the app|Only this time|Allow|Chỉ khi dùng ứng dụng|Cho phép).*'
 - extendedWaitUntil:
     visible: 'Xoay sản phẩm chậm'
-    timeout: 9000
+    timeout: 18000
 - takeScreenshot: video-enroll-01-coverage
 - extendedWaitUntil:
     visible: 'Nói tên và giá'
-    timeout: 20000
+    timeout: 25000
 - tapOn: 'Tên (không bắt buộc)'
 - inputText: 'Mi Hao Hao Video E2E'
 - pressKey: Enter
@@ -48,11 +49,8 @@ appId: com.datamonsterr.taphoamini
 - extendedWaitUntil:
     notVisible: 'đang học'
     timeout: 120000
-- tapOn: 'Chụp'
+- tapOn: 'Bắt đầu quét trực tiếp'
 - extendedWaitUntil:
-    visible:
-      text: 'Thêm vào giỏ'
-      enabled: true
+    visible: 'Thanh toán, 1 món, 15.000đ'
     timeout: 30000
-- assertVisible: '.*15.000đ.*'
 - takeScreenshot: video-enroll-04-matched

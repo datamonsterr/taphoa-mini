@@ -111,6 +111,8 @@ pub enum ActionKind {
     Repayment,
     DebtAdjustment,
     Invite,
+    CartEdit,
+    VoiceEnroll,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

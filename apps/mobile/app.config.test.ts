@@ -1,6 +1,8 @@
 import type { ConfigContext } from 'expo/config';
 
 import withGuard from './app.config';
+import app from './app.json';
+import eas from './eas.json';
 
 const ctx = { config: { name: 'x', slug: 'x' } } as ConfigContext;
 
@@ -46,4 +48,29 @@ test('stamps the CI version name and Android versionCode', () => {
 test.each(['0', '-1', '1.5', 'abc'])('rejects APP_VERSION_CODE %s', (code) => {
   process.env.APP_VERSION_CODE = code;
   expect(() => withGuard(ctx)).toThrow(/APP_VERSION_CODE/);
+});
+
+test('ships a production Android app bundle with native video enrollment and live camera enabled', () => {
+  expect(eas.build.production).toMatchObject({
+    android: { buildType: 'app-bundle' },
+    env: {
+      EXPO_PUBLIC_NATIVE_CAMERA: '1',
+      EXPO_PUBLIC_ONE_TRIP_ENROLL: '1',
+      EXPO_PUBLIC_VIDEO_ENROLL: '1',
+      EXPO_PUBLIC_LIVE_CAMERA: '1',
+    },
+  });
+});
+
+test('leaves unused ML Kit text scripts disabled while keeping Latin recognition', () => {
+  expect(app.expo.plugins).toContainEqual([
+    'react-native-vision-camera-mlkit',
+    expect.objectContaining({
+      textRecognition: true,
+      textRecognitionChinese: false,
+      textRecognitionDevanagari: false,
+      textRecognitionJapanese: false,
+      textRecognitionKorean: false,
+    }),
+  ]);
 });

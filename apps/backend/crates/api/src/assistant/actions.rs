@@ -1,12 +1,17 @@
-//! Explicit decisions on assistant proposals. Business writes go through the normal router.
+//! Explicit decisions on assistant proposals through shared write paths.
 use super::telemetry;
 use super::threads::{ActionRow, action_columns, action_json, parse_id};
+use super::tools::cart::{CartEdit, CartOperation, import_exists, scan_exists};
 use crate::{
     ApiError, ApiResult, AppState,
     analytics::{ActionDecision, ActionKind, ProductEvent},
     auth::{Action, Actor, data::pool},
     events::{Event, emit},
     idempotency::request_hash,
+    recognition::feedback::{
+        FeedbackEvent, FeedbackInput, FeedbackOp, FeedbackSource, record_feedback_event,
+        resolve_effective_feedback,
+    },
 };
 use axum::{
     Json,
@@ -76,6 +81,17 @@ fn payload_id(payload: &Value, field: &str) -> ApiResult<Uuid> {
 async fn changed(conn: &mut PgConnection, actor: &Actor, row: &ActionRow) -> ApiResult<bool> {
     let p = &row.payload;
     match row.kind.as_str() {
+        "cart_edit" => {
+            let edit: CartEdit =
+                serde_json::from_value(p.clone()).map_err(|_| ApiError::internal())?;
+            cart_changed(conn, actor, &edit).await
+        }
+        "voice_enroll" if !p["recognition_import_id"].is_null() => Ok(!import_exists(
+            conn,
+            actor.store_id,
+            payload_id(p, "recognition_import_id")?,
+        )
+        .await?),
         "stock_adjustment" => Ok(!active_product(conn, actor, payload_id(p, "product_id")?).await?),
         "price_change" | "threshold_update" => {
             let current: Option<(bool,i64,Option<i32>)> = sqlx::query_as("SELECT archived,price,low_stock_threshold FROM products WHERE store_id=$1 AND id=$2")
@@ -146,6 +162,64 @@ async fn changed(conn: &mut PgConnection, actor: &Actor, row: &ActionRow) -> Api
         _ => Ok(false),
     }
 }
+async fn cart_changed(conn: &mut PgConnection, actor: &Actor, edit: &CartEdit) -> ApiResult<bool> {
+    let store = actor.store_id;
+    if !scan_exists(&mut *conn, store, edit.scan_id).await? {
+        return Ok(true);
+    }
+    let checked_out_or_advanced: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM sale_scans ss JOIN sales s ON s.id = ss.sale_id
+            WHERE s.store_id = $1 AND ss.scan_id = $2
+            UNION ALL
+            SELECT 1 FROM detections d JOIN sale_lines l ON l.detection_id = d.id AND l.store_id = d.store_id
+            WHERE d.store_id = $1 AND d.scan_id = $2
+         ) OR EXISTS (
+            SELECT 1 FROM recognition_feedback_events
+            WHERE store_id = $1 AND scan_id = $2 AND cart_id IS NOT DISTINCT FROM $3
+              AND cart_revision > $4 AND expires_at > now()
+         ) OR EXISTS (
+            SELECT 1 FROM assistant_actions
+            WHERE store_id = $1 AND kind = 'cart_edit' AND status = 'done'
+              AND payload->>'scan_id' = $2::uuid::text
+              AND payload->>'cart_id' IS NOT DISTINCT FROM $3::uuid::text
+              AND (payload->>'cart_revision')::int >= $4
+         )",
+    )
+    .bind(store)
+    .bind(edit.scan_id)
+    .bind(edit.cart_id)
+    .bind(edit.cart_revision)
+    .fetch_one(&mut *conn)
+    .await?;
+    if checked_out_or_advanced {
+        return Ok(true);
+    }
+    if let Some(proposal) = edit.proposal_id {
+        let events: Vec<FeedbackEvent> = sqlx::query_as(
+            "SELECT * FROM recognition_feedback_events
+             WHERE store_id = $1 AND scan_id = $2 AND cart_id IS NOT DISTINCT FROM $3
+               AND expires_at > now()
+               AND (proposal_id = $4 OR (op = 'undo' AND proposal_id IS NULL AND target_event_id IS NOT NULL))",
+        )
+        .bind(store)
+        .bind(edit.scan_id)
+        .bind(edit.cart_id)
+        .bind(proposal)
+        .fetch_all(&mut *conn)
+        .await?;
+        if resolve_effective_feedback(&events).iter().any(|label| {
+            label.event.proposal_id == Some(proposal) && label.event.op == FeedbackOp::RemoveFp
+        }) {
+            return Ok(true);
+        }
+    }
+    match edit.to_product_id {
+        Some(product) => Ok(!active_product(conn, actor, product).await?),
+        None => Ok(false),
+    }
+}
+
 async fn active_product(conn: &mut PgConnection, actor: &Actor, id: Uuid) -> ApiResult<bool> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM products WHERE store_id=$1 AND id=$2 AND NOT archived)",
@@ -228,7 +302,7 @@ pub(crate) async fn confirm(
                 "Không thể xác định kết quả lời mời trước đó; vui lòng kiểm tra trước khi tạo lại",
             )
             .into())
-        } else if matches!(row.kind.as_str(), "receipt_line_update" | "reorder_list") {
+        } else if matches!(row.kind.as_str(), "receipt_line_update" | "reorder_list" | "cart_edit") {
             // The assistant-owned write and action finalization share this transaction.
             let mut tx = pool(&state)?.begin().await?;
             let result = owned(&mut tx, &actor, &row).await;
@@ -238,6 +312,12 @@ pub(crate) async fn confirm(
                     tx.commit().await?;
                     after_decision(&state, &actor, &updated, ActionDecision::Confirmed);
                     return Ok(Json(action_json(&updated)));
+                }
+                Err(error) if row.kind == "cart_edit" && error.code == "action_stale" => {
+                    let updated = expire(&mut tx, id).await?;
+                    tx.commit().await?;
+                    after_decision(&state, &actor, &updated, ActionDecision::Expired);
+                    return Err(error);
                 }
                 Err(error) => {
                     tx.rollback().await?;
@@ -296,6 +376,80 @@ fn replay_json(row: &ActionRow) -> Value {
 async fn owned(conn: &mut PgConnection, actor: &Actor, row: &ActionRow) -> ApiResult<Value> {
     let p = &row.payload;
     match row.kind.as_str() {
+        "cart_edit" => {
+            actor.require(Action::Sell)?;
+            let edit: CartEdit =
+                serde_json::from_value(p.clone()).map_err(|_| ApiError::internal())?;
+            let cart_scope = edit
+                .cart_id
+                .map_or_else(|| "none".to_owned(), |id| id.to_string());
+            // Serialize confirmations of different actions that use the same cart revision.
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+                .bind(format!(
+                    "assistant-cart:{}:{}:{cart_scope}",
+                    actor.store_id, edit.scan_id
+                ))
+                .execute(&mut *conn)
+                .await?;
+            if cart_changed(conn, actor, &edit).await? {
+                return Err(stale());
+            }
+            let revision = edit.cart_revision.checked_add(1).ok_or_else(stale)?;
+            let mut result = p.clone();
+            let feedback_event_id = if let Some(op) = match edit.operation {
+                CartOperation::SwapSku => Some(FeedbackOp::SwapSku),
+                CartOperation::RemoveFp => Some(FeedbackOp::RemoveFp),
+                CartOperation::AddMissed => Some(FeedbackOp::AddMissed),
+                CartOperation::ChangeQty | CartOperation::SelectTopN => None,
+            } {
+                let event = record_feedback_event(
+                    conn,
+                    actor.store_id,
+                    actor.member_id,
+                    FeedbackInput {
+                        scan_id: edit.scan_id,
+                        event_id: Uuid::new_v5(&ACTION_NAMESPACE, row.id.as_bytes()),
+                        cart_id: edit.cart_id,
+                        cart_revision: revision,
+                        op,
+                        source: FeedbackSource::VoiceGlm,
+                        proposal_id: edit.proposal_id,
+                        from_product_id: edit.from_product_id,
+                        to_product_id: edit.to_product_id,
+                        bbox: edit.bbox,
+                        reason: edit.reason,
+                        target_event_id: None,
+                    },
+                )
+                .await?;
+                result["feedback_event_id"] = json!(event.event.event_id);
+                Some(event.event.event_id)
+            } else {
+                None
+            };
+            result["source"] = json!(FeedbackSource::VoiceGlm);
+            let mut applied_edit = json!({
+                "next_cart_revision": revision,
+                "operation": edit.operation,
+                "proposal_id": edit.proposal_id,
+                "from_product_id": edit.from_product_id,
+                "to_product_id": edit.to_product_id,
+                "quantity": edit.quantity,
+                "tts_reply": edit.tts_reply,
+                "feedback_event_id": feedback_event_id,
+            });
+            if let Some(expected_count) = edit.expected_count {
+                applied_edit["expected_count"] = json!(expected_count);
+            }
+            if let Some(selected) = &edit.selected_detections {
+                applied_edit["selected_detections"] = json!(selected);
+            }
+            if let Some(excluded) = &edit.excluded_detections {
+                applied_edit["excluded_detections"] = json!(excluded);
+            }
+            result["applied_edit"] = applied_edit;
+            Ok(result)
+        }
         "reorder_list" => {
             Ok(json!({"items":p["items"],"supplier":p["supplier"],"total_cost":p["total_cost"]}))
         }
@@ -366,6 +520,7 @@ fn execute(
             "expense" => Some(Action::AddExpense),
             "price_change" => Some(Action::ChangePrice),
             "receipt_confirm" => Some(Action::EnrollProduct),
+            "voice_enroll" => Some(Action::EnrollProduct),
             "invite" => Some(Action::ManageInvites),
             "repayment" => Some(Action::RecordDebt),
             "debt_adjustment" => Some(Action::AdjustDebt),
@@ -376,6 +531,22 @@ fn execute(
         }
         let p = &row.payload;
         let derived = Uuid::new_v5(&ACTION_NAMESPACE, row.id.as_bytes());
+        if row.kind == "voice_enroll" {
+            let product = crate::catalog::products::create_from_voice(
+                &state,
+                &actor,
+                json!({
+                    "id":derived,
+                    "name":p["name"],
+                    "price":p["price"],
+                    "base_unit":p["unit"],
+                    "barcode":p["barcode"],
+                    "recognition_import_id":p["recognition_import_id"],
+                }),
+            )
+            .await?;
+            return Ok(json!({"product":product,"tts_reply":p["tts_reply"]}));
+        }
         let (method, path, body) = match row.kind.as_str() {
             "stock_adjustment" => (
                 Method::POST,
@@ -637,6 +808,8 @@ pub(crate) fn analytics_kind(kind: &str) -> Option<ActionKind> {
         "invite" => ActionKind::Invite,
         "repayment" => ActionKind::Repayment,
         "debt_adjustment" => ActionKind::DebtAdjustment,
+        "cart_edit" => ActionKind::CartEdit,
+        "voice_enroll" => ActionKind::VoiceEnroll,
         _ => return None,
     })
 }

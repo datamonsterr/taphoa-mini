@@ -7,6 +7,13 @@ const PERSONAL_KEY =
   /name|email|phone|bank|token|ocr_text|note|address|contact|memo/i;
 // `$screen_name` is PostHog's reserved screen property, not a person's name.
 const ALLOWED_KEYS = new Set(['$screen_name']);
+const FEEDBACK_ID_KEYS = new Set([
+  'scanId',
+  'detectionId',
+  'originalProductId',
+  'selectedProductId',
+]);
+const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 
 const EMAIL = /[\w.%+-]+@[\w-]+(?:\.[\w-]+)+/g;
 // A phone starts with 0 or +, then digits with optional space, dot or dash separators.
@@ -34,7 +41,14 @@ export function scrubProps<T>(value: T): T {
     return Object.fromEntries(
       Object.entries(value as Record<string, unknown>)
         .filter(([key]) => ALLOWED_KEYS.has(key) || !PERSONAL_KEY.test(key))
-        .map(([key, child]) => [key, scrubProps(child)]),
+        .map(([key, child]) => [
+          key,
+          FEEDBACK_ID_KEYS.has(key) &&
+          typeof child === 'string' &&
+          UUID.test(child)
+            ? child
+            : scrubProps(child),
+        ]),
     ) as T;
   }
   return value;

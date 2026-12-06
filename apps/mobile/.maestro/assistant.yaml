@@ -23,7 +23,13 @@ appId: com.datamonsterr.taphoamini
     when:
       true: ${output.assistant}
     commands:
-      # the chat button of the camera bottom row opens the chat
+      # The chat button is on the shop tab bar.
+      - swipe:
+          start: '50%,48%'
+          end: '50%,16%'
+      - extendedWaitUntil:
+          visible: 'Mở trợ lý'
+          timeout: 15000
       - tapOn: 'Mở trợ lý'
       - extendedWaitUntil:
           visible:
@@ -90,24 +96,5 @@ appId: com.datamonsterr.taphoamini
       - tapOn:
           id: 'assistant-close'
       - extendedWaitUntil:
-          visible: 'Giỏ hàng trống'
+          visible: 'Mở trợ lý'
           timeout: 20000
-      # the setup chip (a new store gets it from the server) opens the chat and sends its prompt.
-      # Target it by id: after 20:00 the day_close chip comes first and opens a screen instead.
-      - runFlow:
-          when:
-            visible:
-              id: 'next-step-chip-setup.*'
-          commands:
-            - tapOn:
-                id: 'next-step-chip-setup.*'
-            - extendedWaitUntil:
-                visible:
-                  id: 'assistant-screen'
-                timeout: 20000
-            # the chip's prompt is a turn like any other: it streams to its end (thumbs show)
-            - extendedWaitUntil:
-                visible:
-                  id: 'feedback-up'
-                timeout: 60000
-            - takeScreenshot: assistant-05-chip
