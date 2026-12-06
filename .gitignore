@@ -33,3 +33,5 @@ apps/mobile/e2e-web/fixtures/*.y4m
 
 /apps/backend/.cache/
 worktrees
+ml/.cache/
+ml/.venv/
