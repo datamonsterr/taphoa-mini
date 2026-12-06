@@ -1,5 +1,5 @@
 import { onlineManager } from '@tanstack/react-query';
-import { useCameraPermissions } from 'expo-camera';
+import { useCameraPermissions, type BarcodeScanningResult } from 'expo-camera';
 import { Image } from 'expo-image';
 import { useIsFocused, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
@@ -56,9 +56,10 @@ import {
   resolveLiveDetections,
   type LiveScan,
 } from './liveScanDetections';
-import { ONE_TRIP_ANGLE_TIPS, ONE_TRIP_SHOTS, parseNamePrice } from './oneTrip';
+import { ONE_TRIP_ANGLE_TIPS, parseNamePrice } from './oneTrip';
 import { PermissionPrompt } from './PermissionPrompt';
 import { selectCurrent, useQuickEnrollStore } from './quickEnroll';
+import { validBarcode } from './barcode';
 import { QuickEnrollLayer } from './QuickEnrollLayer';
 import {
   SegmentedCartList,
@@ -151,6 +152,8 @@ export function LiveCameraScreen({
   const [permission, requestPermission] = useCameraPermissions();
   const cameraRef = useRef<PictureTaker>(null);
   const scanningRef = useRef(false);
+  const [scanningBarcode, setScanningBarcode] = useState(false);
+  const [scannedBarcode, setScannedBarcode] = useState<string>();
   const [ready, setReady] = useState(false);
   const [frozen, setFrozen] = useState<{
     uri: string;
@@ -211,22 +214,27 @@ export function LiveCameraScreen({
   const canEnroll = useCanEnroll();
   const [enrolling, setEnrolling] = useState(false);
   const enrollmentGeneration = useRef(0);
-  const [sheetOpen, setSheetOpen] = useState(false);
-  const [addingAngle, setAddingAngle] = useState(false);
+  const [formOpen, setFormOpen] = useState(false);
   const [spoken, setSpoken] = useState<{ name: string; price?: number }>();
   const currentShot = useQuickEnrollStore(selectCurrent);
   const acceptedCount = useQuickEnrollStore(
     (state) => state.shots.filter((shot) => shot.status === 'accepted').length,
   );
   const dispatch = useQuickEnrollStore((state) => state.dispatch);
+  const handleBarcodeScanned = useCallback((result: BarcodeScanningResult) => {
+    if (!scanningRef.current) return;
+    if (validBarcode(result.data)) {
+      setScannedBarcode(result.data);
+      scanningRef.current = false;
+      setScanningBarcode(false);
+    }
+  }, []);
   const { mutateAsync: uploadImage } = useUploadImage();
   const videoAvailable = canDetect && isVideoEnrollEnabled();
   const {
     startOneTrip,
     stopOneTrip,
     oneTripCapturing,
-    preparingPhotos,
-    frameCount,
     angleStage,
     video,
     onVideoFrame,
@@ -237,7 +245,7 @@ export function LiveCameraScreen({
     cameraReady: ready,
     focused,
     videoAvailable,
-    onCaptured: () => setSheetOpen(true),
+    onCaptured: () => setFormOpen(true),
   });
   const { captureQuickPhoto, cancelCapture, segmentCurrent } = useQuickCapture({
     cameraRef,
@@ -412,8 +420,9 @@ export function LiveCameraScreen({
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setHolding(false);
       setEnrolling(false);
-      setSheetOpen(false);
-      setAddingAngle(false);
+      setFormOpen(false);
+      scanningRef.current = false;
+      setScanningBarcode(false);
       resetCapture();
     }
   }, [focused, resetCapture]);
@@ -519,11 +528,13 @@ export function LiveCameraScreen({
     enrollmentGeneration.current += 1;
     stopOneTrip();
     cancelCapture();
+    setReady(!!focused && !!permission?.granted);
     voicePurpose.current = undefined;
     cancelVoice();
     setEnrolling(false);
-    setSheetOpen(false);
-    setAddingAngle(false);
+    setFormOpen(false);
+    scanningRef.current = false;
+    setScanningBarcode(false);
     if (useQuickEnrollStore.getState().active) dispatch({ type: 'toggle' });
   };
   const pay = () => {
@@ -793,11 +804,11 @@ export function LiveCameraScreen({
             <LivePreview
               cameraRef={cameraRef}
               onReadyChange={setReady}
-              onBarcodeScanned={noop}
+              onBarcodeScanned={handleBarcodeScanned}
               scanningRef={scanningRef}
-              dropHandler
+              dropHandler={false}
               objectDetection={false}
-              prepareVideoDetection={enrolling && videoAvailable && !sheetOpen}
+              prepareVideoDetection={enrolling && videoAvailable && !formOpen}
               onVideoFrame={video ? onVideoFrame : undefined}
             />
           ) : null}
@@ -894,33 +905,9 @@ export function LiveCameraScreen({
       ) : null}
       {enrolling && oneTripCapturing ? (
         <View pointerEvents="none" style={styles.liveEnrollGuide}>
-          <Text style={styles.liveEnrollCount}>
-            Đã chụp {frameCount}/{ONE_TRIP_SHOTS} ảnh
-          </Text>
           <Text style={styles.liveStatusText}>
             {ONE_TRIP_ANGLE_TIPS[angleStage]}
           </Text>
-          <View
-            accessible
-            accessibilityRole="progressbar"
-            accessibilityLabel="Tiến độ chụp các góc"
-            aria-valuemin={0}
-            aria-valuemax={ONE_TRIP_SHOTS}
-            aria-valuenow={frameCount}
-            accessibilityValue={{
-              min: 0,
-              max: ONE_TRIP_SHOTS,
-              now: frameCount,
-            }}
-            style={styles.liveProgressTrack}
-          >
-            <View
-              style={[
-                styles.liveProgressBar,
-                { width: `${(frameCount / ONE_TRIP_SHOTS) * 100}%` },
-              ]}
-            />
-          </View>
         </View>
       ) : null}
       {focused && !enrolling && (search || (canOpenCart && cartOpen)) ? (
@@ -1002,8 +989,7 @@ export function LiveCameraScreen({
         <QuickEnrollLayer
           currentShot={currentShot}
           acceptedCount={acceptedCount}
-          sheetOpen={sheetOpen}
-          addingAngle={addingAngle}
+          formOpen={formOpen}
           onTap={(point) => {
             if (!selectCurrent(useQuickEnrollStore.getState())?.imageId) return;
             dispatch({ type: 'addPoint', point });
@@ -1020,18 +1006,18 @@ export function LiveCameraScreen({
           }}
           onNext={() => {
             dispatch({ type: 'accept' });
-            if (!selectCurrent(useQuickEnrollStore.getState()))
-              setAddingAngle(false);
           }}
-          onCloseSheet={closeEnrollment}
-          onAddPhoto={() => {
-            setAddingAngle(true);
-            void captureQuickPhoto().then(() => {
-              if (!selectCurrent(useQuickEnrollStore.getState()))
-                setAddingAngle(false);
-            });
+          onCloseForm={closeEnrollment}
+          oneTrip={{ fixture, spoken }}
+          scanning={scanningBarcode}
+          scannedBarcode={scannedBarcode}
+          onScan={() => {
+            const next = !scanningRef.current;
+            scanningRef.current = next;
+            setScanningBarcode(next);
+            if (!next) setScannedBarcode(undefined);
           }}
-          oneTrip={{ fixture, preparing: preparingPhotos, spoken }}
+          onClearBarcode={() => setScannedBarcode(undefined)}
           onCreated={(product) => {
             closeEnrollment();
             setNotice(`Đã thêm ${product.name ?? unnamed}`);

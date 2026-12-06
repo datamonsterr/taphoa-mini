@@ -1,6 +1,6 @@
 # Quick enroll: multi-angle references with point-prompted SAM
 
-Status: Done · Merge: [#25](https://github.com/datamonsterr/taphoa-mini/pull/25), [#137](https://github.com/datamonsterr/taphoa-mini/pull/137) (sheet header, Maestro checkout match) · Date: 2026-10-24 · Scope: camera screen, catalog, recognition (E2/E3 follow-up)
+Status: Done · Merge: [#25](https://github.com/datamonsterr/taphoa-mini/pull/25), [#137](https://github.com/datamonsterr/taphoa-mini/pull/137) (enrollment form, Maestro checkout match) · Date: 2026-10-24 · Scope: camera screen, catalog, recognition (E2/E3 follow-up)
 
 ## Goal
 
@@ -18,7 +18,7 @@ cosine similarity against these references.
 | D2  | Each photo is segmented from 1 or 2 tapped points in under 3 s, p90 of 12 runs, on the Railway `test` env.  | `packages/e2e/tests/segment-points.test.ts` (WAN upload included); model test in crate   |
 | D3  | Reference indexing runs as a background job; product create returns before embeddings exist.                | `tests/index_jobs.rs`: create returns `index_status=pending`; worker moves it to `ready` |
 | D4  | Minimum 3 reference images, maximum 8.                                                                      | API 422 below 3 in `references`; 409 above 8; migration test for position `0..7`         |
-| D5  | After 3 accepted photos the shutter becomes an Add button that opens the metadata sheet.                    | Jest `QuickEnroll.test.tsx`                                                              |
+| D5  | After 3 accepted photos the shutter becomes Save; the enrollment bar stays inline over the camera.          | Jest `QuickEnroll.test.tsx`                                                              |
 
 ## Decisions
 
@@ -43,8 +43,8 @@ cosine similarity against these references.
   legacy single-photo `image_ids` path (enroll from an unknown checkout pill) keeps working
   and also indexes through the job.
 - **YOLO out of scope.** `YoloSegmenter` stays a stub. See "Checkout without YOLO".
-- **Extra angles.** After the third photo the shutter is Add. Photos 4..8 are taken from a
-  camera tile in the metadata sheet's photo row (the existing `EnrollScreen` pattern).
+- **Background angles.** Save creates the product from the first three accepted references. Remaining
+  angle frames enqueue through `asyncImportQueue` and upload in the background.
 
 ## Checkout without YOLO (how price identification works)
 
@@ -127,7 +127,9 @@ tag toggle on (purple)
        retake | undo point | next
   -> k < 3: back to camera, angle hint "Xoay sản phẩm" + progress dots
   -> k >= 3: shutter morphs into Add (+)
-Add -> metadata sheet: photo row (tile adds angles 4..8), name, price keypad, save
+The form stays inline at the bottom of the camera. Name and price use system text inputs; a circle
+barcode button enables scanning in the live preview. Save creates the product from three references
+and queues other accepted angles in the background. No photo strip or photo editing controls appear.
   -> POST /v1/products (references) -> toast, "đang học" chip until product.indexed
 tag toggle off at any time: confirm discard if k > 0
 ```
@@ -144,7 +146,7 @@ T0 contract ─┬─ B1 crate point mode ── B3 /v1/segment/points ─┬─
              └─ M0 api-client hooks ─┬─ M1 quick-enroll state machine │
                                      ├─ M2 tag toggle                 │
                                      ├─ M3 point overlay (needs B3 contract only, mocks API)
-                                     └─ M4 Add morph + metadata sheet ┴─ E2 Maestro + Playwright flow
+                                     └─ M4 Add morph + inline enrollment form ┴─ E2 Maestro + Playwright flow
 ```
 
 | ID  | Task                                                                                                                                                                                                                                  | Depends    | Tests first (acceptance)                                                                                                                   | Route                   |
@@ -161,7 +163,7 @@ T0 contract ─┬─ B1 crate point mode ── B3 /v1/segment/points ─┬─
 | M1  | `features/camera/quickEnroll.ts` zustand store + reducer: shots, points, status, `canAdd` (k >= 3), max 8                                                                                                                             | M0         | reducer tests for every transition, including discard and retake                                                                           | opencode-deepseek-small |
 | M2  | `EnrollButton` becomes toggle (`active` prop, accent purple); `CameraScreen` wiring, discard confirm                                                                                                                                  | M1         | update `CameraScreen.test.tsx` ("tag opens enroll..." cases replaced), `EnrollButton.test.tsx`                                             | agy-flash-medium        |
 | M3  | `PointOverlay`: frozen photo, tap 1..2 points, undo, mask overlay from PNG, retake/next, angle progress dots                                                                                                                          | M1, M0     | component tests: tap maps view to photo coords, third tap replaces second, next disabled until mask                                        | agy-flash-high          |
-| M4  | Shutter morphs to Add at k >= 3; extract `ProductForm` from `EnrollScreen`; metadata sheet with photo row (camera tile to 8), save, indexing chip                                                                                     | M2, M3     | `QuickEnroll.test.tsx`: Add appears at 3, sheet opens, save posts 3 references; `EnrollScreen.test.tsx` still green                        | agy-flash-high          |
+| M4  | Shutter morphs to Add at k >= 3; inline camera enrollment form, system price input and async angle import                                                                                                                             | M2, M3     | `QuickEnroll.test.tsx`: save creates three references and queues remaining angles                                                          | agy-flash-high          |
 | E1  | `packages/e2e/tests/segment-points.test.ts` on Railway `test`; 2026-10-28 p90 1320.6 ms (max 1457.8 ms), [run 40726908085](https://github.com/datamonsterr/taphoa-mini/actions/runs/40726908085); details in `recognition-latency.md` | B3         | p90 < 3000 ms over 12 runs                                                                                                                 | opencode-muse-long      |
 | E2  | Maestro `quick-enroll.yaml` + Playwright `e2e-web/quick-enroll.spec.ts` against the real backend; enrolled product then matched at checkout                                                                                           | B6, B7, M4 | both flows pass in CI                                                                                                                      | opencode-muse-long      |
 

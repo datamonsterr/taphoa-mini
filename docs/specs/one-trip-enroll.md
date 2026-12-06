@@ -18,9 +18,9 @@ the angles, one spoken phrase fills the name and price, and Save creates the pro
 ```
 tag toggle on (purple)
   -> Tap 1: shutter starts auto-lock and video keyframe capture        [C1 clock starts]
-  -> sheet opens as soon as capture ends; photos prepare in the background
-  -> with microphone permission already granted, the sheet listens automatically
-     otherwise tap "Nói tên và giá" to start and grant permission when prompted
+  -> inline form appears over the camera as capture ends; photos prepare in the background
+  -> with microphone permission already granted, voice input listens automatically
+  otherwise tap "Nói tên và giá" to start and grant permission when prompted
      say "mì hảo hảo năm nghìn" -> POST /v1/voice/utterances (mode=transcribe)
        -> phone parses name and price and fills the form
   -> final tap: "Lưu sản phẩm" -> POST /v1/products with the references [C1 clock stops]
@@ -31,8 +31,9 @@ start from a tap. The fallback takes three photos 700 ms apart and prompts segme
 each photo's centre.
 
 With the flag off nothing changes: each shutter press takes one photo and opens the point
-prompt (see `quick-enroll.md`). With the flag on, the point prompt is still used for extra angles
-from the sheet's camera tile; the shutter starts a one-trip capture only while no shot is held.
+prompt (see `quick-enroll.md`). With the flag on, the point prompt is still used for captured angles;
+the inline enrollment form has no photo strip or photo editing controls. Save creates the product
+from the accepted references and queues additional angle frames through `asyncImportQueue`.
 
 ## Decisions
 
@@ -42,7 +43,7 @@ from the sheet's camera tile; the shutter starts a one-trip capture only while n
   flow above; the references stay the 3..8 `references` payload the server already accepts.
 - **Centre point instead of a tap.** The seller holds the product in the middle of the frame, so
   SAM is prompted at the photo centre. A photo whose cut-out fails is dropped and the seller is
-  told to add an angle from the sheet.
+  remaining captured angles upload in the background after save.
 - **Phone-side name/price split.** The server transcribes (`mode=transcribe`, already used by
   the chat microphone); `parseNamePrice` reads the trailing Vietnamese amount ("năm nghìn",
   "mười lăm nghìn", "hai chục", "15k", "12.000đ", "năm nghìn rưỡi"). A trailing number without a

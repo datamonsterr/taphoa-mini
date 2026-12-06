@@ -25,13 +25,6 @@ export const styles = StyleSheet.create({
     gap: space[1],
   },
   liveStatusText: { ...typography.caption, color: colors.cameraInk },
-  liveProgressTrack: {
-    height: 2,
-    borderRadius: radius.full,
-    overflow: 'hidden',
-    backgroundColor: camera.glass,
-  },
-  liveProgressBar: { height: '100%', backgroundColor: colors.cameraRing },
   liveEnrollGuide: {
     position: 'absolute',
     top: '38%',
@@ -43,7 +36,6 @@ export const styles = StyleSheet.create({
     padding: space[3],
     gap: space[2],
   },
-  liveEnrollCount: { ...typography.label, color: colors.cameraInk },
   liveDock: {
     marginHorizontal: space[3],
     backgroundColor: colors.surface,

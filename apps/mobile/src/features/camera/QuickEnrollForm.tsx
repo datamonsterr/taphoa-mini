@@ -1,7 +1,8 @@
 import { useRef, useState } from 'react';
-import { Alert } from 'react-native';
+import { Alert, View } from 'react-native';
 
-import { ProductForm, type ProductValues } from '@/features/enroll/ProductForm';
+import { InlineEnrollBar, type InlineEnrollValues } from './InlineEnrollBar';
+import { enqueueProductImport } from '@/features/enroll/asyncImportQueue';
 import {
   isApiError,
   useCreateProduct,
@@ -15,7 +16,6 @@ import { finishOneTrip } from './oneTrip';
 import { OneTripVoice } from './OneTripVoice';
 
 import {
-  MAX_SHOTS,
   MIN_SHOTS,
   selectReferences,
   useQuickEnrollStore,
@@ -24,69 +24,69 @@ import {
 type Props = {
   active?: boolean;
   onClose: () => void;
-  onAddPhoto: () => void;
   onCreated: (product: Product) => void;
   /** One-trip enrollment: spoken name and price, and the C1 timing on save. */
   oneTrip?: OneTripOptions;
+  scanning?: boolean;
+  scannedBarcode?: string;
+  onScan: () => void;
+  onClearBarcode: () => void;
 };
 
 export type OneTripOptions = {
   fixture?: string;
-  preparing?: boolean;
   spoken?: { name: string; price?: number };
 };
 
-const LEGACY_REFERENCE_LIMIT = 8;
-
-export function QuickEnrollSheet({
+export function QuickEnrollForm({
   active = true,
   onClose,
-  onAddPhoto,
   onCreated,
   oneTrip,
+  scanning,
+  scannedBarcode,
+  onScan,
+  onClearBarcode,
 }: Props) {
-  const shots = useQuickEnrollStore((s) => s.shots);
   const dispatch = useQuickEnrollStore((s) => s.dispatch);
+  const referenceCount = useQuickEnrollStore((s) => selectReferences(s).length);
   const create = useCreateProduct();
   const [barcodeError, setBarcodeError] = useState('');
   const [saving, setSaving] = useState(false);
   const productId = useRef<string | null>(null);
-  const referenceLimit = useRef(MAX_SHOTS);
   const pending = useRef(false);
-  const [sheetSpeech, setSheetSpeech] = useState<OneTripOptions['spoken']>();
-  const spoken = sheetSpeech ?? oneTrip?.spoken;
-  const accepted = shots.filter((s) => s.status === 'accepted');
+  const [speechDraft, setSpeechDraft] = useState<OneTripOptions['spoken']>();
+  const spoken = speechDraft ?? oneTrip?.spoken;
 
-  async function save(values: ProductValues, forceNew = false) {
-    if (pending.current || oneTrip?.preparing) return;
+  async function save(values: InlineEnrollValues, forceNew = false) {
+    if (pending.current) return;
     const snapshot = useQuickEnrollStore.getState();
-    let references = selectReferences(snapshot).slice(
-      0,
-      referenceLimit.current,
-    );
+    let references = selectReferences(snapshot).slice(0, MIN_SHOTS);
     if (references.length < MIN_SHOTS) return;
     productId.current ??= newUuid();
     pending.current = true;
     setSaving(true);
     try {
-      const body = {
+      const product = await create.mutateAsync({
         id: productId.current,
         ...values,
         references,
         force_new: forceNew,
-      };
-      const product = await create.mutateAsync(body).catch((error: unknown) => {
-        if (
-          references.length <= LEGACY_REFERENCE_LIMIT ||
-          !isApiError(error) ||
-          error.status !== 409 ||
-          error.code !== 'image_limit'
-        )
-          throw error;
-        referenceLimit.current = LEGACY_REFERENCE_LIMIT;
-        references = references.slice(0, LEGACY_REFERENCE_LIMIT);
-        return create.mutateAsync({ ...body, references });
       });
+      const imported = snapshot.shots
+        .filter((shot) => shot.uri)
+        .filter(
+          (shot) =>
+            !references.some(
+              (reference) => reference.image_id === shot.imageId,
+            ),
+        )
+        .map((shot) => ({
+          uri: shot.uri,
+          width: shot.width,
+          height: shot.height,
+        }));
+      void enqueueProductImport(product.id, imported);
       if (oneTrip)
         finishOneTrip({
           shot_count: references.length,
@@ -128,39 +128,35 @@ export function QuickEnrollSheet({
   }
 
   return (
-    <ProductForm
-      spoken={spoken}
-      footer={
-        oneTrip ? (
-          <OneTripVoice
-            active={active}
-            fixture={oneTrip.fixture}
-            autoStart={!oneTrip.fixture && !spoken}
-            onResult={({ name, price }) =>
-              setSheetSpeech((prev) => ({
-                name: name || prev?.name || oneTrip.spoken?.name || '',
-                price: price ?? prev?.price ?? oneTrip.spoken?.price,
-              }))
-            }
-          />
-        ) : undefined
-      }
-      testID="quick-enroll-sheet"
-      title="Thêm hàng nhanh"
-      photos={accepted.map((shot) => ({ id: shot.id, uri: shot.uri }))}
-      maxPhotos={MAX_SHOTS}
-      minPhotos={MIN_SHOTS}
-      onAddPhoto={onAddPhoto}
-      onRemovePhoto={(id) => dispatch({ type: 'remove', id })}
-      onSave={(values) => void save(values)}
-      saving={saving}
-      preparingPhotos={oneTrip?.preparing}
-      barcodeError={barcodeError}
-      onBarcodeChange={() => setBarcodeError('')}
-      onClose={() => {
-        if (!pending.current) onClose();
-      }}
-      saveLabel="Lưu sản phẩm"
-    />
+    <View style={{ position: 'absolute', left: 0, right: 0, bottom: 104 }}>
+      <InlineEnrollBar
+        scannedBarcode={scannedBarcode}
+        initialName={spoken?.name}
+        initialPrice={spoken?.price}
+        barcodeError={barcodeError}
+        saveDisabled={referenceCount < MIN_SHOTS}
+        scanning={scanning}
+        onScan={onScan}
+        onClearBarcode={onClearBarcode}
+        onSave={(values) => void save(values)}
+        saving={saving}
+        onCancel={() => {
+          if (!pending.current) onClose();
+        }}
+      />
+      {oneTrip ? (
+        <OneTripVoice
+          active={active}
+          fixture={oneTrip.fixture}
+          autoStart={!oneTrip.fixture && !spoken}
+          onResult={({ name, price }) =>
+            setSpeechDraft((prev) => ({
+              name: name || prev?.name || oneTrip.spoken?.name || '',
+              price: price ?? prev?.price ?? oneTrip.spoken?.price,
+            }))
+          }
+        />
+      ) : null}
+    </View>
   );
 }

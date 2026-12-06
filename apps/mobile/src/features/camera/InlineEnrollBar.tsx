@@ -21,19 +21,31 @@ export function InlineEnrollBar({
   onSave,
   onCancel,
   onScan,
+  scanning = false,
   scannedBarcode,
+  initialName = '',
+  initialPrice,
   onClearBarcode,
+  barcodeError,
+  saveDisabled = false,
   saving = false,
 }: {
   onSave: (values: InlineEnrollValues) => void;
   onCancel: () => void;
   onScan: () => void;
+  scanning?: boolean;
   scannedBarcode?: string;
+  initialName?: string;
+  initialPrice?: number;
   onClearBarcode?: () => void;
+  barcodeError?: string;
+  saveDisabled?: boolean;
   saving?: boolean;
 }) {
-  const [name, setName] = useState('');
-  const [price, setPrice] = useState('');
+  const [typedName, setName] = useState<string>();
+  const [typedPrice, setPrice] = useState<string>();
+  const name = typedName ?? initialName;
+  const price = typedPrice ?? (initialPrice ? String(initialPrice) : '');
   const amount = Number(price.replace(/\D/g, '')) || 0;
   return (
     <KeyboardAvoidingView
@@ -61,7 +73,7 @@ export function InlineEnrollBar({
         />
         <CircleButton
           icon={ScanBarcode}
-          accessibilityLabel="Quét mã vạch"
+          accessibilityLabel={scanning ? 'Dừng quét mã vạch' : 'Quét mã vạch'}
           onPress={onScan}
           disabled={saving}
         />
@@ -75,6 +87,11 @@ export function InlineEnrollBar({
             onPress={onClearBarcode ?? (() => {})}
           />
         </View>
+      ) : null}
+      {barcodeError ? (
+        <Text accessibilityRole="alert" style={styles.chipText}>
+          {barcodeError}
+        </Text>
       ) : null}
       <View style={styles.actions}>
         <CircleButton
@@ -95,7 +112,7 @@ export function InlineEnrollBar({
                 : {}),
             })
           }
-          disabled={saving || amount <= 0}
+          disabled={saving || saveDisabled || amount <= 0}
         />
       </View>
     </KeyboardAvoidingView>
