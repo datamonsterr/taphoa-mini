@@ -4,12 +4,7 @@ import {
 } from 'react-native-gesture-handler/jest-utils';
 
 import { uploadPartsAsBlobs } from '@/features/camera/testing';
-import {
-  getDayClose,
-  getTodayReport,
-  listProducts,
-  listSales,
-} from '@/lib/api';
+import { getDayClose, getTodayReport, listSales } from '@/lib/api';
 import * as images from '@/lib/api/images';
 import { businessDate } from '@/lib/date';
 import { formatVnd } from '@/lib/format';
@@ -99,27 +94,14 @@ describe('journey', () => {
     ).toMatchObject({ cash_received: 100000, status: 'completed' });
   });
 
-  it('(c) holds to capture and enrolls an unknown product with a keypad price', async () => {
+  it('(c) keeps removed gallery counters and enrollment keypad out of checkout', async () => {
     setMockScenario('unknown');
     await openCamera();
-    const record = await screen.findByRole('button', { name: 'Chụp để quét' });
-    await fireEvent(record, 'pressIn');
-    await fireEvent(record, 'longPress');
-    await fireEvent(record, 'pressOut');
-    await screen.findByLabelText('15 trên 15 ảnh');
-    await fireEvent.changeText(
-      screen.getByLabelText('Tên (không bắt buộc)'),
-      'Bánh quy',
-    );
-    for (const key of ['1', '5', '000']) await press(key);
-    await press('Lưu sản phẩm');
-    await screen.findByText('Đã thêm Bánh quy');
-    expect(screen).toHavePathname('/');
-
-    const { items } = await listProducts({ q: 'Bánh quy' });
-    expect(items).toHaveLength(1);
-    expect(items[0]).toMatchObject({ name: 'Bánh quy', price: 15000 });
-    expect(useCartStore.getState().lines).toEqual([]);
+    const skipTutorial = screen.queryByRole('button', { name: 'Bỏ qua' });
+    if (skipTutorial) await fireEvent.press(skipTutorial);
+    expect(screen.queryByLabelText(/\d+ trên \d+ ảnh/)).toBeNull();
+    expect(screen.queryByRole('button', { name: '1' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Chụp để quét' })).toBeEnabled();
   });
 
   it('(d) swipe to the shop, edit a price, return with the camera FAB', async () => {

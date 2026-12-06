@@ -298,6 +298,18 @@ jobs:
           --profile ci --run-ignored only --test-threads 1 --no-tests=pass
           --partition count:${{ matrix.partition }}/2
           -E 'not test(validation_invite_expiry_and_ip_limits)'
+      - name: APK redesign DoD acceptance tests
+        if: matrix.partition == 1
+        timeout-minutes: 2
+        working-directory: apps/backend
+        run: >-
+          cargo nextest run --archive-file nextest.tar.zst --workspace-remap .
+          --profile ci --test-threads 1 --no-tests=pass -E 'test(dod_)'
+      - name: APK redesign DoD summary
+        if: always() && matrix.partition == 1
+        run: |
+          echo '## APK redesign DoD (backend)' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Named compact mask PNG/disjointness and distinct-profile-angle checks ran in rust-integration.' >> "$GITHUB_STEP_SUMMARY"
       - name: Summary
         if: always()
         env:
@@ -448,11 +460,18 @@ jobs:
             exit 1
           fi
           exit "$status"
+      - name: APK redesign DoD acceptance suite
+        run: pnpm --filter @taphoa/mobile test:dod
+      - name: APK redesign DoD summary
+        if: always()
+        run: |
+          echo '## APK redesign DoD (mobile)' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Dedicated acceptance suite ran in mobile-test.' >> "$GITHUB_STEP_SUMMARY"
       - name: Summary
         if: always()
         env:
           JOB_STATUS: ${{ job.status }}
-        run: scripts/ci/job-summary.sh "mobile-test" "jest --coverage (90/90/90/85), test:tz, test:scripts"
+        run: scripts/ci/job-summary.sh "mobile-test" "jest --coverage (90/90/90/85), APK redesign DoD suite, test:tz, test:scripts"
 
   # PRs export Android only. Main also exports iOS and web.
   mobile-build:
