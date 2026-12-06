@@ -47,8 +47,12 @@ appId: com.datamonsterr.taphoamini
 - tapOn: 'Đã nhận tiền'
 # back at the camera with an empty cart
 - extendedWaitUntil:
-    visible: 'Giỏ hàng trống'
+    visible: 'Sẵn sàng quét'
     timeout: 30000
+- assertNotVisible:
+    id: 'live-camera-cart'
+- assertNotVisible:
+    id: 'live-cart-bubble'
 # the sale is in the day's report
 - swipe:
     start: '50%,48%'

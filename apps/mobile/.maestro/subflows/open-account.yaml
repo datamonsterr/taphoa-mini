@@ -5,7 +5,7 @@ appId: com.datamonsterr.taphoamini
 # when the app is already on a shop tab it only taps the tab. Ends on the top of the account
 # screen, once the person's own name is shown ("Đang dùng: <name>").
 - extendedWaitUntil:
-    visible: '(Chụp để quét|Bắt đầu quét trực tiếp|Tài khoản)'
+    visible: '(Chụp để quét|Tài khoản)'
     timeout: 60000
 - runFlow:
     when:

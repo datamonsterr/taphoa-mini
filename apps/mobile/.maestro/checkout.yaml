@@ -13,7 +13,12 @@ appId: com.datamonsterr.taphoamini
     file: subflows/enroll-product.yaml
     env:
       PRODUCT_NAME: 'Kẹo dừa'
-# The live Pay button opens checkout directly.
+# Open the bottom-right cart bubble, then tap Pay directly.
+- tapOn:
+    id: 'live-cart-bubble'
+- extendedWaitUntil:
+    visible: 'Thanh toán, 1 món, 15.000đ'
+    timeout: 10000
 - tapOn: 'Thanh toán, 1 món, 15.000đ'
 - extendedWaitUntil:
     visible: 'Tiền mặt'
@@ -33,8 +38,12 @@ appId: com.datamonsterr.taphoamini
 - tapOn: 'Đã nhận tiền'
 # back at the camera with an empty cart
 - extendedWaitUntil:
-    visible: 'Giỏ hàng trống'
+    visible: 'Sẵn sàng quét'
     timeout: 30000
+- assertNotVisible:
+    id: 'live-camera-cart'
+- assertNotVisible:
+    id: 'live-cart-bubble'
 # the sale is in the day's report, as the server computed it
 - swipe:
     start: '50%,48%'

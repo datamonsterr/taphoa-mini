@@ -190,7 +190,7 @@ appId: com.datamonsterr.taphoamini
     id: 'auth-email'
 - assertVisible: 'Chọn người trên máy này'
 # Nobody was activated: no shop screen behind the picker.
-- assertNotVisible: 'Giỏ hàng trống'
+- assertNotVisible: 'Chụp để quét'
 - takeScreenshot: multi-session-07-picker-after-sign-out
 
 # 5. Pick B. B has no PIN, so no sheet opens: B is activated at once and B's store replaces the
@@ -198,7 +198,7 @@ appId: com.datamonsterr.taphoamini
 - tapOn:
     id: 'auth-device-session-0'
 - extendedWaitUntil:
-    visible: 'Giỏ hàng trống'
+    visible: 'Chụp để quét'
     timeout: 60000
 - runFlow: subflows/open-account.yaml
 - extendedWaitUntil:
