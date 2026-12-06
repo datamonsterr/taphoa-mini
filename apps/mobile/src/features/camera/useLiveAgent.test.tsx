@@ -2,7 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react-native';
 
 import { setApiTransport } from '@/lib/api/client';
 import { registerAuthBridge } from '@/lib/api/clerkBridge';
-import { speakVietnamese, stopSpeech } from '@/lib/speech';
+import { speakVietnamese } from '@/lib/speech';
 import type { Scan } from '@/lib/api/types';
 
 import { candidate, detection, scan } from './testing';
@@ -15,7 +15,6 @@ jest.mock('@/lib/speech', () => ({
 
 const transport = jest.fn<Promise<Response>, [Request]>();
 const speak = jest.mocked(speakVietnamese);
-const prompt = 'Có bao nhiêu sản phẩm trên bàn?';
 const tea = detection('tea', {
   candidates: [candidate('tra', 5000, 0.92, 'Trà')],
 });
@@ -59,7 +58,6 @@ test('sends scan context with auth, speaks the reply, and dismisses the bubble',
       }),
     );
     const { result } = await setup(scan([tea]));
-    expect(result.current.message?.text).toBe('Đã nhận diện 1 sản phẩm Trà.');
     await act(() => {
       result.current.submitUtterance('  Trà giá bao nhiêu?  ');
     });
@@ -102,87 +100,19 @@ test('sends scan context with auth, speaks the reply, and dismisses the bubble',
   }
 });
 
-test('dismisses the summary of a single clear detection and keeps voice available', async () => {
-  jest.useFakeTimers();
-  const { result } = await setup(scan([tea]));
-  expect(result.current.message).toEqual({
-    kind: 'reply',
-    text: 'Đã nhận diện 1 sản phẩm Trà.',
-    autoDismiss: true,
-  });
+test.each([
+  ['one clear detection', [tea]],
+  ['multiple detections', [tea, soda]],
+  ['an ambiguous detection', [{ ...tea, match: 'ambiguous' as const }]],
+])('stays silent after a scan with %s', async (_label, detections) => {
+  const { result, onSelectCount, rerender } = await setup();
+  await rerender(scan(detections));
+  expect(result.current.message).toBeNull();
   expect(result.current.isSpeaking).toBe(false);
-  await act(() => {
-    jest.advanceTimersByTime(LIVE_AGENT_REPLY_MS);
-  });
-  expect(result.current.message).toBeNull();
-});
-
-test('keeps all six detections when the 5+ shortcut sets a lower bound', async () => {
-  const items = [
-    tea,
-    soda,
-    detection('third'),
-    detection('fourth'),
-    detection('fifth'),
-    detection('sixth'),
-  ];
-  const { result, onSelectCount } = await setup(scan(items));
-  await act(() => {
-    result.current.selectCount(5);
-  });
-  expect(onSelectCount).toHaveBeenCalledWith(
-    [tea, ...items.slice(2), soda],
-    'tap',
-    5,
-  );
-});
-
-test('keeps the local count question available when a chat request fails', async () => {
-  transport.mockResolvedValue(new Response(null, { status: 503 }));
-  const { result } = await setup(scan([tea, soda]));
-  await act(finishSpeech);
-  await act(() => {
-    result.current.submitUtterance('Có Trà không?');
-  });
-  await waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
-  expect(result.current.message?.text).toBe(prompt);
-  expect(speak).toHaveBeenCalledTimes(1);
-});
-
-test('asks on multiple detections and synchronously selects the highest ranked count', async () => {
-  const { result, onSelectCount } = await setup(scan([soda, tea]));
-  expect(result.current.message).toMatchObject({
-    kind: 'ask_count',
-    text: prompt,
-  });
-  expect(speak).toHaveBeenCalledWith(prompt, expect.any(Function));
-  await act(() => {
-    expect(result.current.selectCount(0)).toBe(false);
-    expect(result.current.selectCount(1)).toBe(true);
-    expect(onSelectCount).toHaveBeenCalledWith([tea], 'tap', 1);
-    expect(result.current.selectCount(1)).toBe(false);
-  });
-  expect(result.current.message).toBeNull();
-  expect(onSelectCount).toHaveBeenCalledTimes(1);
-  expect(stopSpeech).toHaveBeenCalledTimes(1);
+  expect(result.current.selectCount(1)).toBe(false);
+  expect(onSelectCount).not.toHaveBeenCalled();
   expect(transport).not.toHaveBeenCalled();
-});
-
-test('asks on a single ambiguous detection, blocks its own speech, and accepts spoken counts', async () => {
-  const ambiguous = { ...tea, match: 'ambiguous' as const };
-  const { result, onSelectCount } = await setup(scan([ambiguous]));
-  expect(result.current.message?.kind).toBe('ask_count');
-  await act(() => {
-    result.current.submitUtterance('một món');
-    expect(onSelectCount).not.toHaveBeenCalled();
-  });
-  await act(finishSpeech);
-  await act(() => {
-    result.current.submitUtterance('Mình thấy hai sản phẩm.');
-    expect(onSelectCount).toHaveBeenCalledWith([ambiguous], 'voice', 2);
-  });
-  expect(result.current.message).toBeNull();
-  expect(transport).not.toHaveBeenCalled();
+  expect(speak).not.toHaveBeenCalled();
 });
 
 test('uses a backend count card without treating a product question as a count', async () => {
@@ -204,7 +134,7 @@ test('uses a backend count card without treating a product question as a count',
   await waitFor(() =>
     expect(result.current.message).toEqual({
       kind: 'ask_count',
-      text: prompt,
+      text: 'Có bao nhiêu món?',
       autoDismiss: false,
     }),
   );
@@ -213,6 +143,13 @@ test('uses a backend count card without treating a product question as a count',
     expect.any(Function),
   );
   expect(onSelectCount).not.toHaveBeenCalled();
+  expect(transport).toHaveBeenCalledTimes(1);
+  await act(finishSpeech);
+  await act(() => {
+    result.current.submitUtterance('một món');
+  });
+  expect(onSelectCount).toHaveBeenCalledWith([tea], 'voice', 1);
+  expect(result.current.message).toBeNull();
   expect(transport).toHaveBeenCalledTimes(1);
 });
 
@@ -293,8 +230,8 @@ test('ignores an in-flight reply when the scan changes, and allows dismissing a 
   await act(() => {
     reply(Response.json({ reply: 'Kết quả cũ.' }));
   });
-  expect(result.current.message?.text).toBe(prompt);
-  expect(speak).toHaveBeenCalledTimes(1);
+  expect(result.current.message).toBeNull();
+  expect(speak).not.toHaveBeenCalled();
   await act(result.current.dismiss);
   expect(result.current.message).toBeNull();
   expect(result.current.isSpeaking).toBe(false);
