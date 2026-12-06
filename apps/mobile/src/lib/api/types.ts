@@ -14,7 +14,10 @@ export type ImagePurpose = Schemas['ImagePurpose'];
 export type Scan = Omit<Schemas['Scan'], 'detections'> & {
   detections: Detection[];
 };
-export type Detection = Schemas['Detection'] & { proposal_id?: string | null };
+export type Detection = Schemas['Detection'] & {
+  mask?: Schemas['Detection']['mask'] | null;
+  proposal_id?: string | null;
+};
 export type Candidate = Schemas['Candidate'];
 export type Category = Schemas['Category'];
 export type Product = Schemas['Product'];
