@@ -46,13 +46,18 @@ appId: com.datamonsterr.taphoamini
 - tapOn: 'Quay lại'
 - tapOn: 'Mở camera'
 - extendedWaitUntil:
-    visible: '(Chụp để quét|Bắt đầu quét trực tiếp)'
+    visible: 'Sẵn sàng quét'
     timeout: 15000
 - runFlow:
     file: subflows/enroll-product.yaml
     env:
       PRODUCT_NAME: 'Kẹo dừa'
-# cart: the product enrolled and added itself (15.000đ)
+# cart: open the bubble to reach Pay (15.000đ)
+- tapOn:
+    id: 'live-cart-bubble'
+- extendedWaitUntil:
+    visible: 'Thanh toán, 1 món, 15.000đ'
+    timeout: 10000
 - tapOn: 'Thanh toán, 1 món, 15.000đ'
 # Select the profile created from Sổ nợ.
 - extendedWaitUntil:
@@ -74,8 +79,12 @@ appId: com.datamonsterr.taphoamini
 - tapOn: 'Ghi nợ 15.000đ'
 # back at the camera with an empty cart
 - extendedWaitUntil:
-    visible: 'Giỏ hàng trống'
+    visible: 'Sẵn sàng quét'
     timeout: 30000
+- assertNotVisible:
+    id: 'live-camera-cart'
+- assertNotVisible:
+    id: 'live-cart-bubble'
 # the dashboard card shows the debt as the server computed it
 - swipe:
     start: '50%,48%'

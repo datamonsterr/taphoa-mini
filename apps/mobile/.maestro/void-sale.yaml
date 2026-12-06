@@ -12,6 +12,11 @@ appId: com.datamonsterr.taphoamini
     file: subflows/enroll-product.yaml
     env:
       PRODUCT_NAME: 'Kẹo dừa'
+- tapOn:
+    id: 'live-cart-bubble'
+- extendedWaitUntil:
+    visible: 'Thanh toán, 1 món, 15.000đ'
+    timeout: 10000
 - tapOn: 'Thanh toán, 1 món, 15.000đ'
 - extendedWaitUntil:
     visible: 'Tiền mặt'
@@ -23,8 +28,12 @@ appId: com.datamonsterr.taphoamini
     timeout: 20000
 - tapOn: 'Đã nhận tiền'
 - extendedWaitUntil:
-    visible: 'Giỏ hàng trống'
+    visible: 'Sẵn sàng quét'
     timeout: 30000
+- assertNotVisible:
+    id: 'live-camera-cart'
+- assertNotVisible:
+    id: 'live-cart-bubble'
 - swipe:
     start: '50%,48%'
     end: '50%,16%'

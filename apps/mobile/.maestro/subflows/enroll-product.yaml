@@ -1,37 +1,52 @@
 appId: com.datamonsterr.taphoamini
 ---
-# Stage a product through the dedicated enrollment route for stock and checkout tests.
-# Input: PRODUCT_NAME, optional BARCODE. The price is 15.000đ.
-- openLink: 'taphoa://enroll'
+# Stage a product through the inline camera enrollment bar and add 1 unit to the cart
+# from Kho, returning to the camera with the cart bubble ready.
+# Input: PRODUCT_NAME. The price is 15.000đ.
 - extendedWaitUntil:
-    visible: 'Thêm ảnh góc khác'
+    visible: 'Sẵn sàng quét'
     timeout: 20000
-- tapOn: 'Thêm ảnh góc khác'
-- tapOn: 'Chụp'
-- extendedWaitUntil:
-    visible: '1/5'
-    timeout: 20000
-- tapOn: 'Tên (không bắt buộc)'
-- inputText: ${PRODUCT_NAME}
-# Enter blurs the single-line name field and closes the keyboard. Android Back can close
-# the enroll sheet when keyboard detection fails.
-- pressKey: Enter
+- longPressOn: 'Chụp để quét'
 - runFlow:
     when:
-      true: ${typeof BARCODE !== 'undefined' && BARCODE !== ''}
+      visible: '(While using the app|Only this time|Allow|Chỉ khi dùng ứng dụng|Cho phép).*'
     commands:
-      - tapOn: 'Mã vạch (không bắt buộc)'
-      - inputText: ${BARCODE}
-      - pressKey: Enter
-- assertVisible: 'Lưu vào kho và thêm vào giỏ'
+      - tapOn: '(While using the app|Only this time|Allow|Chỉ khi dùng ứng dụng|Cho phép).*'
 - extendedWaitUntil:
-    visible: 'Lưu vào kho và thêm vào giỏ'
-    timeout: 10000
-- tapOn: '1'
-- tapOn: '5'
-- tapOn: '000'
-- assertVisible: '15.000đ'
-- tapOn: 'Lưu vào kho và thêm vào giỏ'
+    visible:
+      id: 'inline-enroll-bar'
+    timeout: 35000
+- tapOn: 'Tên (không bắt buộc)'
+- inputText: ${PRODUCT_NAME}
+# Enter blurs the single-line name field without sending Android Back.
+- pressKey: Enter
+- tapOn: 'Giá bán'
+- inputText: '15000'
+- pressKey: Enter
+- assertVisible: '15000'
 - extendedWaitUntil:
-    visible: 'Thanh toán, 1 món, 15.000đ'
+    visible:
+      text: 'Lưu sản phẩm'
+      enabled: true
+    timeout: 90000
+- tapOn: 'Lưu sản phẩm'
+- extendedWaitUntil:
+    visible: ${'Đã thêm ' + PRODUCT_NAME}
     timeout: 30000
+# Add 1 unit to the cart from Kho so checkout, debt, and grid flows have a predictable item.
+- swipe:
+    start: '50%,48%'
+    end: '50%,16%'
+- extendedWaitUntil:
+    visible: ${PRODUCT_NAME + ', 15.000đ'}
+    timeout: 20000
+- tapOn: ${'Thêm ' + PRODUCT_NAME + ' vào giỏ'}
+- extendedWaitUntil:
+    visible: 'Giỏ hàng: 1 món, 15.000đ'
+    timeout: 10000
+- tapOn: 'Mở camera'
+- extendedWaitUntil:
+    visible: 'Sẵn sàng quét'
+    timeout: 15000
+- assertVisible:
+    id: 'live-cart-bubble'

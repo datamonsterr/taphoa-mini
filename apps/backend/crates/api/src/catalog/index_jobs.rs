@@ -486,7 +486,7 @@ async fn run_job(
     let curated = if job.profile_image_ids.is_empty() {
         Vec::new()
     } else {
-        curate_profile(
+        match curate_profile(
             &images,
             &job.profile_image_ids,
             &embedder,
@@ -494,11 +494,25 @@ async fn run_job(
             &slots,
             state,
         )
-        .await?
+        .await
+        {
+            Ok(curated) => curated,
+            Err(error) if error.is::<profile::InsufficientViews>() => {
+                tracing::warn!(
+                    job_id = %job.id,
+                    product_id = %job.product_id,
+                    %error,
+                    "profile curation found insufficient distinct views; falling back to submitted references"
+                );
+                Vec::new()
+            }
+            Err(error) => return Err(error),
+        }
     };
     let mut embeddings = Vec::with_capacity(images.len() * 2);
     for image in images.iter().filter(|image| {
-        !job.profile_image_ids.contains(&image.image_id)
+        curated.is_empty()
+            || !job.profile_image_ids.contains(&image.image_id)
             || curated.iter().any(|kept| kept.image_id == image.image_id)
     }) {
         let bbox = image

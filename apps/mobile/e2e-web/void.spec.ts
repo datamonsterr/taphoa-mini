@@ -35,12 +35,15 @@ test.describe('void a sale', () => {
     await voided;
     await expect(page.getByTestId('sale-status')).toHaveText('Đã hủy');
 
-    const [after] = await Promise.all([
-      waitForApi(page, 'GET', '/v1/reports/today'),
-      page.goto('/dashboard'),
-    ]);
-    expect(after.body.sales_count).toBe(2);
-    expect(after.body.revenue).toBeLessThan(before.body.revenue);
-    await expectDashboardShows(page, after.body);
+    await page.getByRole('button', { name: 'Đơn gần đây' }).click();
+    await expect(
+      page.getByRole('heading', { name: 'Đơn gần đây' }),
+    ).toBeVisible();
+    await page.getByRole('button', { name: 'Quay lại' }).click();
+    await expect(page.getByRole('heading', { name: 'Báo cáo' })).toBeVisible();
+    const after = await store.api.get('/v1/reports/today');
+    expect(after.sales_count).toBe(2);
+    expect(after.revenue).toBeLessThan(before.body.revenue);
+    await expectDashboardShows(page, after);
   });
 });

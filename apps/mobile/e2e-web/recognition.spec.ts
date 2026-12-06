@@ -1,44 +1,41 @@
-import type { Page } from '@playwright/test';
+import type { Page, Response } from '@playwright/test';
 import {
   button,
   callInference,
+  createSamplePhotoUri,
   expect,
-  expectLiveVideo,
   fillEnroll,
   formatVnd,
   openCamera,
   payPill,
-  saveEnroll,
+  recordApi,
+  retake,
+  saveProduct,
   scanAndAdd,
   seedScannableProduct,
   shoot,
+  shutter,
+  startGuidedEnrollment,
   test,
+  withScanSlot,
 } from './fixtures';
 
 const PRODUCT = { name: 'Kẹo dừa E2E', price: 15_000 };
 
-async function addAngle(page: Page) {
-  await button(page, 'Thêm ảnh góc khác').click();
-  const dialog = page.getByRole('dialog');
-  await expectLiveVideo(dialog);
-  await button(dialog, 'Chụp').click();
-  await expect(dialog).toHaveCount(0);
-}
-
-/** Open the dedicated enrollment form with a photo from its own capture modal. */
-async function openEnrollment(page: Page, product = PRODUCT) {
-  await page.goto('/enroll');
-  await addAngle(page);
+/** Open the dedicated enrollment form with a photo URI. */
+async function openEnrollment(page: Page, photoUri: string, product = PRODUCT) {
+  await page.goto(`/enroll?photoUri=${encodeURIComponent(photoUri)}`);
   await fillEnroll(page, product);
 }
 
 /** Stage the dedicated enrollment form on two pages to exercise duplicate resolution. */
 async function duplicateEnroll(camera: Page) {
+  const photoUri = await createSamplePhotoUri(camera);
   const page = await camera.context().newPage();
-  await openEnrollment(page, { name: 'Bản sao', price: 9000 });
-  await openEnrollment(camera);
+  await openEnrollment(page, photoUri, { name: 'Bản sao', price: 9000 });
+  await openEnrollment(camera, photoUri);
   const product = await callInference(camera, 'POST', '/v1/products', () =>
-    button(camera, 'Lưu vào kho và thêm vào giỏ').click(),
+    saveProduct(camera).click(),
   );
   return { page, product };
 }
@@ -59,6 +56,8 @@ test.describe('recognition and enroll (real models)', () => {
       expect(detection).toMatchObject({ match: 'unknown', candidates: [] });
     await expect(payPill(page)).toHaveCount(0);
 
+    await retake(page).click();
+    await expect(shutter(page)).toBeEnabled();
     const product = await seedScannableProduct(store.api, {
       ...PRODUCT,
       cost_price: 7500,
@@ -70,16 +69,62 @@ test.describe('recognition and enroll (real models)', () => {
     );
   });
 
-  test('enroll with an extra angle uploads both photos and creates one product', async ({
+  test('guided inline enrollment creates product with 3 references and imports extra angles asynchronously', async ({
     page,
+    store,
   }) => {
-    await openEnrollment(page, { name: 'Hai góc', price: 7000 });
-    await addAngle(page);
-    await expect(page.getByText('2/5')).toBeVisible();
-    const { images, product } = await saveEnroll(page, 2);
-    expect(images.map((i) => i.status)).toEqual([201, 201]);
-    expect(product.requestBody.image_ids).toEqual(images.map((i) => i.body.id));
-    expect(product.body.images).toHaveLength(2);
+    test.setTimeout(150_000);
+    await openCamera(page);
+    const bar = page.getByTestId('inline-enroll-bar');
+    const save = button(bar, 'Lưu sản phẩm');
+
+    await withScanSlot(async () => {
+      let segmented = 0;
+      const onSegment = (response: Response) => {
+        if (
+          response.request().method() === 'POST' &&
+          new URL(response.url()).pathname === '/v1/segment/points'
+        )
+          segmented += 1;
+      };
+      page.on('response', onSegment);
+      try {
+        await startGuidedEnrollment(page);
+        await expect(bar).toBeVisible({ timeout: 20_000 });
+        await expect.poll(() => segmented, { timeout: 80_000 }).toBe(15);
+      } finally {
+        page.off('response', onSegment);
+      }
+    });
+
+    await bar
+      .getByRole('textbox', { name: 'Tên (không bắt buộc)' })
+      .fill('Nhiều góc');
+    await bar.getByLabel('Giá bán', { exact: true }).fill('7000');
+    await expect(save).toBeEnabled();
+
+    const extraImages = recordApi(
+      page,
+      'POST',
+      /\/v1\/products\/[^/]+\/images$/,
+    );
+    const created = await callInference(page, 'POST', '/v1/products', () =>
+      save.click(),
+    );
+    await expect(bar).toHaveCount(0, { timeout: 30_000 });
+    expect(created.requestBody.references).toHaveLength(3);
+    expect(created.body.images).toHaveLength(3);
+
+    await expect
+      .poll(
+        async () =>
+          (await store.api.get(`/v1/products/${created.body.id}`)).images
+            .length,
+        { timeout: 30_000 },
+      )
+      .toBe(15);
+    expect(await extraImages.stop()).toHaveLength(12);
+    await store.api.waitForIndex(created.body.id);
   });
 
   test('enrolling the same item again: the server suspects a duplicate; merge adds a photo to the existing product', async ({
@@ -87,12 +132,13 @@ test.describe('recognition and enroll (real models)', () => {
     store,
   }) => {
     const { page, product } = await duplicateEnroll(camera);
+    await store.api.waitForIndex(product.body.id);
 
     const duplicate = await callInference(
       page,
       'POST',
       '/v1/products',
-      () => button(page, 'Lưu vào kho và thêm vào giỏ').click(),
+      () => saveProduct(page).click(),
       409,
     );
     expect(duplicate.body.code).toBe('duplicate_suspected');
@@ -119,12 +165,13 @@ test.describe('recognition and enroll (real models)', () => {
     page: camera,
     store,
   }) => {
-    const { page } = await duplicateEnroll(camera);
+    const { page, product } = await duplicateEnroll(camera);
+    await store.api.waitForIndex(product.body.id);
     await callInference(
       page,
       'POST',
       '/v1/products',
-      () => button(page, 'Lưu vào kho và thêm vào giỏ').click(),
+      () => saveProduct(page).click(),
       409,
     );
     const forced = await callInference(page, 'POST', '/v1/products', () =>

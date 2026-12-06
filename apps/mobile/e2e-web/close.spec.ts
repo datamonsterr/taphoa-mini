@@ -78,7 +78,7 @@ test.describe('close the day', () => {
     await expect(save(page)).toBeEnabled();
     await button(page, 'Xóa').click();
     await expect(save(page)).toBeDisabled();
-    await button(page, 'Đóng').click();
+    await button(page, 'Đóng').first().click();
     await expect(heading(page)).toBeVisible();
   });
 

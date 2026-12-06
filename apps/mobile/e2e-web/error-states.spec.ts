@@ -16,6 +16,7 @@ import {
   openCamera,
   openShop,
   payPill,
+  retake,
   seedTradingDay,
   signInAs,
   signInScreen,
@@ -721,6 +722,8 @@ test.describe('#180 camera scan', () => {
     ).toBeVisible({ timeout: 30_000 });
     await expect(page.getByText('Đang nhận diện…')).toHaveCount(0);
     await shot(page, testInfo, 'issue-180-scan-timeout');
+    await expect(retake(page)).toBeEnabled();
+    await retake(page).click();
     await expect(shutter(page)).toBeEnabled();
     await shutter(page).click();
     await expect.poll(() => calls).toBe(2);

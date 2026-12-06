@@ -36,7 +36,7 @@ test.describe('add expense', () => {
     page.on('request', (r) => {
       if (r.method() === 'POST') posts.push(r.url());
     });
-    await button(page, 'Đóng').click();
+    await button(page, 'Đóng').first().click();
     await expect(heading(page)).toBeVisible();
     expect(posts).toEqual([]);
   });

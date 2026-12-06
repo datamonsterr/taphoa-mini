@@ -3,8 +3,10 @@ import {
   expect,
   expectLiveVideo,
   formatVnd,
+  hydrate,
   openCamera,
   payPill,
+  retake,
   scanAndAdd,
   seedScannableProduct,
   shoot,
@@ -41,10 +43,13 @@ test.describe('live camera', () => {
     ]) {
       await expect(button(page, name)).toHaveCount(0);
     }
+    await expect(page.getByTestId('live-camera-cart')).toHaveCount(0);
+    await expect(page.getByTestId('live-cart-bubble')).toHaveCount(0);
+    await expect(page.getByTestId('live-object-box')).toHaveCount(0);
     await expect(payPill(page)).toHaveCount(0);
   });
 
-  test('a matched scan automatically adds the product, and Pay opens checkout', async ({
+  test('a matched scan automatically adds the product, collapses to cart bubble, and Pay opens checkout', async ({
     page,
     store,
   }) => {
@@ -54,7 +59,17 @@ test.describe('live camera', () => {
     await expect(payPill(page)).toHaveAccessibleName(
       `Thanh toán, 1 món, ${formatVnd(coca.price)}`,
     );
-    await expectLiveVideo(page);
+    await expect(page.getByTestId('live-camera-photo')).toBeVisible();
+    await expect(retake(page)).toBeEnabled();
+
+    const cart = page.getByTestId('live-camera-cart');
+    await button(cart, 'Đóng').click();
+    await expect(cart).toHaveCount(0);
+    const bubble = page.getByTestId('live-cart-bubble');
+    await expect(bubble).toHaveAccessibleName('Mở giỏ hàng, 1 món');
+    await bubble.click();
+    await expect(cart).toBeVisible();
+
     await payPill(page).click();
     await expect(page).toHaveURL(/\/pay/);
     await expect(
@@ -62,16 +77,36 @@ test.describe('live camera', () => {
     ).toBeVisible();
   });
 
-  test('the same button starts another multi scan while the preview stays live', async ({
+  test('Retake returns to the live preview and starts another multi scan', async ({
     page,
   }) => {
     await openCamera(page);
     const first = await shoot(page);
+    await retake(page).click();
     await expectLiveVideo(page);
+    await expect(shutter(page)).toBeEnabled();
     const again = await shoot(page);
     expect(again.body.id).not.toBe(first.body.id);
-    await expectLiveVideo(page);
+    await expect(page.getByTestId('live-camera-photo')).toBeVisible();
     await expect(payPill(page)).toHaveCount(0);
+  });
+
+  test('interactive 4-step tutorial can be stepped through and persists completion', async ({
+    page,
+  }) => {
+    await openCamera(page, '/', { dismissTutorial: false });
+    await expect(page.getByText('1/4')).toBeVisible();
+    await button(page, 'Tiếp').click();
+    await expect(page.getByText('2/4')).toBeVisible();
+    await button(page, 'Tiếp').click();
+    await expect(page.getByText('3/4')).toBeVisible();
+    await button(page, 'Tiếp').click();
+    await expect(page.getByText('4/4')).toBeVisible();
+    await button(page, 'Hoàn tất').click();
+    await expect(button(page, 'Bỏ qua')).toHaveCount(0);
+    await page.reload();
+    await hydrate(page, shopHome(page));
+    await expect(button(page, 'Bỏ qua')).toHaveCount(0);
   });
 
   test('an upward swipe on the preview opens the shop', async ({ page }) => {

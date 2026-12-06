@@ -3,9 +3,9 @@ import {
   button,
   callApi,
   callInference,
+  createSamplePhotoUri,
   expect,
   expectDashboardShows,
-  expectLiveVideo,
   formatVnd,
   openShopLoading,
   recordApi,
@@ -328,17 +328,24 @@ test.describe('dashboard alerts and review', () => {
     await expect(
       page.getByRole('textbox', { name: 'Tên (không bắt buộc)' }),
     ).toHaveValue('Kẹo lạc');
-    await expect(page.getByLabel('Giá bán', { exact: true })).toHaveText(
-      formatVnd(line.unit_price),
+    await expect(page.getByLabel('Giá bán', { exact: true })).toHaveValue(
+      String(line.unit_price),
     );
-    // a product needs a photo and the sale left none: shoot one
     const save = button(page, 'Lưu vào kho và thêm vào giỏ');
-    await expect(page.getByText('0/5')).toBeVisible();
     await expect(save).toBeDisabled();
-    await button(page, 'Thêm ảnh góc khác').click();
-    const dialog = page.getByRole('dialog');
-    await expectLiveVideo(dialog);
-    await button(dialog, 'Chụp').click();
+    await button(page, 'Đóng').click();
+    await expect(heading(page)).toBeVisible();
+
+    const photoUri = await createSamplePhotoUri(page);
+    await page.goto(
+      `/enroll?manualLineId=${line.line_id}&name=${encodeURIComponent(line.manual_label)}&price=${line.unit_price}&photoUri=${encodeURIComponent(photoUri)}`,
+    );
+    await expect(
+      page.getByRole('textbox', { name: 'Tên (không bắt buộc)' }),
+    ).toHaveValue('Kẹo lạc');
+    await expect(page.getByLabel('Giá bán', { exact: true })).toHaveValue(
+      String(line.unit_price),
+    );
     await expect(save).toBeEnabled();
 
     const uploads = recordApi(page, 'POST', '/v1/images');

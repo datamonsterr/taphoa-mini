@@ -48,7 +48,12 @@ appId: com.datamonsterr.taphoamini
     file: subflows/sign-in.yaml
     env:
       EMAIL: ${output.email}
-- assertVisible: 'Giỏ hàng trống'
+- extendedWaitUntil:
+    visible: 'Sẵn sàng quét'
+    timeout: 30000
+- assertVisible: 'Chụp để quét'
+- assertNotVisible: 'Bỏ qua'
+- assertNotVisible: 'Giỏ hàng trống'
 - runFlow: subflows/open-account.yaml
 - extendedWaitUntil:
     visible: 'Tạp hóa Maestro'

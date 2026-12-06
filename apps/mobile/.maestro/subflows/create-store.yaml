@@ -38,6 +38,28 @@ appId: com.datamonsterr.taphoamini
 # Enter submits the form (the display-name field's onSubmitEditing).
 - pressKey: Enter
 - extendedWaitUntil:
-    visible: '(Chụp để quét|Bắt đầu quét trực tiếp)'
+    visible: 'Chụp để quét'
     timeout: 60000
-- assertVisible: 'Giỏ hàng trống'
+# First-run interactive tutorial appears on a brand-new install; dismiss it so flows start on a clear camera.
+- runFlow:
+    when:
+      true: ${typeof ELDER_ASKED === 'undefined' || ELDER_ASKED !== 'true'}
+    commands:
+      - extendedWaitUntil:
+          visible: 'Bỏ qua'
+          timeout: 15000
+      - assertVisible: '1/4'
+      - tapOn: 'Bỏ qua'
+      - assertNotVisible: 'Bỏ qua'
+- runFlow:
+    when:
+      true: ${typeof ELDER_ASKED !== 'undefined' && ELDER_ASKED === 'true'}
+    commands:
+      - assertNotVisible: 'Bỏ qua'
+- extendedWaitUntil:
+    visible: 'Sẵn sàng quét'
+    timeout: 30000
+- assertNotVisible:
+    id: 'live-camera-cart'
+- assertNotVisible:
+    id: 'live-cart-bubble'

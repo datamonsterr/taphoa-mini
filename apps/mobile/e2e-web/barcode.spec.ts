@@ -8,22 +8,22 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { signInPage } from './clerk-auth';
+import type { Response } from '@playwright/test';
 import {
   button,
   callApi,
   callInference,
   expect,
-  expectLiveVideo,
-  saveProduct,
+  openCamera,
+  signInAs,
+  startGuidedEnrollment,
   test,
-  typeAmount,
+  withScanSlot,
 } from './fixtures';
 
 // A real EAN-13 image, decoded by expo-camera's web detector from Chromium's fake webcam.
 // Generate another clip with fixtures/make-video.sh fixtures/barcode.jpg <output.mjpeg>.
 const CODE = '4006381333931';
-const USED = '8931234567890';
 test.use({
   signedIn: false,
   actionTimeout: 15_000,
@@ -60,69 +60,63 @@ test('enroll with barcode duplicate correction and edit the saved barcode', asyn
     price: 9000,
   });
   const seeded = await store.api.patch(`/v1/products/${existing.id}`, {
-    barcode: USED,
+    barcode: CODE,
   });
-  expect(seeded.barcode).toBe(USED);
+  expect(seeded.barcode).toBe(CODE);
   const shots =
     process.env.I89_SHOTS_DIR ?? testInfo.outputPath('barcode-shots');
   mkdirSync(shots, { recursive: true });
-  await signInPage(page, store.user.email);
-  await page.goto('/enroll?barcode=' + CODE);
-  const field = page.getByRole('textbox', { name: 'Mã vạch (không bắt buộc)' });
-  const typeBarcode = async (code: string) => {
-    await field.click();
-    await field.press('ControlOrMeta+A');
-    await field.press('Backspace');
-    if (code) await field.pressSequentially(code);
-    await expect(field).toHaveValue(code);
-    await field.blur();
-  };
-  await expect(field).toHaveValue(CODE);
-  await page.evaluate(() => document.fonts.ready);
-  await expect
-    .poll(() =>
-      page
-        .getByTestId('sheet-panel')
-        .evaluate((el) => new DOMMatrix(getComputedStyle(el).transform).m42),
-    )
-    .toBe(0);
-  await page.screenshot({ path: path.join(shots, 'enroll-barcode.png') });
+  await signInAs(page, store.user, store.api);
+  await openCamera(page);
 
-  await button(page, 'Thêm ảnh góc khác').click();
-  await expectLiveVideo(page.getByRole('dialog'));
-  await button(page, 'Chụp').click();
-  await expect(page.getByText('1/5')).toBeVisible();
-  await page
+  const bar = page.getByTestId('inline-enroll-bar');
+  await withScanSlot(async () => {
+    let segmented = 0;
+    const onSegment = (response: Response) => {
+      if (
+        response.request().method() === 'POST' &&
+        new URL(response.url()).pathname === '/v1/segment/points'
+      )
+        segmented += 1;
+    };
+    page.on('response', onSegment);
+    try {
+      await startGuidedEnrollment(page);
+      await expect(bar).toBeVisible({ timeout: 20_000 });
+      await expect.poll(() => segmented, { timeout: 80_000 }).toBe(15);
+    } finally {
+      page.off('response', onSegment);
+    }
+  });
+
+  await bar
     .getByRole('textbox', { name: 'Tên (không bắt buộc)' })
     .fill('Hàng mã vạch');
-  await typeBarcode(USED);
-  await typeAmount(page, 12000);
-  await expect(field).toHaveValue(USED);
-  await callInference(
-    page,
-    'POST',
-    '/v1/products',
-    () => saveProduct(page).click(),
-    409,
-  );
-  await expect(page.getByText('Mã vạch đã dùng cho Mã đã dùng')).toBeVisible();
-  await page
-    .getByText('Mã vạch đã dùng cho Mã đã dùng')
-    .scrollIntoViewIfNeeded();
+  await bar.getByLabel('Giá bán', { exact: true }).fill('12000');
+  await button(bar, 'Quét mã vạch').click();
+  await expect(bar.getByText(CODE)).toBeVisible();
+  await page.screenshot({ path: path.join(shots, 'enroll-barcode.png') });
+
+  const save = button(bar, 'Lưu sản phẩm');
+  await expect(save).toBeEnabled();
+  await callInference(page, 'POST', '/v1/products', () => save.click(), 409);
+  await expect(bar.getByText('Mã vạch đã dùng cho Mã đã dùng')).toBeVisible();
   await page.screenshot({ path: path.join(shots, 'duplicate-barcode.png') });
-  await typeBarcode(CODE);
+
+  await button(bar, 'Xóa mã vạch').click();
+  await expect(bar.getByText(CODE)).toHaveCount(0);
   const created = await callInference(page, 'POST', '/v1/products', () =>
-    saveProduct(page).click(),
+    save.click(),
   );
-  expect(created.requestBody.barcode).toBe(CODE);
-  await expect(page).not.toHaveURL(/\/enroll/);
+  expect(created.requestBody.barcode).toBeUndefined();
+  await expect(bar).toHaveCount(0, { timeout: 30_000 });
+
+  await store.api.patch(`/v1/products/${existing.id}`, { barcode: null });
   await page.goto('/inventory');
   await button(page, 'Hàng mã vạch, 12.000đ').click();
   await button(page, 'Sửa giá').click();
-  await expect(field).toHaveValue(CODE);
-  await typeBarcode('');
   await button(page, 'Quét mã vạch').click();
-  await expect(field).toHaveValue(CODE);
+  await expect(page.getByText(CODE)).toBeVisible();
   await expect
     .poll(() =>
       page
@@ -131,14 +125,13 @@ test('enroll with barcode duplicate correction and edit the saved barcode', asyn
     )
     .toBe(0);
   await page.screenshot({ path: path.join(shots, 'product-edit-barcode.png') });
-  await typeBarcode('12345678');
   const patched = await callApi(
     page,
     'PATCH',
     `/v1/products/${created.body.id}`,
     () => button(page, 'Lưu giá').click(),
   );
-  expect(patched.requestBody.barcode).toBe('12345678');
-  await expect(page.getByText('Mã vạch · 12345678')).toBeVisible();
+  expect(patched.requestBody.barcode).toBe(CODE);
+  await expect(page.getByText(`Mã vạch · ${CODE}`)).toBeVisible();
   await page.screenshot({ path: path.join(shots, 'product-barcode.png') });
 });

@@ -17,7 +17,7 @@ appId: com.datamonsterr.taphoamini
 - takeScreenshot: inventory-01-empty
 - tapOn: 'Mở camera'
 - extendedWaitUntil:
-    visible: '(Chụp để quét|Bắt đầu quét trực tiếp)'
+    visible: 'Sẵn sàng quét'
     timeout: 20000
 - runFlow:
     file: subflows/enroll-product.yaml

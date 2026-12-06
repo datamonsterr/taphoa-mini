@@ -1,7 +1,7 @@
 appId: com.datamonsterr.taphoamini
 ---
-# The emulator's virtual camera cannot display a barcode. Exercise the real typed field,
-# persistence, and editing here.
+# The emulator's virtual camera cannot display a barcode. Seed a barcoded product via the host API
+# and exercise barcode persistence, the BarcodeField chip + scanner button, and clearing in EditPriceSheet.
 - runFlow: subflows/launch.yaml
 - runFlow: subflows/sign-in.yaml
 - runFlow:
@@ -9,8 +9,8 @@ appId: com.datamonsterr.taphoamini
     env:
       STORE_NAME: 'Tap hoa Barcode'
       OWNER_NAME: 'Co Ba'
-- runFlow:
-    file: subflows/enroll-product.yaml
+- runScript:
+    file: subflows/barcode-seed.js
     env:
       PRODUCT_NAME: 'Hang ma vach'
       BARCODE: '4006381333931'
@@ -25,12 +25,17 @@ appId: com.datamonsterr.taphoamini
     visible: 'Mã vạch · 4006381333931'
     timeout: 20000
 - tapOn: 'Sửa giá'
-- tapOn: 'Mã vạch (không bắt buộc)'
-- eraseText
-- inputText: '12345678'
-- pressKey: Enter
+- extendedWaitUntil:
+    visible: '4006381333931'
+    timeout: 10000
+- assertVisible: 'Quét mã vạch'
+- assertVisible: 'Xóa mã vạch'
+- assertNotVisible: 'Mã vạch (không bắt buộc)'
 - takeScreenshot: barcode-02-product-edit
+- tapOn: 'Xóa mã vạch'
+- assertNotVisible: '4006381333931'
 - tapOn: 'Lưu giá'
 - extendedWaitUntil:
-    visible: 'Mã vạch · 12345678'
+    notVisible: 'Mã vạch · 4006381333931'
     timeout: 20000
+- assertVisible: 'Hang ma vach'

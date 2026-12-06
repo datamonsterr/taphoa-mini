@@ -22,7 +22,7 @@ use taphoa_api::{
     model_holder::ModelHolder,
     storage::{ObjectStore, SignedUrl},
 };
-use taphoa_recognition::{EmbedError, Embedder, MockEmbedder, MockEmbedder768};
+use taphoa_recognition::{EmbedError, Embedder, MockEmbedder, MockEmbedder768, MockPointSegmenter};
 use uuid::Uuid;
 
 async fn process_next(
@@ -1305,5 +1305,106 @@ async fn unavailable_models_retry_past_five_claims_then_recover() {
         .await
         .unwrap();
     assert_eq!(status, "done");
+    cleanup(&pool, store_id).await;
+}
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn profile_curation_insufficient_views_falls_back_to_submitted_references() {
+    let _guard = serial_guard().await;
+    let pool = pool().await;
+
+    let storage = Arc::new(MemStore::default());
+    let embedder: Arc<dyn Embedder> = Arc::new(MockEmbedder);
+    let slots = Arc::new(tokio::sync::Semaphore::new(2));
+    let cfg = test_config();
+
+    let store_id = new_store(&pool).await;
+    let product_id = new_product(&pool, store_id).await;
+
+    let mut reference_ids = Vec::new();
+    for position in 0..3 {
+        let img_key = format!("img/{}.png", Uuid::new_v4());
+        let image_id = new_image(&pool, store_id, &storage, &img_key).await;
+        attach_image_with_cutout(&pool, store_id, product_id, image_id, position, &storage).await;
+        sqlx::query("UPDATE product_images SET bbox = ARRAY[0,0,2,2]::real[] WHERE image_id = $1")
+            .bind(image_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        reference_ids.push(image_id);
+    }
+
+    let mut tx = pool.begin().await.unwrap();
+    let job_id = enqueue(&mut tx, store_id, product_id).await.unwrap();
+    sqlx::query("UPDATE index_jobs SET profile_image_ids = $2 WHERE id = $1")
+        .bind(job_id)
+        .bind(&reference_ids)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let state = AppState {
+        point_segmenter: Some(Arc::new(MockPointSegmenter::default())),
+        ..AppState::default()
+    };
+    let processed =
+        index_jobs::process_next_for_store(&pool, embedder, storage, slots, &cfg, &state, store_id)
+            .await
+            .unwrap();
+    assert!(processed, "expected profile fallback job to be processed");
+
+    let (job_status, last_error): (String, Option<String>) =
+        sqlx::query_as("SELECT status, last_error FROM index_jobs WHERE id = $1")
+            .bind(job_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(job_status, "done");
+    assert_eq!(last_error, None);
+
+    let prod_status: String = sqlx::query_scalar("SELECT index_status FROM products WHERE id = $1")
+        .bind(product_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(prod_status, "ready");
+
+    let image_count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM product_images WHERE product_id = $1")
+            .bind(product_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(image_count, 3);
+
+    let emb_count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM product_embeddings WHERE product_id = $1")
+            .bind(product_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(emb_count, 6);
+
+    let ref_count: i32 =
+        sqlx::query_scalar("SELECT reference_count FROM product_prototypes WHERE product_id = $1")
+            .bind(product_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(ref_count, 3);
+
+    let payload: serde_json::Value = sqlx::query_scalar(
+        "SELECT payload FROM outbox_events WHERE store_id = $1 AND type = 'product.indexed' \
+         ORDER BY id DESC LIMIT 1",
+    )
+    .bind(store_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(payload["data"]["index_status"], "ready");
+    assert_eq!(payload["data"]["reference_count"], 3);
+
     cleanup(&pool, store_id).await;
 }

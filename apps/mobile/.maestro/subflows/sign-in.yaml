@@ -33,5 +33,5 @@ appId: com.datamonsterr.taphoamini
 - pressKey: Enter
 # Verify, finalize the session, then the app reads /v1/me from the backend.
 - extendedWaitUntil:
-    visible: '(Tạo cửa hàng|Giỏ hàng trống)'
+    visible: '(Tạo cửa hàng|Chụp để quét)'
     timeout: 90000

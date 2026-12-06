@@ -95,16 +95,16 @@ test.describe('board screenshots', () => {
     page,
   }, testInfo) => {
     await openCamera(page);
-    const sheet = page.getByTestId('quick-enroll-sheet');
+    const bar = page.getByTestId('inline-enroll-bar');
     await withScanSlot(async () => {
       await startGuidedEnrollment(page);
-      await expect(sheet).toBeVisible({ timeout: 20_000 });
-      await sheet
+      await expect(bar).toBeVisible({ timeout: 20_000 });
+      await bar
         .getByRole('textbox', { name: 'Tên (không bắt buộc)' })
         .fill('Kẹo dừa');
-      await typeAmount(sheet, 15_000);
+      await bar.getByLabel('Giá bán', { exact: true }).fill('15000');
       await capture(page, testInfo, 'Enroll');
-      await button(sheet, 'Đóng').click();
+      await button(bar, 'Hủy').click();
     });
   });
 

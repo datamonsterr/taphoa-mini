@@ -15,5 +15,7 @@ appId: com.datamonsterr.taphoamini
     env:
       STORE_NAME: 'Tạp hóa Smoke'
       OWNER_NAME: 'Cô Ba'
-- assertVisible: 'Giỏ hàng trống'
+- assertVisible: 'Chụp để quét'
+- assertVisible: 'Sẵn sàng quét'
+- assertNotVisible: 'Giỏ hàng trống'
 - takeScreenshot: smoke-03-camera

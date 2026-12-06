@@ -53,7 +53,10 @@ test('cart row and customer picker match boards 06 and 07c', async ({
   // board 06: the whole name, the close chevron, the total and the QR pill
   const sheet = page.getByTestId('cart-sheet');
   await expect(sheet.getByText(COCA.name)).toBeVisible();
-  await expect(sheet.getByRole('button', { name: 'Đóng' })).toBeVisible();
+  await expect(sheet.getByRole('button', { name: 'Đóng' })).toHaveCount(2);
+  await expect(
+    sheet.getByRole('button', { name: 'Đóng' }).first(),
+  ).toBeVisible();
   await settled(sheet.getByText(COCA.name));
   await settled(page.getByRole('button', { name: 'Hiện mã QR thanh toán' }));
   await page.screenshot({ path: path.join(SHOTS, 'cart-real.png') });
