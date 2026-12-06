@@ -32,35 +32,78 @@ scripts:
       echo 'dependencies: uv synced'
     fi
 
-    # Keep Rust fingerprints isolated per worktree; Cargo still inherits the global sccache wrapper.
+    # Keep Rust fingerprints isolated per linked worktree in its Git admin dir; Cargo still inherits sccache.
     if [ -f rust-toolchain.toml ] || find . -maxdepth 3 -name Cargo.toml -print -quit | grep -q .; then
       case "${ORCA_WORKSPACE_NAME:-}" in
-        ''|*[!A-Za-z0-9._-]*) echo "invalid ORCA_WORKSPACE_NAME: '${ORCA_WORKSPACE_NAME:-}'" >&2; exit 1 ;;
+        ''|.|..|*[!A-Za-z0-9._-]*) echo "invalid ORCA_WORKSPACE_NAME: '${ORCA_WORKSPACE_NAME:-}'" >&2; exit 1 ;;
       esac
       cargo_config=.cargo/config.toml
-      if [ ! -e "$cargo_config" ]; then
-        mkdir -p .cargo
-        target="$HOME/.cache/cargo-target/wt/$ORCA_WORKSPACE_NAME"
-        printf '[build]\ntarget-dir = "%s"\n' "$target" > "$cargo_config"
-        exclude=$(git rev-parse --git-path info/exclude)
-        printf '\n/%s\n' "$cargo_config" >> "$exclude"
-        echo 'rust: isolated Cargo target directory configured'
-      else
+      if [ -L .cargo ] || [ -e "$cargo_config" ] || [ -L "$cargo_config" ] || [ -e .cargo/config ] || [ -L .cargo/config ]; then
         echo 'rust: repository Cargo config retained'
+      else
+        wt=$(realpath -e -- "$PWD")
+        git_dir_raw=$(git rev-parse --absolute-git-dir 2>/dev/null || true)
+        common_dir_raw=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
+        git_dir=$(realpath -e -- "$git_dir_raw" 2>/dev/null || true)
+        common_dir=$(realpath -e -- "$common_dir_raw" 2>/dev/null || true)
+        wt_root=$(realpath -e -- "$common_dir/worktrees" 2>/dev/null || true)
+        toplevel=$(realpath -e -- "$(git rev-parse --show-toplevel 2>/dev/null || true)" 2>/dev/null || true)
+        root_common=$(realpath -e -- "$(git -C "${ORCA_ROOT_PATH:-}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)" 2>/dev/null || true)
+        if [ -f "$wt/.git" ] && [ ! -L "$wt/.git" ] && [ -n "$git_dir" ] && [ -n "$wt_root" ] \
+          && [ "$git_dir" != "$common_dir" ] && [ "${git_dir%/*}" = "$wt_root" ] \
+          && [ "$toplevel" = "$wt" ] && [ -n "$root_common" ] && [ "$root_common" = "$common_dir" ] \
+          && [ ! -L "$common_dir_raw" ] && [ ! -L "$common_dir_raw/worktrees" ] && [ ! -L "$git_dir_raw" ]; then
+          mkdir -p .cargo
+          target="$git_dir/cargo-target"
+          printf '# orca-managed: worktree=%s git-dir=%s\n[build]\ntarget-dir = "%s"\n' "$wt" "$git_dir" "$target" > "$cargo_config"
+          exclude=$(git rev-parse --git-path info/exclude)
+          mkdir -p "$(dirname "$exclude")"
+          if ! grep -qxF "/$cargo_config" "$exclude" 2>/dev/null; then
+            printf '\n/%s\n' "$cargo_config" >> "$exclude"
+          fi
+          echo 'rust: isolated Cargo target directory configured'
+        else
+          echo 'rust: not a linked worktree for ORCA_ROOT_PATH; skipping isolated Cargo config' >&2
+        fi
       fi
     fi
   archive: |
     set +e
-    # Refuse to clean up anything unless the worktree path is a real, specific directory:
-    # an empty path would turn the process match below into "/*".
+    # Refuse cleanup unless ORCA_WORKTREE_PATH is an actual linked Git worktree (never primary checkout).
     wt=$(realpath -e -- "${ORCA_WORKTREE_PATH:-}" 2>/dev/null)
     home=$(realpath -e -- "${HOME:-/}" 2>/dev/null)
     case "$wt" in ''|/|"$home")
       echo "archive: unsafe ORCA_WORKTREE_PATH '${ORCA_WORKTREE_PATH:-}'; skipping cleanup" >&2
       exit 0 ;;
     esac
+    [ -d "$wt" ] && [ -f "$wt/.git" ] && [ ! -L "$wt/.git" ] && command -v git >/dev/null 2>&1 || {
+      echo "archive: not a linked worktree '$wt'; skipping cleanup" >&2
+      exit 0
+    }
+    git_dir_raw=$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null)
+    common_dir_raw=$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+    git_dir=$(realpath -e -- "$git_dir_raw" 2>/dev/null)
+    common_dir=$(realpath -e -- "$common_dir_raw" 2>/dev/null)
+    wt_root=$(realpath -e -- "$common_dir/worktrees" 2>/dev/null)
+    toplevel=$(realpath -e -- "$(git -C "$wt" rev-parse --show-toplevel 2>/dev/null)" 2>/dev/null)
+    linked_git=$([ -n "$git_dir" ] && cd "$git_dir" 2>/dev/null && realpath -e -- "$(cat -- "$git_dir/gitdir" 2>/dev/null)" 2>/dev/null)
+    if [ -z "$git_dir" ] || [ -z "$common_dir" ] || [ -z "$wt_root" ] \
+      || [ "$git_dir" = "$common_dir" ] || [ "${git_dir%/*}" != "$wt_root" ] \
+      || [ "$toplevel" != "$wt" ] || [ "$linked_git" != "$wt/.git" ] \
+      || [ -L "$common_dir_raw" ] || [ -L "$common_dir_raw/worktrees" ] || [ -L "$git_dir_raw" ]; then
+      echo "archive: worktree verification failed for '$wt'; skipping cleanup" >&2
+      exit 0
+    fi
+    if [ -n "${ORCA_ROOT_PATH:-}" ]; then
+      root_common=$(realpath -e -- "$(git -C "$ORCA_ROOT_PATH" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" 2>/dev/null)
+      if [ "$root_common" != "$common_dir" ]; then
+        echo "archive: repo mismatch for '$wt'; skipping cleanup" >&2
+        exit 0
+      fi
+    fi
+
     name_ok=false
-    case "${ORCA_WORKSPACE_NAME:-}" in ''|*[!A-Za-z0-9._-]*) ;; *) name_ok=true ;; esac
+    case "${ORCA_WORKSPACE_NAME:-}" in ''|.|..|*[!A-Za-z0-9._-]*) ;; *) name_ok=true ;; esac
     cd "$wt" || exit 0
 
     # Stop only this workspace's Compose project, whose name is unique to the worktree.
@@ -72,16 +115,16 @@ scripts:
 
     # Stop processes whose cwd is in this worktree, excluding the archive hook and its ancestors.
     if command -v readlink >/dev/null 2>&1 && [ -d /proc ]; then
-      ancestors=" $$"
+      ancestors=" $$ "
       pid=$$
       while [ "$pid" -gt 1 ] 2>/dev/null; do
         pid=$(awk '/^PPid:/ {print $2}' "/proc/$pid/status" 2>/dev/null)
         [ -n "$pid" ] || break
-        ancestors="$ancestors $pid"
+        ancestors="$ancestors$pid "
       done
       for proc in /proc/[0-9]*; do
         pid=${proc##*/}
-        case "$ancestors" in *" $pid"*) continue ;; esac
+        case "$ancestors" in *" $pid "*) continue ;; esac
         cwd=$(readlink "$proc/cwd" 2>/dev/null) || continue
         case "$cwd" in "$wt"|"$wt"/*) kill "$pid" 2>/dev/null || true ;; esac
       done
@@ -89,6 +132,30 @@ scripts:
     fi
 
     if command -v mise >/dev/null 2>&1; then mise trust --untrust --quiet "$wt" >/dev/null 2>&1 || true; fi
-    if $name_ok; then rm -rf "$HOME/.cache/cargo-target/wt/$ORCA_WORKSPACE_NAME" 2>/dev/null || true; fi
-    rm -f "$wt/.cargo/config.toml" 2>/dev/null || true
-    echo 'cleanup: removed worktree Cargo target and local config'
+
+    # Retire only an owned Git-admin Cargo target and generated config; preserve legacy/user/tracked configs.
+    cargo_dir="$wt/.cargo"
+    cargo_config="$cargo_dir/config.toml"
+    if [ -e "$cargo_config" ] || [ -L "$cargo_config" ]; then
+      target="$git_dir/cargo-target"
+      target_ok=false
+      if [ ! -L "$target" ]; then
+        if [ ! -e "$target" ]; then
+          target_ok=true
+        elif [ -d "$target" ] && [ "$(realpath -e -- "$target" 2>/dev/null)" = "$target" ]; then
+          target_ok=true
+        fi
+      fi
+      if $target_ok && [ ! -L "$cargo_dir" ] && [ -f "$cargo_config" ] && [ ! -L "$cargo_config" ] \
+        && ! git -C "$wt" ls-files --error-unmatch -- .cargo/config.toml >/dev/null 2>&1 \
+        && printf '# orca-managed: worktree=%s git-dir=%s\n[build]\ntarget-dir = "%s"\n' "$wt" "$git_dir" "$target" | cmp -s -- - "$cargo_config"; then
+        if [ -d "$target" ]; then
+          rm -rf -- "$target" 2>/dev/null || true
+        fi
+        rm -f -- "$cargo_config" 2>/dev/null || true
+        rmdir -- "$cargo_dir" 2>/dev/null || true
+        echo 'cleanup: removed worktree Cargo target and local config'
+      else
+        echo 'cleanup: preserved existing Cargo config and target'
+      fi
+    fi
