@@ -1,5 +1,11 @@
 import { onlineManager } from '@tanstack/react-query';
-import { act, fireEvent, screen, waitFor } from '@testing-library/react-native';
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react-native';
 import {
   getRecordingPermissionsAsync,
   requestRecordingPermissionsAsync,
@@ -633,7 +639,11 @@ it('aborts stale segmentation and keeps its slot until the request settles', asy
   await screen.findByTestId('quick-enroll-sheet');
   await waitFor(() => expect(posts('/v1/images')).toHaveLength(15));
   await waitFor(() => expect(segments).toHaveLength(1));
-  await fireEvent.press(screen.getByLabelText('Đóng'));
+  await fireEvent.press(
+    within(screen.getByTestId('sheet-scroll')).getByRole('button', {
+      name: 'Đóng',
+    }),
+  );
   await holdRecord();
   await waitFor(() => expect(posts('/v1/images')).toHaveLength(30));
   const aborted = segments[0]!.signal.aborted;
@@ -665,7 +675,11 @@ it('keeps the resize limit across cancellation and a second shutter press', asyn
     });
   await startOneTrip();
   await screen.findByTestId('quick-enroll-sheet');
-  await fireEvent.press(screen.getByLabelText('Đóng'));
+  await fireEvent.press(
+    within(screen.getByTestId('sheet-scroll')).getByRole('button', {
+      name: 'Đóng',
+    }),
+  );
   await holdRecord();
   await waitFor(() => expect(takePhoto).toHaveBeenCalledTimes(30));
   const blocked = resize.mock.calls.map(([uri]) => uri);

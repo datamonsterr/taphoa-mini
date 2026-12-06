@@ -392,7 +392,11 @@ describe('Thu nợ', () => {
     await type('Số tiền thu', '40000');
     await press('Xác nhận thu nợ');
     await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
-    await press('Đóng');
+    await fireEvent.press(
+      within(screen.getByTestId('sheet-scroll')).getByRole('button', {
+        name: 'Đóng',
+      }),
+    );
     await press('Thu nợ');
     await press('Xác nhận thu nợ');
     await waitFor(() => expect(create).toHaveBeenCalledTimes(3));
@@ -632,7 +636,11 @@ describe('sheets', () => {
   test('the close circle and the scrim dismiss a sheet', async () => {
     await renderLan();
     await press('Thu nợ');
-    await press('Đóng');
+    await fireEvent.press(
+      within(screen.getByTestId('sheet-scroll')).getByRole('button', {
+        name: 'Đóng',
+      }),
+    );
     await sheetClosed('Thu nợ');
     await press('Điều chỉnh số dư (Chủ)');
     await fireEvent.press(screen.getByTestId('sheet-scrim'));
