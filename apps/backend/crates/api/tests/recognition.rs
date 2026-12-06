@@ -899,6 +899,88 @@ async fn enroll_one_image_and_scan_identical_under_siglip2_matches_above_thresho
     );
 }
 
+#[tokio::test]
+#[ignore = "real services required; DATABASE_URL, REDIS_URL and all AWS_* storage variables"]
+async fn scan_returns_disjoint_downscaled_png_masks() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let segments = vec![
+        segment([30., 30., 72., 60.], 0.93),
+        segment([90., 30., 72., 60.], 0.97),
+        segment([110., 40., 24., 30.], 0.91),
+    ];
+    let (app, _, _) = build_state(segments).await.expect("integration services");
+    let (_, _, token) = create_store(&app).await;
+    let photo = encode_png(image::RgbImage::new(384, 192));
+    let (status, body, _) = post_scan(&app, &token, Some(&photo), &[]).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let detections = body["detections"].as_array().unwrap();
+    assert_eq!(detections.len(), 2, "{detections:?}");
+    assert_eq!(detections[0]["bbox"][0], 30.0);
+    assert_eq!(detections[1]["bbox"][0], 90.0);
+    let masks: Vec<_> = detections
+        .iter()
+        .map(|detection| {
+            let mask = &detection["mask"];
+            assert_eq!(mask["width"], 256);
+            assert_eq!(mask["height"], 128);
+            let png = STANDARD
+                .decode(mask["png_base64"].as_str().unwrap())
+                .unwrap();
+            let decoded = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
+                .unwrap()
+                .into_rgba8();
+            assert_eq!(decoded.dimensions(), (256, 128));
+            assert!(decoded.pixels().all(|pixel| matches!(pixel[3], 0 | 255)));
+            decoded
+        })
+        .collect();
+    assert_eq!(masks[0][(30, 30)][3], 255);
+    assert_eq!(masks[0][(62, 30)][3], 0);
+    assert_eq!(masks[1][(62, 30)][3], 255);
+    assert!(
+        masks[0]
+            .pixels()
+            .zip(masks[1].pixels())
+            .all(|(a, b)| a[3] == 0 || b[3] == 0)
+    );
+    Contract::load().assert_conforms("/v1/recognition/scans", "post", status, &body);
+    let (status, fetched) = get_scan(&app, &token, body["id"].as_str().unwrap()).await;
+    assert_eq!(status, StatusCode::OK, "{fetched}");
+    assert!(fetched["detections"][0].get("mask").is_none());
+}
+
+#[tokio::test]
+#[ignore = "real services required; DATABASE_URL, REDIS_URL and all AWS_* storage variables"]
+async fn scan_caps_weak_unknown_proposals_in_score_order() {
+    let segments = (0..12)
+        .map(|i| {
+            let score = if i == 0 {
+                0.97
+            } else {
+                0.92 + i as f32 * 0.002
+            };
+            segment([i as f32 * 32., 0., 24., 24.], score)
+        })
+        .collect();
+    let (app, _, _) = build_state(segments).await.expect("integration services");
+    let (_, _, token) = create_store(&app).await;
+    let photo = encode_png(image::RgbImage::new(384, 48));
+    let (status, body, _) = post_scan(&app, &token, Some(&photo), &[]).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let detections = body["detections"].as_array().unwrap();
+    assert!(
+        detections
+            .iter()
+            .all(|detection| detection["match"] == "unknown")
+    );
+    let x: Vec<_> = detections
+        .iter()
+        .map(|detection| detection["bbox"][0].as_f64().unwrap())
+        .collect();
+    assert_eq!(x, [0., 128., 160., 192., 224., 256., 288., 320., 352.]);
+}
+
 /// Exercise empty/singleton arrays as well as a full 24-detection multi scan.
 /// Distinct boxes and mixed colours catch array alignment, ordering and JSONB
 /// snapshot regressions; embeddings are read directly because the API hides them.
@@ -1052,7 +1134,7 @@ async fn multi_scan_uses_one_pool_connection_with_slow_checkouts() {
     use taphoa_api::recognition::pgvector::PgVectorIndex;
 
     let segments = (0..24)
-        .map(|i| segment([(i % 6) as f32 * 64., (i / 6) as f32 * 64., 32., 32.], 0.9))
+        .map(|i| segment([(i % 6) as f32 * 64., (i / 6) as f32 * 64., 32., 32.], 0.97))
         .collect();
     let (app, mut state, _) = build_state(segments).await.expect("real services required");
     let (store_id, _, token) = create_store(&app).await;

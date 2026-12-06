@@ -274,13 +274,13 @@ mod tests {
     fn filters_score_area_background_and_nonfinite_then_suppresses_duplicates() {
         let options = SamOptions::default();
         let candidates = vec![
-            segment([0., 0., 10., 10.], 0.95, 100),
-            segment([1., 0., 10., 10.], 0.90, 100),
-            segment([40., 0., 10., 10.], 0.94, 100),
-            segment([60., 0., 10., 10.], 0.1, 100),
+            segment([0., 0., 12., 12.], 0.95, 144),
+            segment([1., 0., 12., 12.], 0.93, 144),
+            segment([40., 0., 12., 12.], 0.94, 144),
+            segment([60., 0., 12., 12.], 0.1, 144),
             segment([80., 0., 1., 1.], 0.99, 1),
             segment([0., 0., 100., 100.], 0.99, 10000),
-            segment([0., 0., 10., 10.], f32::NAN, 100),
+            segment([0., 0., 12., 12.], f32::NAN, 144),
         ];
         let kept = filter_and_nms(candidates, &options, 10000);
         assert_eq!(kept.len(), 2);

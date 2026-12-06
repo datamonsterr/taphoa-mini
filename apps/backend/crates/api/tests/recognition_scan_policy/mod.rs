@@ -20,19 +20,17 @@ impl Segmenter for MaskSegmenter {
 
 #[tokio::test]
 #[ignore = "real services required; DATABASE_URL, REDIS_URL and all AWS_* storage variables"]
-async fn multi_checkout_keeps_matched_proposal_over_ambiguous_duplicate() {
-    let frame = segment([0., 0., 160., 120.], 1.01354);
+async fn multi_checkout_keeps_the_stronger_pack_over_a_contained_logo() {
     let pack = segment([50., 14., 61., 91.], 0.99740);
-    let logo = segment([57., 46., 44., 30.], 1.01624);
-    let (app, state, index) = build_state(vec![frame.clone(), pack.clone(), logo.clone()])
+    let logo = segment([57., 46., 44., 30.], 0.984);
+    let (app, state, index) = build_state(vec![logo.clone(), pack.clone()])
         .await
         .expect("real services required");
     let pool = state.postgres.unwrap();
     let (store_id, member_id, token) = create_store(&app).await;
     let (red, _) = seed_products(&pool, store_id, member_id, &index).await;
 
-    // Reproduce the fake camera proposals. The contained logo has the highest SAM
-    // score, but its crop yields only an ambiguous match for the same SKU.
+    // The contained logo yields an ambiguous match for the same SKU.
     let photo = encode_png(image::RgbImage::from_fn(160, 120, |x, y| {
         let colour = if (53..105).contains(&x) && (43..79).contains(&y) {
             [210, 0, 200]
@@ -56,7 +54,7 @@ async fn multi_checkout_keeps_matched_proposal_over_ambiguous_duplicate() {
         detections[0]["candidates"][0]["product_id"],
         red.to_string()
     );
-    assert_eq!(detections[0]["bbox"], json!(frame.bbox));
+    assert_eq!(detections[0]["bbox"], json!(pack.bbox));
 
     let suppressed: Vec<Vec<f32>> = sqlx::query_scalar(
         "SELECT bbox FROM recognition_observations
@@ -68,7 +66,7 @@ async fn multi_checkout_keeps_matched_proposal_over_ambiguous_duplicate() {
     .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(suppressed, [pack.bbox, logo.bbox]);
+    assert_eq!(suppressed, [logo.bbox]);
 }
 
 #[tokio::test]
