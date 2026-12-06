@@ -61,6 +61,7 @@ import { PermissionPrompt } from './PermissionPrompt';
 import { selectCurrent, useQuickEnrollStore } from './quickEnroll';
 import { validBarcode } from './barcode';
 import { QuickEnrollLayer } from './QuickEnrollLayer';
+import { InteractiveTutorialOverlay } from '@/features/tutorial/InteractiveTutorialOverlay';
 import {
   SegmentedCartList,
   type PendingCartDetection,
@@ -160,6 +161,13 @@ export function LiveCameraScreen({
     request: ReturnType<typeof createScan>;
   }>();
   const [cartOpen, setCartOpen] = useState(false);
+  const [tutorialStep, setTutorialStep] = useState(1);
+  const tutorialCompleted = useSettingsStore(
+    (state) => state.tutorialCompleted,
+  );
+  const setTutorialCompleted = useSettingsStore(
+    (state) => state.setTutorialCompleted,
+  );
   const [micStarting, setMicStarting] = useState(false);
   const [stillScanning, setStillScanning] = useState(false);
   const stillPending = useRef(false);
@@ -262,7 +270,10 @@ export function LiveCameraScreen({
   const count = useCartStore(selectCount);
   const total = formatVnd(useCartStore(selectTotal));
   const canOpenCart = !!latest || count > 0;
-  const collapseCart = useCallback(() => setCartOpen(false), []);
+  const collapseCart = useCallback(() => {
+    setCartOpen(false);
+    if (tutorialStep === 3) setTutorialStep(4);
+  }, [tutorialStep]);
   const sendFeedback = useScanFeedback(onFeedbackEdit);
   const emitFeedback = (event: ClientFeedbackEvent) => {
     const detection =
@@ -473,6 +484,7 @@ export function LiveCameraScreen({
         products: new Map(),
       });
       setCartOpen(true);
+      if (tutorialStep === 2) setTutorialStep(3);
     } catch (error) {
       if (mine !== generation.current) return;
       logScanTiming(started, false, 0);
@@ -496,6 +508,7 @@ export function LiveCameraScreen({
     if (micOn) {
       stopMic();
     } else if (focused && latest && voiceAvailable && !isSpeaking) {
+      if (tutorialStep === 4) setTutorialCompleted(true);
       voicePurpose.current = 'live';
       setMicStarting(true);
       void startVoice().finally(() => setMicStarting(false));
@@ -947,7 +960,10 @@ export function LiveCameraScreen({
                 onHighlight={highlightRow}
                 onSwap={replaceProduct}
                 onRequestSwap={requestSwap}
-                onSetQty={setQuantity}
+                onSetQty={(item, qty) => {
+                  setQuantity(item, qty);
+                  if (tutorialStep === 3) setTutorialStep(4);
+                }}
                 onRemove={removeProduct}
                 onFeedbackEdit={emitFeedback}
               />
@@ -981,7 +997,10 @@ export function LiveCameraScreen({
             onMic={toggleMic}
             cartCount={count + pending.length}
             showCart={canOpenCart && !cartOpen && !search && !enrolling}
-            onOpenCart={() => setCartOpen(true)}
+            onOpenCart={() => {
+              setCartOpen(true);
+              if (tutorialStep === 3) setTutorialStep(4);
+            }}
           />
         </View>
       ) : null}
@@ -1021,6 +1040,18 @@ export function LiveCameraScreen({
           onCreated={(product) => {
             closeEnrollment();
             setNotice(`Đã thêm ${product.name ?? unnamed}`);
+            if (tutorialStep === 1) setTutorialStep(2);
+          }}
+        />
+      ) : null}
+      {!tutorialCompleted ? (
+        <InteractiveTutorialOverlay
+          step={tutorialStep}
+          onStepChange={(step) => setTutorialStep(step)}
+          onComplete={() => setTutorialCompleted(true)}
+          onSampleVoice={() => {
+            void submitUtterance('Hôm nay bán được bao nhiêu?');
+            setTutorialCompleted(true);
           }}
         />
       ) : null}
