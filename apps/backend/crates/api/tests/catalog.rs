@@ -22,7 +22,9 @@ use taphoa_api::{
     storage::{ObjectStore, SignedUrl},
     vector::{InMemoryVectorIndex, VectorIndex},
 };
-use taphoa_recognition::MockEmbedder;
+use taphoa_recognition::{
+    ImageEncoding, MockEmbedder, PointPrompt, PointSegment, PointSegmenter, Segment, SegmentError,
+};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -57,6 +59,37 @@ impl ObjectStore for MemStore {
     }
 }
 
+struct EnrollmentSegmenter;
+
+impl PointSegmenter for EnrollmentSegmenter {
+    fn encode(&self, bytes: &[u8]) -> Result<Arc<ImageEncoding>, SegmentError> {
+        let image =
+            taphoa_recognition::crop::decode_limited(bytes).map_err(SegmentError::InvalidImage)?;
+        Ok(Arc::new(ImageEncoding::external(
+            image.width(),
+            image.height(),
+            Arc::new(()),
+        )))
+    }
+
+    fn decode_points(
+        &self,
+        encoding: &ImageEncoding,
+        _: &[PointPrompt],
+    ) -> Result<PointSegment, SegmentError> {
+        Ok(PointSegment {
+            segment: Segment {
+                bbox: PROFILE_BBOX,
+                score: 0.95,
+                area: 256,
+            },
+            mask: image::GrayImage::from_fn(encoding.width, encoding.height, |x, y| {
+                image::Luma([if x < 16 && y < 16 { 255 } else { 0 }])
+            }),
+        })
+    }
+}
+
 async fn setup_with(
     vector_index: Option<Arc<dyn VectorIndex>>,
     embedder: bool,
@@ -73,6 +106,7 @@ async fn setup_with(
     state.rate_limiter = Arc::new(taphoa_api::ratelimit::MemoryRateLimiter::default());
     state.storage = Some(Arc::new(MemStore::default()));
     state.embedder = embedder.then(|| Arc::new(MockEmbedder) as _);
+    state.point_segmenter = Some(Arc::new(EnrollmentSegmenter));
     state.vector_index = vector_index;
     (router(state.clone()), state)
 }
@@ -248,10 +282,10 @@ async fn world() -> World {
     world_from(app, state).await
 }
 fn png_bytes(tag: &str) -> Vec<u8> {
-    let mut image = image::RgbImage::new(4, 4);
-    for (i, pixel) in image.pixels_mut().enumerate() {
-        *pixel = image::Rgb([tag.as_bytes()[i % tag.len()], i as u8, tag.len() as u8]);
-    }
+    let image = image::RgbImage::from_fn(32, 32, |x, y| {
+        let i = (y * 32 + x) as usize;
+        image::Rgb([tag.as_bytes()[i % tag.len()], ((x + y) % 2 * 200) as u8, 30])
+    });
     let mut bytes = std::io::Cursor::new(Vec::new());
     image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
     bytes.into_inner()
@@ -312,13 +346,15 @@ async fn count(w: &World, sql: &'static str, id: Uuid) -> i64 {
         .unwrap()
 }
 
+const PROFILE_BBOX: [f32; 4] = [0.0, 0.0, 16.0, 16.0];
+
 async fn references(w: &World, n: usize, tag: &str) -> Vec<Value> {
     let mut refs = Vec::new();
     for i in 0..n {
         refs.push(json!({
             "image_id": upload(w, &w.lead, &format!("{tag}-photo-{i}")).await,
             "cutout_image_id": upload(w, &w.lead, &format!("{tag}-cutout-{i}")).await,
-            "bbox": [0.0, 0.0, 2.0, 2.0]
+            "bbox": PROFILE_BBOX
         }));
     }
     refs
@@ -361,7 +397,8 @@ async fn index_product(w: &World, id: Uuid) {
                 w.state.embedder.clone().unwrap(),
                 w.state.storage.clone().unwrap(),
                 w.state.inference_slots.clone(),
-                &WorkerConfig::default()
+                &WorkerConfig::default(),
+                &w.state
             )
             .await
             .unwrap()
@@ -488,7 +525,7 @@ async fn quick_enroll_pending_persistence_worker_and_duplicate_semantics() {
     for (i, row) in rows.iter().enumerate() {
         assert_eq!(json!(row.image_id), refs[i]["image_id"]);
         assert_eq!(json!(row.cutout_image_id), refs[i]["cutout_image_id"]);
-        assert_eq!(row.bbox, Some(vec![0., 0., 2., 2.]));
+        assert_eq!(row.bbox, Some(PROFILE_BBOX.to_vec()));
         assert_eq!(row.position, i as i16);
         assert_eq!(
             p["images"][i]["cutout_image_id"],
@@ -586,15 +623,16 @@ async fn quick_enroll_pending_persistence_worker_and_duplicate_semantics() {
     assert_eq!(forced["index_status"], "pending");
 }
 
-/// Video keyframes ride the `references` payload. All 15 references
-/// must all be stored in order, all be embedded by the index job (crop and cutout each),
-/// feed one prototype, and be searchable: the last frame identifies the product even
-/// though only the first reference is embedded while the request is handled.
+/// Capture order is visible while pending. Publication retains six searchable angles.
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
-async fn quick_enroll_fifteen_video_references_are_all_indexed_and_identifiable() {
+async fn quick_enroll_fifteen_video_references_are_curated_in_the_worker() {
     let w = world().await;
-    let refs = references(&w, 15, "video").await;
+    let mut refs = references(&w, 15, "video").await;
+    let duplicate = refs[0]["cutout_image_id"].clone();
+    for reference in &mut refs[1..5] {
+        reference["cutout_image_id"] = duplicate.clone();
+    }
     let id = Uuid::now_v7();
     let p = ok(
         &w.app,
@@ -602,7 +640,7 @@ async fn quick_enroll_fifteen_video_references_are_all_indexed_and_identifiable(
         "/v1/products",
         "/v1/products",
         &w.lead,
-        json!({"id": id, "price": 7000, "references": refs}),
+        json!({"id": id, "price": 7000, "references": refs, "force_new": true}),
         StatusCode::CREATED,
     )
     .await;
@@ -617,7 +655,6 @@ async fn quick_enroll_fifteen_video_references_are_all_indexed_and_identifiable(
     .await
     .unwrap();
     assert_eq!(positions, (0..15).collect::<Vec<i16>>());
-    // Request handling embeds only the first reference for the duplicate check.
     assert_eq!(
         count(
             &w,
@@ -636,7 +673,7 @@ async fn quick_enroll_fifteen_video_references_are_all_indexed_and_identifiable(
             id
         )
         .await,
-        30,
+        12,
         "one crop and one cutout embedding per reference"
     );
     assert_eq!(
@@ -646,7 +683,7 @@ async fn quick_enroll_fifteen_video_references_are_all_indexed_and_identifiable(
             id
         )
         .await,
-        15
+        6
     );
     assert_eq!(
         count(
@@ -655,22 +692,31 @@ async fn quick_enroll_fifteen_video_references_are_all_indexed_and_identifiable(
             id
         )
         .await,
-        15
+        6
     );
 
-    // Identify: a later frame (never the one embedded at enroll time) finds the product.
-    // The new request's first cutout has the same bytes as frame 15's cutout.
-    let probe = json!([
-        {"image_id": upload(&w, &w.lead, "probe-photo-0").await,
-         "cutout_image_id": upload(&w, &w.lead, "video-cutout-14").await,
-         "bbox": [0.0, 0.0, 2.0, 2.0]},
-        {"image_id": upload(&w, &w.lead, "probe-photo-1").await,
-         "cutout_image_id": upload(&w, &w.lead, "probe-cutout-1").await,
-         "bbox": [0.0, 0.0, 2.0, 2.0]},
-        {"image_id": upload(&w, &w.lead, "probe-photo-2").await,
-         "cutout_image_id": upload(&w, &w.lead, "probe-cutout-2").await,
-         "bbox": [0.0, 0.0, 2.0, 2.0]},
-    ]);
+    let kept: Vec<StoredReference> = sqlx::query_as(
+        "SELECT image_id,cutout_image_id,bbox,position FROM product_images WHERE product_id=$1 ORDER BY position",
+    ).bind(id).fetch_all(pool).await.unwrap();
+    assert_eq!(kept.len(), 6);
+    assert_eq!(
+        kept.iter()
+            .map(|row| row.cutout_image_id)
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        6
+    );
+    let probe: Vec<_> = kept
+        .iter()
+        .take(3)
+        .map(|row| {
+            json!({
+                "image_id": row.image_id,
+                "cutout_image_id": row.cutout_image_id,
+                "bbox": row.bbox,
+            })
+        })
+        .collect();
     let err = expect_code(
         &w.app,
         "POST",
@@ -807,7 +853,7 @@ impl taphoa_recognition::Embedder for RecordingEmbedder {
 
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
-async fn quick_enroll_embeds_only_first_cutout_or_first_legacy_image() {
+async fn forced_reference_enrollment_defers_embedding_while_legacy_checks_first_image() {
     let (_, mut state) = setup().await;
     let embedder = Arc::new(RecordingEmbedder::default());
     state.embedder = Some(embedder.clone());
@@ -819,14 +865,11 @@ async fn quick_enroll_embeds_only_first_cutout_or_first_legacy_image() {
         "/v1/products",
         "/v1/products",
         &w.lead,
-        json!({"id":Uuid::now_v7(),"price":1,"references":refs}),
+        json!({"id":Uuid::now_v7(),"price":1,"references":refs,"force_new":true}),
         StatusCode::CREATED,
     )
     .await;
-    assert_eq!(
-        *embedder.0.lock().unwrap(),
-        vec![png_bytes("one-embed-cutout-0")]
-    );
+    assert!(embedder.0.lock().unwrap().is_empty());
     embedder.0.lock().unwrap().clear();
     let first = upload(&w, &w.lead, "legacy-first").await;
     let second = upload(&w, &w.lead, "legacy-second").await;
@@ -853,6 +896,8 @@ async fn quick_enroll_cutout_upload_retry_and_bbox_fallback() {
     let embedder = Arc::new(RecordingEmbedder::default());
     state.embedder = Some(embedder.clone());
     let w = world_from(router(state.clone()), state).await;
+    create_product(&w, &w.lead, "existing", 1, "unrelated-existing", json!({})).await;
+    embedder.0.lock().unwrap().clear();
     let refs = references(&w, 3, "upload-race").await;
     let key: String = sqlx::query_scalar("SELECT object_key FROM images WHERE id=$1")
         .bind(
@@ -882,7 +927,7 @@ async fn quick_enroll_cutout_upload_retry_and_bbox_fallback() {
         "/v1/products",
         "/v1/products",
         &w.lead,
-        json!({"id":Uuid::now_v7(),"price":1,"references":refs,"force_new":true}),
+        json!({"id":Uuid::now_v7(),"price":1,"references":refs}),
         StatusCode::CREATED,
     )
     .await;
@@ -900,7 +945,7 @@ async fn quick_enroll_cutout_upload_retry_and_bbox_fallback() {
         "/v1/products",
         "/v1/products",
         &w.lead,
-        json!({"id":Uuid::now_v7(),"price":1,"references":refs,"force_new":true}),
+        json!({"id":Uuid::now_v7(),"price":1,"references":refs}),
         StatusCode::CREATED,
     )
     .await;
@@ -908,8 +953,7 @@ async fn quick_enroll_cutout_upload_retry_and_bbox_fallback() {
     let original = image::load_from_memory(&png_bytes("upload-race-photo-0"))
         .unwrap()
         .into_rgb8();
-    let crop =
-        taphoa_recognition::crop::crop_with_padding(&original, [0., 0., 2., 2.], 0.08).unwrap();
+    let crop = taphoa_recognition::crop::crop_with_padding(&original, PROFILE_BBOX, 0.08).unwrap();
     let mut png = std::io::Cursor::new(Vec::new());
     crop.write_to(&mut png, image::ImageFormat::Png).unwrap();
     assert_eq!(*embedder.0.lock().unwrap(), vec![png.into_inner()]);

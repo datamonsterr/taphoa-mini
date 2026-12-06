@@ -310,7 +310,17 @@ async fn staged_product_creation_reuses_duplicate_check_and_queues_fitter() {
         .await
         .unwrap();
     listener.listen("recognition_imports").await.unwrap();
-    let created = create(body.clone()).await;
+    let inference_permit = world
+        .state
+        .inference_slots
+        .clone()
+        .acquire_owned()
+        .await
+        .unwrap();
+    let created = tokio::time::timeout(std::time::Duration::from_secs(2), create(body.clone()))
+        .await
+        .expect("forced staged enrollment must return while inference is occupied");
+    drop(inference_permit);
     assert_status(&created, StatusCode::CREATED);
     assert_eq!(created.body["id"], json!(product));
     assert_eq!(created.body["index_status"], "pending");

@@ -17,12 +17,42 @@ use std::{
 use async_trait::async_trait;
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use taphoa_api::{
-    MIGRATOR,
-    catalog::index_jobs::{WorkerConfig, enqueue, process_next, spawn},
+    AppState, MIGRATOR,
+    catalog::index_jobs::{self, WorkerConfig, enqueue},
+    model_holder::ModelHolder,
     storage::{ObjectStore, SignedUrl},
 };
 use taphoa_recognition::{EmbedError, Embedder, MockEmbedder, MockEmbedder768};
 use uuid::Uuid;
+
+async fn process_next(
+    pool: &PgPool,
+    embedder: impl Into<ModelHolder<dyn Embedder>>,
+    storage: Arc<dyn ObjectStore>,
+    slots: Arc<tokio::sync::Semaphore>,
+    config: &WorkerConfig,
+) -> anyhow::Result<bool> {
+    index_jobs::process_next(pool, embedder, storage, slots, config, &AppState::default()).await
+}
+
+fn spawn(
+    pool: PgPool,
+    embedder: impl Into<ModelHolder<dyn Embedder>>,
+    storage: Arc<dyn ObjectStore>,
+    slots: Arc<tokio::sync::Semaphore>,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+    config: WorkerConfig,
+) -> tokio::task::JoinHandle<()> {
+    index_jobs::spawn(
+        pool,
+        embedder,
+        storage,
+        slots,
+        shutdown,
+        config,
+        AppState::default(),
+    )
+}
 
 // ─── Serial execution guard ───────────────────────────────────────────────────
 

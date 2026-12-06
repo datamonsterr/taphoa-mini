@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     AppState,
-    catalog::index_jobs::{WorkerConfig, retry_delay},
+    catalog::index_jobs::{WorkerConfig, compute_prototype, persist_prototype, retry_delay},
     events::{self, Event},
     model_holder::ModelHolder,
     storage::ObjectStore,
@@ -22,7 +22,7 @@ use sqlx::{
 };
 use std::{collections::HashSet, io::Cursor, sync::Arc, time::Duration};
 use taphoa_recognition::{
-    Embedder, PointPrompt, bbox_iou, crop,
+    Embedder, crop, profile,
     wire::{FinetuneStoreRequest, FinetuneStoreResponse},
 };
 use tokio::{
@@ -618,7 +618,10 @@ impl Fitter {
                 Ok(None) => return Ok(true),
                 Err(error) => {
                     crate::error::log_anyhow_error!(warn, &error, import_id=%claim.id, "recognition fitting failed");
-                    if self.schedule_retry(&claim, false).await? {
+                    if self
+                        .schedule_retry(&claim, false, error.is::<profile::InsufficientViews>())
+                        .await?
+                    {
                         self.purge(&claim).await;
                     }
                     return Ok(true);
@@ -630,7 +633,7 @@ impl Fitter {
             Ok(false) => {}
             Err(error) => {
                 crate::error::log_anyhow_error!(warn, &error, import_id=%claim.id, "recognition pull or ready transaction failed");
-                self.schedule_retry(&claim, true).await?;
+                self.schedule_retry(&claim, true, false).await?;
             }
         }
         Ok(true)
@@ -641,6 +644,10 @@ impl Fitter {
             drop(self.begin_active_claim(claim).await?);
             return Ok(None);
         }
+        ensure!(
+            self.state.storage.is_some(),
+            "catalog image storage is not configured"
+        );
         let frames: Vec<(String, Vec<f32>)> = sqlx::query_as(
             "SELECT object_key,bbox FROM recognition_import_frames
              WHERE store_id=$1 AND import_id=$2 AND uploaded_at IS NOT NULL ORDER BY ordinal",
@@ -666,8 +673,7 @@ impl Fitter {
                 anyhow::anyhow!("enrollment segmentation unavailable: {}", error.code)
             })?
             .context("enrollment segmentation is not configured")?;
-        let mut views = Vec::with_capacity(frames.len());
-        let mut samples = Vec::with_capacity(frames.len());
+        let mut candidates = Vec::with_capacity(frames.len());
         for (key, bbox) in frames {
             let bbox = <[f32; 4]>::try_from(bbox)
                 .ok()
@@ -676,49 +682,71 @@ impl Fitter {
             let model = embedder.clone();
             let segmenter = segmenter.clone();
             let permit = self.inference_slots.clone().acquire_owned().await?;
-            let (frame, cutout) =
-                tokio::task::spawn_blocking(move || -> anyhow::Result<(FrameViews, Vec<u8>)> {
-                    let _permit = permit;
-                    let image = crop::decode_limited(&bytes)
-                        .map_err(anyhow::Error::msg)?
-                        .into_rgb8();
-                    let (width, height) = (image.width() as f32, image.height() as f32);
-                    let [x, y, w, h] = bbox;
-                    let bbox = [x * width, y * height, w * width, h * height];
-                    let prompt = PointPrompt {
-                        x: bbox[0] + bbox[2] * 0.5,
-                        y: bbox[1] + bbox[3] * 0.5,
-                        label: 1,
-                    };
-                    let encoding = segmenter.encode(&bytes)?;
-                    let foreground = segmenter.decode_points(&encoding, &[prompt])?;
-                    ensure!(
-                        bbox_iou(bbox, foreground.segment.bbox) > 0.0,
-                        "enrollment segmentation missed the prompted object"
-                    );
-                    let crops = view_crops(&image, &foreground.mask, foreground.segment.bbox);
-                    ensure!(!crops.is_empty(), "missing enrollment foreground");
-                    let embeddings = model.embed_crops(&crops)?;
-                    ensure!(
-                        embeddings.len() == crops.len(),
-                        "missing import view embeddings"
-                    );
-                    ensure!(
-                        embeddings.iter().all(|v| v.len() == dim),
-                        "invalid import embedding dimensions"
-                    );
-                    let mut vectors = embeddings.into_iter();
-                    let mut primary = vectors.next().expect("one embedding per crop");
-                    normalize(&mut primary)?;
-                    Ok((
-                        FrameViews {
-                            primary,
-                            partials: vectors.collect(),
-                        },
-                        encode_training_cutout(&crops[0])?,
-                    ))
-                })
-                .await??;
+            let view = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+                let _permit = permit;
+                let Ok(image) = crop::decode_limited(&bytes) else {
+                    return Ok(None);
+                };
+                let image = image.into_rgb8();
+                let (width, height) = (image.width() as f32, image.height() as f32);
+                let [x, y, w, h] = bbox;
+                let bbox = [x * width, y * height, w * width, h * height];
+                let Some(foreground) =
+                    profile::segment_foreground(&*segmenter, &bytes, &image, bbox)?
+                else {
+                    return Ok(None);
+                };
+                let crops = view_crops(
+                    &image,
+                    &foreground.segment.mask,
+                    foreground.segment.segment.bbox,
+                );
+                if crops.is_empty() {
+                    return Ok(None);
+                }
+                let embeddings = model.embed_crops(&crops)?;
+                ensure!(
+                    embeddings.len() == crops.len(),
+                    "missing import view embeddings"
+                );
+                ensure!(
+                    embeddings.iter().all(|v| v.len() == dim),
+                    "invalid import embedding dimensions"
+                );
+                let mut vectors = embeddings.into_iter();
+                let mut primary = vectors.next().expect("one embedding per crop");
+                normalize(&mut primary)?;
+                Ok(Some((
+                    FrameViews {
+                        primary,
+                        partials: vectors.collect(),
+                    },
+                    encode_training_cutout(&crops[0])?,
+                    foreground.quality,
+                )))
+            })
+            .await??;
+            if let Some(view) = view {
+                candidates.push(Some(view));
+            }
+        }
+        let metrics: Vec<_> = candidates
+            .iter()
+            .flatten()
+            .map(|(frame, _, quality)| profile::Candidate {
+                embedding: &frame.primary,
+                quality: *quality,
+            })
+            .collect();
+        let selection = profile::select_distinct_angles(&metrics);
+        tracing::debug!(?selection, "selected staged enrollment profile");
+        let selection = selection.require_minimum()?;
+        let mut views = Vec::with_capacity(selection.views.len());
+        let mut samples = Vec::with_capacity(selection.views.len());
+        for selected in selection.views {
+            let (frame, cutout, _) = candidates[selected.index]
+                .take()
+                .expect("distinct source index");
             samples.push((cutout, frame.primary.clone()));
             views.push(frame);
         }
@@ -955,6 +983,9 @@ impl Fitter {
             tx.rollback().await?;
             return Ok(false);
         }
+        let count = self
+            .persist_import_profile(&mut tx, claim, model_key)
+            .await?;
         sqlx::query(
             "UPDATE products SET index_status='ready',updated_at=now() WHERE store_id=$1 AND id=$2",
         )
@@ -972,7 +1003,7 @@ impl Fitter {
                 data: json!({
                     "product_id": claim.product_id,
                     "index_status": "ready",
-                    "reference_count": claim.frame_count,
+                    "reference_count": count,
                 }),
                 change: None,
             },
@@ -982,10 +1013,94 @@ impl Fitter {
         Ok(true)
     }
 
+    async fn persist_import_profile(
+        &self,
+        conn: &mut PgConnection,
+        claim: &Claim,
+        model_key: &str,
+    ) -> anyhow::Result<i32> {
+        let product_id = claim.product_id.context("active claim has no product")?;
+        let samples: Vec<(i16, Vec<u8>, Vector)> = sqlx::query_as(
+            "SELECT s.ordinal, s.cutout, s.embedding FROM recognition_import_samples s
+             JOIN recognition_sku_bundles b ON b.store_id=s.store_id AND b.id=s.bundle_id
+             WHERE b.store_id=$1 AND b.product_id=$2 AND b.model_key=$3 AND b.source_import_id=$4
+             ORDER BY s.ordinal LIMIT $5",
+        )
+        .bind(claim.store_id)
+        .bind(product_id)
+        .bind(model_key)
+        .bind(claim.id)
+        .bind(profile::MAX_PROFILE_VIEWS as i64)
+        .fetch_all(&mut *conn)
+        .await?;
+        let Some(prototype) =
+            compute_prototype(samples.iter().map(|(_, _, embedding)| embedding.as_slice()))
+        else {
+            // An older import can be published without a retained sample set.
+            return Ok(i32::from(claim.frame_count));
+        };
+        let reference_count = samples.len() as i32;
+        let storage = self
+            .state
+            .storage
+            .as_ref()
+            .context("catalog image storage is not configured")?;
+        let occupied: Vec<i16> =
+            sqlx::query_scalar("SELECT position FROM product_images WHERE product_id=$1")
+                .bind(product_id)
+                .fetch_all(&mut *conn)
+                .await?;
+        // Preserve an explicitly supplied catalog cover. Only curated masked
+        // cutouts are copied to durable storage; the staged originals are purged.
+        let slots =
+            (0..profile::MAX_PROFILE_VIEWS as i16).filter(|position| !occupied.contains(position));
+        for ((ordinal, cutout, _), position) in samples.into_iter().zip(slots) {
+            let key = format!(
+                "enrollment-profiles/{}/{}/{ordinal}.png",
+                claim.store_id, claim.id
+            );
+            let byte_size = cutout.len() as i64;
+            storage.put(&key, "image/png", cutout).await?;
+            let id: Uuid = sqlx::query_scalar(
+                "INSERT INTO images (id,store_id,object_key,content_type,byte_size,purpose)
+                 VALUES (gen_random_uuid(),$1,$2,'image/png',$3,'enrollment')
+                 ON CONFLICT (object_key) DO UPDATE SET byte_size=EXCLUDED.byte_size RETURNING id",
+            )
+            .bind(claim.store_id)
+            .bind(key)
+            .bind(byte_size)
+            .fetch_one(&mut *conn)
+            .await?;
+            sqlx::query(
+                "INSERT INTO product_images (product_id,image_id,position) VALUES ($1,$2,$3)",
+            )
+            .bind(product_id)
+            .bind(id)
+            .bind(position)
+            .execute(&mut *conn)
+            .await?;
+        }
+        persist_prototype(
+            conn,
+            claim.store_id,
+            product_id,
+            model_key,
+            &prototype,
+            reference_count,
+        )
+        .await?;
+        Ok(reference_count)
+    }
+
     /// Return true when a permanently failed import needs a purge.
-    async fn schedule_retry(&self, claim: &Claim, published: bool) -> anyhow::Result<bool> {
+    async fn schedule_retry(
+        &self,
+        claim: &Claim,
+        published: bool,
+        permanent: bool,
+    ) -> anyhow::Result<bool> {
         let delay = retry_delay(self.config.backoff_base, claim.attempts);
-        if published || claim.attempts < MAX_ATTEMPTS {
+        if published || (!permanent && claim.attempts < MAX_ATTEMPTS) {
             sqlx::query(
                 "UPDATE recognition_imports SET state=$4,error_code=$5,lease_until=NULL,
                      run_after=now()+make_interval(secs => $6),updated_at=now()
@@ -1027,6 +1142,11 @@ impl Fitter {
         if failed {
             sqlx::query("UPDATE products SET index_status='failed',updated_at=now() WHERE store_id=$1 AND id=$2")
                 .bind(claim.store_id).bind(claim.product_id).execute(&mut *tx).await?;
+            events::emit(&mut tx, Event {
+                store_id: claim.store_id, actor: None, typ: "product.indexed", version: 1,
+                data: json!({"product_id":claim.product_id,"index_status":"failed","reference_count":0}),
+                change: None,
+            }).await?;
         }
         tx.commit().await?;
         Ok(failed)
