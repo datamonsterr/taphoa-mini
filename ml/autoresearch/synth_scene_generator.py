@@ -382,7 +382,7 @@ def generate_scenes(cfg: dict[str, Any], seed: int, n_scenes: int, out_dir: Path
     occlusion_limit = float(cfg.get("max_occlusion", .40))
     target_occlusion = float(cfg.get("target_occlusion", 0))
     min_visible = float(cfg.get("min_visible", 0))
-    maximum_occlusion = .60 if target_occlusion else .40
+    maximum_occlusion = .65
     empty_scenes = int(cfg.get("empty_scenes", 0))
     small_probability = float(cfg.get("small_item_probability", 0))
     if not (1 <= minimum <= maximum <= 6 and 0 <= target_occlusion <= occlusion_limit <= maximum_occlusion

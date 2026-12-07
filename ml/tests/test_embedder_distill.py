@@ -43,6 +43,9 @@ def test_bakeoff_cli_uses_train_gallery_and_scores_clutter(tmp_path, monkeypatch
             pixels = inputs["pixels"][:, :, 8, 8]
             return [np.eye(3)[pixels.argmax(axis=1)]]
 
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(
+        set_num_threads=lambda _: None, cuda=SimpleNamespace(empty_cache=lambda: None),
+    ))
     monkeypatch.setattr(bakeoff, "train_manifest", lambda *_: {"seen_skus": ["b", "a"]})
     monkeypatch.setattr(eval_harness, "load_split", load_split)
     monkeypatch.setattr(eval_harness, "read_scene", lambda *_: scene)
