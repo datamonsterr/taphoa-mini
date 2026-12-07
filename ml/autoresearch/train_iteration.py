@@ -9,6 +9,7 @@ import random
 import shutil
 import subprocess
 import sys
+from itertools import cycle, islice
 from pathlib import Path
 
 import yaml
@@ -68,7 +69,7 @@ def path_under(root: Path, relative: str) -> Path:
     return path
 
 
-def filter_references(source: Path, destination: Path, seen: set[str]) -> dict:
+def filter_references(source: Path, destination: Path | None, seen: set[str]) -> dict:
     index = json.loads((source / "references_index.json").read_text())
     skus = {sku["id"]: sku for sku in index["skus"] if sku["id"] in seen}
     if skus.keys() != seen:
@@ -80,19 +81,25 @@ def filter_references(source: Path, destination: Path, seen: set[str]) -> dict:
     for ref in references:
         for field, kind in (("raw_path", "raw"), ("cutout_path", "cutouts")):
             relative = Path(ref[field])
-            if relative.parts[:2] != (kind, ref["sku_id"]):
+            sku_directory = (kind, ref["sku_id"])
+            if relative.parts[:2] != sku_directory:
                 raise ValueError(
                     f"Reference does not belong to {ref['sku_id']}: {relative}"
                 )
             source_path = path_under(source, str(relative)).resolve(strict=True)
+            if not source_path.is_relative_to(source.resolve().joinpath(*sku_directory)):
+                raise ValueError(f"Reference does not belong to {ref['sku_id']}: {relative}")
+            if destination is None:
+                continue
             destination_path = path_under(destination, str(relative))
             destination_path.parent.mkdir(parents=True, exist_ok=True)
             if not destination_path.is_symlink():
                 destination_path.symlink_to(source_path)
-    filtered = {"skus": list(skus.values()), "references": references}
-    (destination / "references_index.json").write_text(
-        json.dumps(filtered, ensure_ascii=False)
-    )
+    if destination is not None:
+        filtered = {"skus": list(skus.values()), "references": references}
+        (destination / "references_index.json").write_text(
+            json.dumps(filtered, ensure_ascii=False)
+        )
     return skus
 
 
@@ -206,49 +213,10 @@ def add_reference_crops(refs: Path, skus: dict, dataset: Path) -> list[dict]:
     return rows
 
 
-def prepare_hybrid_dataset(
-    root: Path, gallery: Path, manifest: dict, config: dict, work_dir: Path
-) -> tuple[Path, list[dict]]:
-    synth = config["synthesis"]
-    seed = config["seed"]
-    fraction = float(synth["photoreal_fraction"])
-    if not 0.10 <= fraction <= 0.15:
-        raise ValueError("photoreal_fraction must be between 0.10 and 0.15")
-    crop_pad = float(synth["crop_padding"])
-    if not 0 <= crop_pad <= 1:
-        raise ValueError("crop_padding must be between 0 and 1")
-    if not 1 <= synth["min_items"] <= synth["max_items"] <= 5:
-        raise ValueError("Synthetic basket sizes must be in 1..5")
-
-    photo_split = manifest["splits"]["photoreal_train"]
-    photos = json.loads(path_under(root, photo_split["path"]).read_text())
-    if not photos or {scene["family_id"] for scene in photos} != set(
-        photo_split["family_ids"]
-    ):
-        raise ValueError("Missing or inconsistent photoreal_train families")
-    assert_no_eval_leakage(manifest, photo_split["family_ids"])
-    seen = set(manifest["seen_skus"])
-    if seen.intersection(manifest["unseen_skus"]):
-        raise ValueError("Seen and unseen SKU sets overlap")
-    for scene in photos:
-        if not scene["items"] or any(
-            item["sku_id"] not in seen for item in scene["items"]
-        ):
-            raise ValueError(f"Empty or unseen-SKU training scene: {scene['scene_id']}")
-        image = path_under(root, scene["image_path"])
-        if sha256_file(image) != scene["image_sha256"]:
-            raise ValueError(f"Photoreal training image SHA-256 mismatch: {image}")
-
-    # Count every selected photoreal scene once. Hold out separately generated
-    # cut-paste scenes for the detector's checkpoint selection.
-    num_cutpaste = round(len(photos) / fraction) - len(photos)
-    num_val = int(synth["synthetic_validation_scenes"])
-    if num_val < 1:
-        raise ValueError("synthetic_validation_scenes must be positive")
+def legacy_scenes(
+    synth: dict, seed: int, refs: Path, synthetic: Path, num_cutpaste: int, num_val: int
+) -> list[dict]:
     total = num_cutpaste + num_val + 1  # The synthesizer also requires a test fold.
-    refs = work_dir / "seen_references"
-    skus = filter_references(gallery, refs, seen)
-    synthetic = work_dir / "synthetic"
     command = [
         sys.executable,
         str(REPO / "ml/scripts/synthesize_dataset.py"),
@@ -280,13 +248,6 @@ def prepare_hybrid_dataset(
         command.extend(["--bg-dir", str(bg)])
     subprocess.run(command, cwd=REPO, check=True)
 
-    dataset = work_dir / "hybrid"
-    for split in ("train", "val"):
-        for kind in ("images", "labels"):
-            (dataset / kind / split).mkdir(parents=True)
-    (dataset / "crops").mkdir()
-    (dataset / "photo_labels").mkdir()
-    synth_crops = []
     metadata = json.loads((synthetic / "metadata.json").read_text())
     if (
         metadata["split_counts"]["train"] != num_cutpaste
@@ -296,20 +257,121 @@ def prepare_hybrid_dataset(
             "Synthetic compositor did not produce every requested train and validation scene"
         )
 
+    scenes = []
     for number, scene in enumerate(metadata["scenes"]):
         split = scene["split"]
         if split not in ("train", "val"):
             continue
-        image_path = synthetic / "yolo" / scene["image_rel"]
-        label_path = synthetic / "yolo" / scene["label_rel"]
+        items = []
+        for item in scene["items"]:
+            x, y, width, height = item["bbox_xywh"]
+            items.append({"sku_id": item["sku_id"], "bbox": (x, y, x + width, y + height)})
+        scenes.append({
+            "number": number, "split": split, "family_id": scene["scene_id"], "items": items,
+            "image": f"yolo/{scene['image_rel']}", "labels": f"yolo/{scene['label_rel']}",
+        })
+    return scenes
+
+
+def prepare_hybrid_dataset(
+    root: Path, gallery: Path, manifest: dict, config: dict, work_dir: Path
+) -> tuple[Path, list[dict]]:
+    synth = config["synthesis"]
+    seed = config["seed"]
+    generator = synth.get("generator", "legacy")
+    if generator not in ("legacy", "phase3"):
+        raise ValueError("synthesis.generator must be legacy or phase3")
+    phase3 = generator == "phase3"
+    fraction = float(synth["photoreal_fraction"])
+    if phase3:
+        if not 0 <= fraction <= 0.20:
+            raise ValueError("Phase 3 photoreal_fraction must be between 0 and 0.20")
+        if config["detector"].get("select_on_val_dev"):
+            raise ValueError("Phase 3 detector selection requires synthetic validation scenes")
+        if synth.get("background_dir"):
+            directory = Path(synth["background_dir"]).expanduser().resolve(strict=True)
+            benchmark = root.resolve()
+            if directory.is_relative_to(benchmark) or any(
+                path.resolve().is_relative_to(benchmark) for path in directory.iterdir()
+            ):
+                raise ValueError("Backgrounds must be outside the benchmark")
+    else:
+        if not 0.10 <= fraction <= 0.15:
+            raise ValueError("photoreal_fraction must be between 0.10 and 0.15")
+        if not 1 <= synth["min_items"] <= synth["max_items"] <= 5:
+            raise ValueError("Synthetic basket sizes must be in 1..5")
+    crop_pad = float(synth["crop_padding"])
+    if not 0 <= crop_pad <= 1:
+        raise ValueError("crop_padding must be between 0 and 1")
+    seen = set(manifest["seen_skus"])
+    if seen.intersection(manifest["unseen_skus"]):
+        raise ValueError("Seen and unseen SKU sets overlap")
+
+    photos = []
+    if fraction:
+        assert_no_eval_leakage(manifest, manifest["splits"]["photoreal_train"]["family_ids"])
+        photos = load_split(root, manifest, "photoreal_train")
+        for scene in photos:
+            if not scene["items"]:
+                raise ValueError(f"Empty training scene: {scene['scene_id']}")
+            image = path_under(root, scene["image_path"])
+            if sha256_file(image) != scene["image_sha256"]:
+                raise ValueError(f"Photoreal training image SHA-256 mismatch: {image}")
+
+    num_val = int(synth["synthetic_validation_scenes"])
+    if num_val < 1:
+        raise ValueError("synthetic_validation_scenes must be positive")
+    synthetic = work_dir / "synthetic"
+    rng = random.Random(seed)
+    if phase3:
+        from ml.autoresearch.synth_scene_generator import generate_scenes
+
+        total = synth.get("training_scenes")
+        if type(total) is not int or total < 1:
+            raise ValueError("Phase 3 training_scenes must be a positive integer")
+        num_photos = round(total * fraction)
+        if fraction and not num_photos:
+            raise ValueError("Phase 3 training_scenes is too small for the requested photoreal fraction")
+        num_cutpaste = total - num_photos
+        skus = filter_references(gallery, None, seen)
+        scenes = generate_scenes(synth, seed, num_cutpaste, synthetic, gallery, manifest,
+                                 reuse_catalog_cutouts=True)
+        # Use the same independent validation draw when ablations change train counts.
+        validation = generate_scenes(synth, seed + 1, num_val, synthetic / "validation",
+                                     gallery, manifest, reuse_catalog_cutouts=True)
+        if len(scenes) != num_cutpaste or len(validation) != num_val:
+            raise ValueError("Phase 3 compositor did not produce every requested scene")
+        for number, scene in enumerate(scenes + validation):
+            is_train = number < num_cutpaste
+            scene.update(number=number, split="train" if is_train else "val",
+                         family_id=f"phase3:{seed if is_train else seed + 1}:{Path(scene['image']).stem}")
+            if not is_train:
+                for field in ("image", "labels"):
+                    scene[field] = f"validation/{scene[field]}"
+        scenes += validation
+    else:
+        num_photos = len(photos)
+        num_cutpaste = round(num_photos / fraction) - num_photos
+        refs = work_dir / "seen_references"
+        skus = filter_references(gallery, refs, seen)
+        scenes = legacy_scenes(synth, seed, refs, synthetic, num_cutpaste, num_val)
+
+    assert_no_eval_leakage(manifest, (scene["family_id"] for scene in scenes))
+    dataset = work_dir / "hybrid"
+    for split in ("train", "val"):
+        for kind in ("images", "labels"):
+            (dataset / kind / split).mkdir(parents=True)
+    (dataset / "crops").mkdir()
+    (dataset / "photo_labels").mkdir()
+    synth_crops = []
+    for scene in scenes:
+        number, split, items = scene["number"], scene["split"], scene["items"]
+        if not items or any(item["sku_id"] not in seen for item in items):
+            raise ValueError(f"Empty or unseen-SKU synthetic scene: {scene['family_id']}")
+        image_path = path_under(synthetic, scene["image"])
+        label_path = path_under(synthetic, scene["labels"])
         link_scene(dataset, split, f"cutpaste_{number:05d}", image_path, label_path)
         if split == "train":
-            items = []
-            for item in scene["items"]:
-                x, y, width, height = item["bbox_xywh"]
-                items.append(
-                    {"sku_id": item["sku_id"], "bbox": (x, y, x + width, y + height)}
-                )
             with Image.open(image_path) as image:
                 synth_crops.extend(
                     add_scene_crops(
@@ -317,13 +379,15 @@ def prepare_hybrid_dataset(
                         items,
                         "cutpaste",
                         number,
-                        scene["scene_id"],
+                        scene["family_id"],
                         skus,
                         dataset,
                         crop_pad,
                     )
                 )
 
+    if phase3 and photos:
+        photos = source_sample(photos, min(len(photos), num_photos), "family_id", rng)
     photo_crops = []
     for number, scene in enumerate(photos):
         name = f"photoreal_{number:05d}"
@@ -345,6 +409,13 @@ def prepare_hybrid_dataset(
             size = image.size
         write_yolo_label(scene["items"], size, label_path)
         link_scene(dataset, "train", name, image_path, label_path)
+    # Repeat clean scene entries to reach the requested ratio at scale. Their
+    # source families and files stay fixed, and YOLO augments each draw online.
+    for number in range(len(photos), num_photos):
+        original = f"photoreal_{number % len(photos):05d}"
+        image_path = path_under(root, photos[number % len(photos)]["image_path"])
+        link_scene(dataset, "train", f"photoreal_{number:05d}", image_path,
+                   dataset / "photo_labels" / f"{original}.txt")
 
     if config["detector"].get("select_on_val_dev"):
         # val_dev boxes only pick the detector checkpoint; no gradient sees them.
@@ -363,23 +434,26 @@ def prepare_hybrid_dataset(
     reference_crops = (
         add_reference_crops(gallery, skus, dataset) if synth.get("reference_crops") else []
     )
-    num_synth_crops = min(
-        len(synth_crops),
-        round(len(photo_crops) / fraction) - len(photo_crops) - len(reference_crops),
-    )
-    num_photo_crops = min(
-        len(photo_crops),
-        round((num_synth_crops + len(reference_crops)) * fraction / (1 - fraction)),
-    )
-    rng = random.Random(seed)
-    embed_rows = reference_crops + source_sample(
-        synth_crops, num_synth_crops, "sku_id", rng
-    )
-    embed_rows += source_sample(photo_crops, num_photo_crops, "family_id", rng)
+    if phase3:
+        num_synth_crops = len(synth_crops)
+        num_photo_crops = round((num_synth_crops + len(reference_crops)) * fraction / (1 - fraction))
+        photo_order = source_sample(photo_crops, len(photo_crops), "family_id", rng)
+        embed_rows = reference_crops + synth_crops + list(islice(cycle(photo_order), num_photo_crops))
+    else:
+        num_synth_crops = min(
+            len(synth_crops),
+            round(len(photo_crops) / fraction) - len(photo_crops) - len(reference_crops),
+        )
+        num_photo_crops = min(
+            len(photo_crops),
+            round((num_synth_crops + len(reference_crops)) * fraction / (1 - fraction)),
+        )
+        embed_rows = reference_crops + source_sample(synth_crops, num_synth_crops, "sku_id", rng)
+        embed_rows += source_sample(photo_crops, num_photo_crops, "family_id", rng)
     assert_no_eval_leakage(manifest, {row["family_id"] for row in embed_rows})
-    scene_fraction = len(photos) / (num_cutpaste + len(photos))
+    scene_fraction = num_photos / (num_cutpaste + num_photos)
     crop_fraction = num_photo_crops / len(embed_rows)
-    if not (0.10 <= scene_fraction <= 0.15 and 0.10 <= crop_fraction <= 0.15):
+    if not phase3 and not (0.10 <= scene_fraction <= 0.15 and 0.10 <= crop_fraction <= 0.15):
         raise ValueError(
             "Hybrid scene or crop split could not satisfy the 10–15% photoreal fraction"
         )
@@ -400,7 +474,7 @@ def prepare_hybrid_dataset(
     mix = {
         "seed": seed,
         "cutpaste_scenes": num_cutpaste,
-        "photoreal_scenes": len(photos),
+        "photoreal_scenes": num_photos,
         "synthetic_validation_scenes": num_val,
         "photoreal_scene_fraction": scene_fraction,
         "reference_crops": len(reference_crops),
@@ -408,6 +482,10 @@ def prepare_hybrid_dataset(
         "photoreal_crops": num_photo_crops,
         "photoreal_crop_fraction": crop_fraction,
     }
+    if phase3:
+        mix.update(generator=generator, unique_photoreal_scenes=len(photos),
+                   unique_photoreal_crops=len({row["rel_path"] for row in embed_rows
+                                               if row["source"] == "photoreal"}))
     (dataset / "training_mix.json").write_text(json.dumps(mix, indent=2) + "\n")
     print(json.dumps(mix), flush=True)
     return dataset, embed_rows

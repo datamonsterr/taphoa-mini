@@ -18,3 +18,7 @@ Toggle `synthesis.effects.motion_blur`, `defocus_blur`, `jpeg`, `white_balance`,
 Real-photo evaluation and the training and synthesis galleries composite transparency over shared gray `(128, 128, 128)`. The locked legacy `eval_harness.py` intentionally keeps its `(240, 240, 240)` gallery matte. Regenerate any local placeholder real-photo manifest after changing `real_eval.py`, since the manifest locks that file's SHA.
 
 The [QA grid](../reports/synth_qa/synth_qa_grid.png) reuses indexed alpha cutouts to check layout, labels, surfaces, and camera effects without a cold CPU matting run. See the [QA reproduction command](../reports/synth_qa/README.md).
+
+For autoresearch training, pass `--synth-config ml/autoresearch/configs/path2_phase3_mixed.yaml` or `path2_phase3_cutpaste.yaml` to `train_iteration.py`. The Phase 3 backend uses the verified benchmark manifest and the training CLI's gallery, reuses indexed alpha cutouts, and draws synthetic detector validation scenes from a separate seed. Gallery crops use the locked harness's enrollment matte `(240, 240, 240)`.
+
+`synthesis.training_scenes` sets the training scene count. `synthesis.photoreal_fraction` controls the share of scene and crop entries drawn from `photoreal_train`. The trainer repeats verified sources to fill the requested share when needed and records unique and repeated counts in `hybrid/training_mix.json`. Set `synthesis.generator: legacy` with a 1–5 item basket range to use the original compositor.
