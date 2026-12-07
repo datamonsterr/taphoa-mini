@@ -12,6 +12,7 @@ import os
 import platform
 import random
 import shutil
+import sys
 import tempfile
 import time
 from collections import Counter, defaultdict
@@ -29,6 +30,10 @@ import matplotlib.pyplot as plt
 from matplotlib.ticker import PercentFormatter
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from ml.autoresearch.synth_constants import LETTERBOX_FILL_RGB
+
 CACHE = Path.home() / ".cache/taphoa-ml"
 MODEL_REPO = "datamonsterr/taphoa-vn-recognition-models"
 DETECTORS = ("D1_v2_yolo11n_nc1", "D2_v2_yolo11s_nc1", "D3_v2_rtdetr_l_nc1")
@@ -411,7 +416,7 @@ def gallery_inputs(gallery_root, skus, images):
             used = cutout if cutout.is_file() else raw
             with Image.open(used) as source:
                 rgba = source.convert("RGBA")
-            matte = Image.new("RGBA", rgba.size, (240, 240, 240, 255))
+            matte = Image.new("RGBA", rgba.size, (*LETTERBOX_FILL_RGB, 255))
             matte.alpha_composite(rgba)
             gallery.append(matte.convert("RGB"))
             reused = reference["raw_path"] in covered
