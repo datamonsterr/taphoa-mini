@@ -29,9 +29,11 @@ from PIL import Image
 
 if __package__ in {None, ""}:
     import eval_harness as eh
+    from postproc_sweep import detect_all, select
     from synth_constants import composite_rgb
 else:
     from . import eval_harness as eh
+    from .postproc_sweep import detect_all, select
     from .synth_constants import composite_rgb
 
 HERE = Path(__file__).resolve().parent
@@ -277,15 +279,27 @@ def strip_unseen(value: Any) -> tuple[Any, Any]:
 # ---------------------------------------------------------------- pipeline
 
 
-def predict(boxes: Any, embeddings: Any, gallery: eh.Gallery, cfg: dict[str, Any]) -> list[dict[str, Any]]:
-    """Rank each detection against the gallery and drop those under background_threshold."""
+def _detect_for_real(detector: Any, image: Image.Image, cfg: dict[str, Any]):
+    if cfg.get("joint_background_threshold") is None:
+        return eh._detect(detector, image, cfg)[0], None
+    boxes, scores, _ = detect_all(detector, image, cfg)
+    kept = select(boxes, scores, cfg)
+    return boxes[kept], scores[kept]
+
+
+def predict(boxes: Any, embeddings: Any, gallery: eh.Gallery, cfg: dict[str, Any], *,
+            detector_scores: Any = None) -> list[dict[str, Any]]:
+    """Rank crops and apply the configured cosine and joint rejection thresholds."""
     if not len(boxes):
         return []
     threshold = cfg["background_threshold"]
+    joint = cfg.get("joint_background_threshold")
+    if joint is not None and (detector_scores is None or len(detector_scores) != len(boxes)):
+        raise ValueError("Joint rejection requires one detector score per box (detector scores missing or misaligned)")
     return [
         {"bbox": box, "ranked_skus": ranked, "score": score}
-        for box, (ranked, score) in zip(boxes, gallery.rank(embeddings, cfg), strict=True)
-        if threshold is None or score >= threshold
+        for index, (box, (ranked, score)) in enumerate(zip(boxes, gallery.rank(embeddings, cfg), strict=True))
+        if (threshold is None or score >= threshold) and (joint is None or detector_scores[index] * score >= joint)
     ]
 
 
@@ -293,7 +307,12 @@ def _read_image(root: Path, row: dict[str, Any]) -> Image.Image:
     raw = eh._relative_path(root, row["image_path"]).read_bytes()
     eh._check_digest(hashlib.sha256(raw).hexdigest(), row["image_sha256"], row["image_path"])
     with Image.open(io.BytesIO(raw)) as image:
-        return composite_rgb(image)
+        rgb = composite_rgb(image)
+    for item in row.get("items", []):
+        x1, y1, x2, y2 = item["bbox"]
+        if not (0 <= x1 < x2 <= rgb.width and 0 <= y1 < y2 <= rgb.height):
+            raise ValueError(f"Invalid bounding box in {row['scene_id']}: {item['bbox']}")
+    return rgb
 
 
 def ref_subsets(
@@ -335,7 +354,7 @@ def _size_bucket(box: Any, image: Image.Image) -> str:
 
 
 def score_scenes(
-    cache: list[tuple[dict[str, Any], Image.Image, np.ndarray, np.ndarray | None]],
+    cache: list[tuple[dict[str, Any], Image.Image, np.ndarray, np.ndarray | None, np.ndarray | None]],
     gallery: eh.Gallery, cfg: dict[str, Any], seen: set[str], unseen: set[str],
     lookalike_groups: dict[str, list[str]], *, n_boot: int, seed: int, breakdowns: bool = True,
 ) -> dict[str, Any]:
@@ -344,9 +363,9 @@ def score_scenes(
     totals = {focus: Counter() for focus in FOCI}
     slices: dict[str, dict[str, Counter]] = defaultdict(lambda: defaultdict(Counter))
     per_scene = []
-    for row, image, boxes, embeddings in cache:
+    for row, image, boxes, embeddings, detector_scores in cache:
         items = row["items"]
-        predictions = predict(boxes, embeddings, gallery, cfg)
+        predictions = predict(boxes, embeddings, gallery, cfg, detector_scores=detector_scores)
         entry = {"scene_id": row["scene_id"], "session_id": row["session_id"], "basket_size": len(items)}
         for focus in FOCI:
             counts = eh._scene_counts(items, predictions, focus_skus=focus_skus[focus])
@@ -423,9 +442,9 @@ def measure_latency(
     timings = []
     for _ in range(runs):
         start = time.perf_counter()
-        boxes, _ = eh._detect(detector, image, cfg)
+        boxes, scores = _detect_for_real(detector, image, cfg)
         embeddings = eh._embed_boxes(embedder, image, boxes, cfg)[0] if len(boxes) else None
-        predict(boxes, embeddings, gallery, cfg)
+        predict(boxes, embeddings, gallery, cfg, detector_scores=scores)
         timings.append((time.perf_counter() - start) * 1000)
     return {
         "median_ms": float(np.median(timings)), "p90_ms": float(np.percentile(timings, 90)),
@@ -438,9 +457,14 @@ def evaluate_real(
     root: Path = REAL_ROOT, config_path: Path | None = None, unlock_test: bool = False,
     unlock_reason: str | None = None, unlock_log: Path = UNLOCK_LOG, compare_to: Path | None = None,
     n_boot: int = BOOTSTRAP_N, seed: int = BOOTSTRAP_SEED, latency_runs: int = MIN_LATENCY_RUNS,
+    joint_background_threshold: float | None = None,
 ) -> dict[str, Any]:
     manifest = verify_real_integrity(manifest_path, root)
     cfg = eh.load_config(config_path)
+    if joint_background_threshold is not None:
+        if not 0 <= joint_background_threshold <= 1:
+            raise ValueError("joint_background_threshold must be between 0 and 1")
+        cfg["joint_background_threshold"] = joint_background_threshold
     if latency_runs < MIN_LATENCY_RUNS or n_boot < 100:
         raise ValueError(f"Use at least {MIN_LATENCY_RUNS} latency runs and 100 bootstrap samples")
     detector_info, embedder_info = model_provenance(detector_path), model_provenance(embedder_path)
@@ -500,10 +524,10 @@ def evaluate_real(
     for name, rows in splits.items():
         cache = []
         for row in rows:
-            image = eh.read_scene(root, row)
-            boxes, _ = eh._detect(detector, image, cfg)
+            image = _read_image(root, row)
+            boxes, scores = _detect_for_real(detector, image, cfg)
             embeddings = eh._embed_boxes(embedder, image, boxes, cfg)[0] if len(boxes) else None
-            cache.append((row, image, boxes, embeddings))
+            cache.append((row, image, boxes, embeddings, scores))
         report["splits"][name] = score_scenes(
             cache, galleries[ks[-1]], cfg, seen, unseen, groups, n_boot=n_boot, seed=seed
         )
@@ -568,6 +592,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--manifest", default=REAL_MANIFEST, type=Path)
     parser.add_argument("--real-root", default=REAL_ROOT, type=Path)
     parser.add_argument("--config", type=Path, help="JSON or YAML inference config")
+    parser.add_argument("--joint-background-threshold", type=float,
+                        help="Also reject when detector confidence times best centroid cosine is below this value")
     parser.add_argument("--compare-to", type=Path, help="metrics.json of the current best for paired ΔF1")
     parser.add_argument("--hide-unseen", action="store_true",
                         help="Move unseen-SKU metrics to <output>.unseen.json and keep them off stdout")
@@ -585,6 +611,7 @@ def main(argv: list[str] | None = None) -> int:
             config_path=args.config, unlock_test=args.unlock_test, unlock_reason=args.unlock_reason,
             unlock_log=args.unlock_log, compare_to=args.compare_to, n_boot=args.bootstrap,
             seed=args.seed, latency_runs=args.latency_runs,
+            joint_background_threshold=args.joint_background_threshold,
         )
     except (OSError, ValueError, KeyError, RuntimeError) as error:
         parser.exit(1, f"{error}\n")

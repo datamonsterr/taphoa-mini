@@ -24,6 +24,7 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 from ml.autoresearch.synth_constants import LETTERBOX_FILL_RGB
+from ml.autoresearch.hard_negative_curriculum import seen_confusion_pairs
 from ml.autoresearch.synth_surfaces import DISTRACTORS, SURFACES, cached_surfaces, distractor
 
 
@@ -176,6 +177,8 @@ def color_match(item: Image.Image, background: Image.Image, x: int, y: int) -> I
 
 
 def visible_masks(layers: list[Layer], foreground: np.ndarray | None = None) -> list[np.ndarray]:
+    if not layers:
+        return []
     covered = np.zeros_like(layers[0].mask) if foreground is None else foreground.copy()
     masks = []
     for layer in reversed(layers):
@@ -237,9 +240,10 @@ def place_products(canvas: Image.Image, products: list[tuple[str, Image.Image, f
 
 
 def place_distractor(size: tuple[int, int], products: list[Layer], pixels_per_cm: float,
-                     foreground: bool, maximum: float, rng: random.Random) -> Layer | None:
+                     foreground: bool, maximum: float, rng: random.Random,
+                     *, kind: str | None = None) -> Layer | None:
     width, height = size
-    name = rng.choice(DISTRACTORS)
+    name = kind or rng.choice(DISTRACTORS)
     angle = rng.uniform(-32, 32) if name == "hand" else rng.uniform(-46, 46)
     prop = distractor(name, pixels_per_cm, rng).rotate(angle, resample=Image.Resampling.BICUBIC, expand=True)
     prop = prop.crop(prop.getbbox())
@@ -258,8 +262,10 @@ def place_distractor(size: tuple[int, int], products: list[Layer], pixels_per_cm
         if name == "hand":
             y = height - round(h * rng.uniform(.63, .93))  # Enter the frame wrist-first from the cashier's side.
         candidate = layer_at(prop, alpha, x, y, size, name, "", "")
-        if not foreground:
+        if not foreground and candidate.mask.any():
             return candidate
+        if not foreground:
+            continue
         overlap = np.count_nonzero(candidate.mask & target.mask)
         if overlap >= .035 * np.count_nonzero(target.mask) and within_occlusion(products, maximum, candidate.mask):
             return candidate
@@ -309,8 +315,7 @@ def effects(image: Image.Image, options: dict[str, Any], rng: random.Random) -> 
     return image, applied, quality
 
 
-def load_references(refs_dir: Path, manifest: Path, reuse_catalog_cutouts: bool = False) -> dict[str, list[tuple[Path, str]]]:
-    split = json.loads(manifest.read_text(encoding="utf-8"))
+def load_references(refs_dir: Path, split: dict[str, Any], reuse_catalog_cutouts: bool = False) -> dict[str, list[tuple[Path, str]]]:
     excluded = set(split["unseen_skus"])
     seen = set(split["seen_skus"]) if "seen_skus" in split else None
     index = json.loads((refs_dir / "references_index.json").read_text(encoding="utf-8"))
@@ -354,18 +359,30 @@ def choose_backgrounds(cfg: dict[str, Any], refs_dir: Path) -> tuple[list[Path],
 
 def generate(config_path: Path, seed: int, n_scenes: int, out_dir: Path,
              *, reuse_catalog_cutouts: bool = False) -> list[dict[str, Any]]:
+    cfg = yaml.safe_load(config_path.read_text(encoding="utf-8"))["synthesis"]
+    refs_dir = Path(cfg["references_dir"]).expanduser()
+    manifest = Path(cfg.get("split_manifest", REPO / "ml/autoresearch/benchmark_manifest.json")).expanduser()
+    split = json.loads(manifest.read_text(encoding="utf-8"))
+    return generate_scenes(cfg, seed, n_scenes, out_dir, refs_dir, split,
+                           reuse_catalog_cutouts=reuse_catalog_cutouts)
+
+
+def generate_scenes(cfg: dict[str, Any], seed: int, n_scenes: int, out_dir: Path,
+                    refs_dir: Path, split: dict[str, Any],
+                    *, reuse_catalog_cutouts: bool = False) -> list[dict[str, Any]]:
     if n_scenes < 1:
         raise ValueError("n_scenes must be positive")
-    cfg = yaml.safe_load(config_path.read_text(encoding="utf-8"))["synthesis"]
     rng = random.Random(seed)
     size = int(cfg.get("img_width", 800)), int(cfg.get("img_height", 600))
     minimum, maximum = int(cfg.get("min_items", 1)), int(cfg.get("max_items", 6))
     occlusion_limit = float(cfg.get("max_occlusion", .40))
+    empty_scenes = int(cfg.get("empty_scenes", 0))
+    small_probability = float(cfg.get("small_item_probability", 0))
     if not (1 <= minimum <= maximum <= 6 and 0 <= occlusion_limit <= .40 and min(size) >= 32):
         raise ValueError("Require 1–6 items, up to 40% occlusion, and image dimensions of at least 32 px")
-    refs_dir = Path(cfg["references_dir"]).expanduser()
-    manifest = Path(cfg.get("split_manifest", REPO / "ml/autoresearch/benchmark_manifest.json")).expanduser()
-    refs = load_references(refs_dir, manifest, reuse_catalog_cutouts)
+    if not (0 <= empty_scenes <= n_scenes and 0 <= small_probability <= 1):
+        raise ValueError("Invalid empty-scene count or small-item probability")
+    refs = load_references(refs_dir, split, reuse_catalog_cutouts)
     sku_order = sorted(refs)
     catalog = json.loads((REPO / "ml/data/catalog_100_vn_skus.json").read_text(encoding="utf-8"))["skus"]
     packaging = {sku["id"]: sku["packaging"] for sku in catalog}
@@ -374,34 +391,44 @@ def generate(config_path: Path, seed: int, n_scenes: int, out_dir: Path,
         if sku["id"] in refs and sku["lookalike_group"]:
             groups.setdefault(sku["lookalike_group"], []).append(sku["id"])
     lookalikes = [group for group in groups.values() if len(group) >= 2]
+    confusion_pairs = seen_confusion_pairs(cfg.get("confusion_pairs", []), set(refs))
     backgrounds, procedural = choose_backgrounds(cfg, refs_dir)
     for folder in ("images", "labels"):
         (out_dir / folder).mkdir(parents=True, exist_ok=True)
     matting = cfg.get("matting", {})
     cached: dict[Path, Image.Image] = {}
+    fitted_surfaces: dict[Path, Image.Image] = {}
     session = None
     records = []
     counts: list[int] = []
     for n in range(n_scenes):
-        if not counts:
-            counts = list(range(minimum, maximum + 1))
-            rng.shuffle(counts)
-        count = counts.pop()
+        count = 0
+        if n < n_scenes - empty_scenes:
+            if not counts:
+                counts = list(range(minimum, maximum + 1))
+                rng.shuffle(counts)
+            count = counts.pop()
         scene_rng = random.Random(rng.getrandbits(64))
         bg_path = scene_rng.choice(backgrounds)
-        with Image.open(bg_path) as src:
-            canvas = ImageOps.fit(ImageOps.exif_transpose(src).convert("RGB"), size,
-                                  method=Image.Resampling.LANCZOS).convert("RGBA")
+        if bg_path in fitted_surfaces:
+            canvas = fitted_surfaces[bg_path].copy()
+        else:
+            with Image.open(bg_path) as src:
+                canvas = ImageOps.fit(ImageOps.exif_transpose(src).convert("RGB"), size,
+                                      method=Image.Resampling.LANCZOS).convert("RGBA")
+            if procedural:
+                fitted_surfaces[bg_path] = canvas.copy()
         pixels_per_cm = min(size) / scene_rng.uniform(43, 56)
         pair = []
-        if count >= 2 and lookalikes and scene_rng.random() < float(cfg.get("lookalike_prob", .35)):
-            pair = scene_rng.sample(scene_rng.choice(lookalikes), 2)
+        if count >= 2 and (confusion_pairs or lookalikes) and scene_rng.random() < float(cfg.get("lookalike_prob", .35)):
+            pair = list(scene_rng.choice(confusion_pairs)) if confusion_pairs else scene_rng.sample(scene_rng.choice(lookalikes), 2)
         pool = [sid for sid in sku_order if sid not in pair]
         slots = count - len(pair)
         names = pair + scene_rng.sample(pool, min(slots, len(pool)))
         if len(names) < count:
             names += scene_rng.choices(sku_order, k=count - len(names))
         products = []
+        small_items = []
         for sid in names:
             path, source = scene_rng.choice(refs[sid])
             if path not in cached:
@@ -409,18 +436,32 @@ def generate(config_path: Path, seed: int, n_scenes: int, out_dir: Path,
             cm = PRODUCT_CM.get(packaging.get(sid, ""), 14)
             if sid.endswith(("1l", "750ml", "900ml", "1kg")):
                 cm *= 1.23
+            cutout = cached[path]
+            thin = max(cutout.size) >= 1.8 * min(cutout.size)
+            small = bool(small_probability) and scene_rng.random() < small_probability ** (1 if thin else 1.5)
+            if small:
+                cm *= scene_rng.uniform(.45, .72)
+            small_items.append(small)
             products.append((sid, cached[path], cm, source))
         layers = place_products(canvas, products, pair, pixels_per_cm, cfg, scene_rng)
         prop_rows = []
         foreground = None
-        if scene_rng.random() < float(cfg.get("distractor_prob", .8)):
-            on_top = scene_rng.random() < float(cfg.get("foreground_distractor_prob", .55))
-            prop = place_distractor(size, layers, pixels_per_cm, on_top, occlusion_limit, scene_rng)
+        if not count or scene_rng.random() < float(cfg.get("distractor_prob", .8)):
+            on_top = count > 0 and scene_rng.random() < float(cfg.get("foreground_distractor_prob", .55))
+            if count:
+                prop = place_distractor(size, layers, pixels_per_cm, on_top, occlusion_limit, scene_rng)
+            else:
+                kind = DISTRACTORS[(n - n_scenes + empty_scenes) % len(DISTRACTORS)]
+                prop = place_distractor(size, [], pixels_per_cm, False, occlusion_limit, scene_rng, kind=kind)
+                if prop is None:
+                    raise ValueError(f"Could not place {kind} in a background training scene")
             if prop is None and on_top:
                 on_top = False
                 prop = place_distractor(size, layers, pixels_per_cm, on_top, occlusion_limit, scene_rng)
             if prop:
-                prop_rows.append({"kind": prop.name, "foreground": on_top})
+                ys, xs = np.nonzero(prop.mask)
+                prop_rows.append({"kind": prop.name, "foreground": on_top,
+                                  "bbox": [int(xs.min()), int(ys.min()), int(xs.max() + 1), int(ys.max() + 1)]})
                 if on_top:
                     foreground = prop
                 else:
@@ -431,12 +472,13 @@ def generate(config_path: Path, seed: int, n_scenes: int, out_dir: Path,
             paste_with_shadow(canvas, foreground)
         labels, items = [], []
         masks = visible_masks(layers, foreground.mask if foreground else None)
-        for layer, visible in zip(layers, masks):
+        for layer, visible, small in zip(layers, masks, small_items, strict=True):
             ys, xs = np.nonzero(visible)
             box = (int(xs.min()), int(ys.min()), int(xs.max() + 1), int(ys.max() + 1))
             labels.append(yolo_label(box, *size))
             items.append({"sku_id": layer.name, "bbox": list(box), "pose": layer.pose, "source": layer.source,
-                          "stacked": layer.stacked, "occlusion": round(1 - len(xs) / np.count_nonzero(layer.mask), 6)})
+                          "stacked": layer.stacked, "small_scale": small,
+                          "occlusion": round(1 - len(xs) / np.count_nonzero(layer.mask), 6)})
         image, applied, quality = effects(canvas, cfg.get("effects", {}), scene_rng)
         stem = f"scene_{n:06d}"
         # Lossless storage keeps the disabled JPEG path clean and preserves the optional single compression pass.
@@ -447,7 +489,7 @@ def generate(config_path: Path, seed: int, n_scenes: int, out_dir: Path,
                 with Image.open(buffer) as jpeg:
                     image = jpeg.copy()
         image.save(out_dir / "images" / f"{stem}.png")
-        (out_dir / "labels" / f"{stem}.txt").write_text("\n".join(labels) + "\n", encoding="utf-8")
+        (out_dir / "labels" / f"{stem}.txt").write_text("".join(label + "\n" for label in labels), encoding="utf-8")
         records.append({"image": f"images/{stem}.png", "labels": f"labels/{stem}.txt",
                         "background": bg_path.name, "surface": bg_path.stem.rsplit("_", 1)[0] if procedural else "photo",
                         "items": items, "lookalike_pair": pair, "distractors": prop_rows,

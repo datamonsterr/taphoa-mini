@@ -1,6 +1,8 @@
 seed: 42
 
 synthesis:
+  generator: phase3
+  training_scenes: 280
   seed: 42
   # Ground truth is generated only from composited product cutouts. Gemini is an opt-in image source.
   gemini_enabled: false

@@ -80,6 +80,42 @@ def test_background_threshold_drops_low_similarity_detections():
     assert real_eval.predict(np.empty((0, 4)), None, _gallery(), cfg) == []
 
 
+def test_joint_background_threshold_is_opt_in_and_uses_detection_confidence():
+    boxes = np.array([[0, 0, 10, 10], [20, 0, 30, 10]], dtype=float)
+    embeddings = np.array([[.8, .6], [.8, .6]])
+    cfg = eval_harness.load_config(None) | {"background_threshold": .5}
+    scores = [.4, .9]
+    assert len(real_eval.predict(boxes, embeddings, _gallery(), cfg, detector_scores=scores)) == 2
+    joint = cfg | {"joint_background_threshold": .5}
+    kept = real_eval.predict(boxes, embeddings, _gallery(), joint, detector_scores=scores)
+    assert [list(p["bbox"]) for p in kept] == [[20, 0, 30, 10]]
+    assert real_eval.predict(boxes, embeddings, _gallery(), joint | {"background_threshold": 1},
+                             detector_scores=scores) == []
+    with pytest.raises(ValueError, match="detector scores"):
+        real_eval.predict(boxes, embeddings, _gallery(), joint)
+
+
+def test_latency_repeats_joint_pipeline_at_least_twenty_times(monkeypatch):
+    calls = []
+    boxes = np.array([[0, 0, 10, 10]], dtype=float)
+    monkeypatch.setattr(real_eval, "_detect_for_real", lambda *_: (boxes, np.array([.8])))
+    monkeypatch.setattr(eval_harness, "_embed_boxes", lambda *_: (np.array([[1., 0.]]), 0))
+    predict = real_eval.predict
+
+    def record(*args, **kwargs):
+        calls.append(kwargs["detector_scores"].tolist())
+        return predict(*args, **kwargs)
+
+    monkeypatch.setattr(real_eval, "predict", record)
+    cfg = eval_harness.load_config(None) | {"joint_background_threshold": .5}
+    with pytest.raises(ValueError, match="20 runs"):
+        real_eval.measure_latency(None, None, None, _gallery(), cfg, 19)
+    result = real_eval.measure_latency(None, None, None, _gallery(), cfg, 20)
+    assert calls == [[.8]] * 20
+    assert result["runs"] == 20 and result["detections"] == 1
+    assert 0 <= result["median_ms"] <= result["p90_ms"]
+
+
 # ---------------------------------------------------------------- config validation
 
 

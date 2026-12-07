@@ -55,6 +55,27 @@ def test_same_seed_produces_identical_image_and_label_bytes(tmp_path):
         assert p.read_bytes() == (b / "labels" / p.name).read_bytes()
 
 
+def test_hard_scenes_include_dense_products_and_zero_product_clutter(tmp_path):
+    config, _ = fixture_inputs(tmp_path)
+    data = yaml.safe_load(config.read_text())
+    data["synthesis"].update({
+        "min_items": 3, "max_items": 6, "empty_scenes": 4, "small_item_probability": 1.0,
+    })
+    config.write_text(yaml.safe_dump(data))
+    output = tmp_path / "hard"
+    scenes = generate(config, 17, 8, output)
+    assert {len(scene["items"]) for scene in scenes[:4]} == {3, 4, 5, 6}
+    assert all(item["small_scale"] for scene in scenes[:4] for item in scene["items"])
+    assert {scene["distractors"][0]["kind"] for scene in scenes[4:]} == {
+        "bag", "banknote", "hand", "receipt",
+    }
+    for scene in scenes[4:]:
+        assert not scene["items"]
+        assert (output / scene["labels"]).read_text() == ""
+        x1, y1, x2, y2 = scene["distractors"][0]["bbox"]
+        assert 0 <= x1 < x2 <= 96 and 0 <= y1 < y2 <= 72
+
+
 def test_seeded_catalog_batch_preserves_diversity_visibility_and_exact_output(tmp_path):
     repo = Path(__file__).resolve().parents[2]
     manifest = repo / "ml/autoresearch/benchmark_manifest.json"
