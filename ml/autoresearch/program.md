@@ -1,0 +1,81 @@
+# Vision autoresearch for Vietnamese tạp hóa
+
+Improve class-agnostic detection and SKU retrieval on 1–5 item checkout photos. Optimize `val_end_to_end_f1` on `val_dev`. Use the unseen-index measurements to track enrollment of 15 held-out SKUs from reference images at evaluation time.
+
+## Editable files
+
+Edit `train_iteration.py`, `synth_config.yaml`, and candidate synthesis or inference configs under `ml/autoresearch/`. Commit one hypothesis at a time. Keep run metrics, model artifacts, and generated images in the cache outside Git. Append `results.tsv` through the controller.
+
+## Immutable files
+
+Keep `eval_harness.py`, `benchmark_manifest.json`, `benchmark_manifest.sha256`, all split manifests and their scene images, and the evaluation reference assets fixed. Keep `locked_test` sealed until the stopping rule fires. Use only the 85 seen SKUs and `photoreal_train` for fitting detector and embedder weights, plus seen-only deterministic cut-paste. Keep `val_dev`, `unseen_index_test`, and the 15 unseen SKUs out of weight training. Use the same evaluation reference assets for every candidate. Reserve the unseen-index results for reporting rather than hypothesis selection.
+
+The benchmark combines a stratified 100-scene Gemini Lite batch with 45 pre-existing Banana families. Banana scenes also include six-item baskets. The canonical V2 unseen SKUs occur in 25 Banana families, so those families belong to `unseen_index_test`. The Lite plan reserves one unseen family at each requested basket size. The manifest records actual family counts and item-count histograms. Use it to verify family membership and SHA-256 locks.
+
+## Set up a run
+
+Run from the repository root with a Python environment containing Pillow, NumPy, ONNX Runtime, and PyYAML. The training runtime also needs PyTorch, Ultralytics, OpenCV, and the V2 embedder dependencies used by `ml/train/`. Reuse the local benchmark cache or download the archive from Hugging Face. On Colab, use a GPU runtime and set `benchmark` to its cache or mounted archive path. The extracted `references/` directory supplies both synthesis cutouts and evaluation gallery images.
+
+```bash
+benchmark="$HOME/.cache/taphoa-ml/autoresearch_benchmark"
+hf download datamonsterr/taphoa-vn-100sku-dataset \
+  v4_autoresearch_benchmark/autoresearch_benchmark.tar.gz \
+  --repo-type dataset --local-dir "$benchmark/download"
+tar -xzf "$benchmark/download/v4_autoresearch_benchmark/autoresearch_benchmark.tar.gz" \
+  -C "$benchmark"
+python ml/autoresearch/loop_controller.py --benchmark-root "$benchmark" verify-integrity
+```
+
+## Run one hypothesis
+
+1. Start from a clean, dedicated experiment worktree. Save the current Git commit as `start=$(git rev-parse HEAD)`. State the hypothesis and expected effect, edit the allowed files, and commit the candidate. Record its SHA as `candidate=$(git rev-parse HEAD)`.
+2. Run that source revision in Colab with a new iteration work directory. For `--track detector` supply the incumbent `--embedder` ONNX. For `--track embedder` supply the incumbent `--detector` ONNX. For `--track postprocess` supply both plus the candidate `--inference-config` JSON/YAML. Use `--backend local` for a local run. The iteration script exports trained ONNX artifacts and calls `eval_harness.py --include-index-test`. Check the resulting `metrics.json` and save it and the ONNX files off the runtime. Set local `$run` to the directory containing the copied artifacts. The report's `inference_config` object contains the effective settings for reproduction.
+
+   ```bash
+   python ml/autoresearch/train_iteration.py --backend colab --track both \
+     --work-dir /content/autoresearch/iter_001 \
+     --benchmark-root /content/autoresearch_benchmark \
+     --gallery /content/autoresearch_benchmark/references
+   ```
+
+3. Back in the local worktree, append the verified result and commit the ledger by itself. Use the returned `decision`. Keep the candidate commit only when F1 strictly improves. Ties count toward the plateau. If `decision` is `discard`, preserve the ledger commit across the reset so the next iteration counts the regression.
+
+   ```bash
+   python ml/autoresearch/loop_controller.py --benchmark-root "$benchmark" record \
+     --iteration iter_001 --commit "$candidate" --metrics "$run/metrics.json" \
+     --hypothesis 'Reduce synthetic edge halos to improve box recall'
+   git add ml/autoresearch/results.tsv
+   git commit -m 'chore(ml): record autoresearch iteration 001'
+   ```
+
+   For `discard` only, after confirming the worktree is clean and the last commit contains only `results.tsv`:
+
+   ```bash
+   ledger=$(git rev-parse HEAD)
+   git reset --hard "$start"
+   git cherry-pick "$ledger"
+   ```
+
+4. Check `python ml/autoresearch/loop_controller.py --benchmark-root "$benchmark" check-stop` before another trial. Exit 0 means stop, 1 means continue, and 2 means fix the reported integrity or input error. `status` prints the best iteration and consecutive non-improvements.
+
+Stop at **`val_end_to_end_f1 >= 0.95`** or **five consecutive non-improving iterations**. Evaluate the winning detector, embedder, and inference config once with `--unlock-test --include-index-test` and save that report outside `results.tsv`. Use exactly the winning config, or omit `--config` if that run used evaluator defaults.
+
+```bash
+python ml/autoresearch/eval_harness.py --benchmark-root "$benchmark" \
+  --detector "$best_detector" --embedder "$best_embedder" \
+  --gallery "$benchmark/references" --config "$best_config" \
+  --unlock-test --include-index-test --output "$run/final_metrics.json"
+```
+
+## Phase 1 research order
+
+1. Synthesis. Match countertop material and phone optics. Test alpha-edge blending and contact shadows first, then perspective warps and actual size ratios, then hard-negative clutter. Keep the cut-paste share at 85–90% and `photoreal_train` at 10–15%.
+2. Detector. Slice precision, recall, and exact count by basket size. Try threshold and NMS changes, then resolution or tiling for small products, then detector architectures with class-agnostic ONNX export.
+3. Embedder. Inspect look-alike confusions. Try stronger backbones, balanced sampling, metric losses, and DoRA with unchanged evaluation enrollments.
+4. Post-processing. Compare crop TTA, cosine rejection, and Top-K re-ranking. Test OCR on the shortlist for near-identical Vietnamese variants after establishing an image-only baseline.
+
+## Phase 2 latency and Phase 3 Rust
+
+Once the accuracy phase stops, freeze the winning model pair, inference config, and gallery. Profile detector and five-crop embedder latency with CPU ONNX Runtime and the target hardware. Use `val_dev` for latency/accuracy trade-offs and preserve the sealed test record.
+
+Hand off the selected ONNX detector and embedder, input normalization and letterboxing, gallery embeddings, conf/NMS and cosine thresholds, and parity fixtures to native Rust `taphoa-infer`. Compare box coordinates, ranked SKUs, and output parity against ONNX Runtime before changing production inference.
