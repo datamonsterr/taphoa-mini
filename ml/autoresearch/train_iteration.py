@@ -448,14 +448,18 @@ def train_embedder(
     from pytorch_metric_learning import losses, miners
     from torch.utils.data import DataLoader
 
-    from ml.train.common import SIGLIP2_MEAN, SIGLIP2_STD, set_seed
-    from ml.train.run_embedder_experiments import BrandFamilyPKSampler, Siglip2VisionWrapper
-    from ml.train.run_v2_embedder import export_embedder_onnx_and_verify
+    # run_v3_embedder puts ml/train on sys.path and re-exports its helpers.
     from ml.train.run_v3_embedder import (
+        SIGLIP2_MEAN,
+        SIGLIP2_STD,
+        BrandFamilyPKSampler,
         LabelSmoothedSubCenterArcFaceLoss,
         ModelEMA,
+        Siglip2VisionWrapper,
         V3PhotorealBridgeDataset,
         build_siglip2_v3_model,
+        export_embedder_onnx_and_verify,
+        set_seed,
     )
 
     if any(name in config["backbone"] for name in LEAKY_CHECKPOINTS):
@@ -573,6 +577,7 @@ def shrink_for_smoke(config: dict) -> None:
     config["detector"].setdefault("train_args", {})["close_mosaic"] = 0
     config["embedder"]["epochs"] = 1
     config["embedder"]["batches_per_epoch"] = 3
+    config["embedder"]["classes_per_batch"] = 4  # Fits a 6 GB GPU.
 
 
 def main() -> int:
