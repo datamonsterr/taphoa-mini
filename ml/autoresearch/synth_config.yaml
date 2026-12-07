@@ -19,12 +19,13 @@ synthesis:
   crop_padding: 0.08
   synthetic_validation_scenes: 24
   lying_prob: 0.35
+  stacked_prob: 0.25
   max_occlusion: 0.40
   matting:
     library: rembg
-    model: u2netp
+    model: birefnet-general-lite
     cache_dir: ml/.cache/rembg
-    alpha_matting: true
+    alpha_matting: false
     foreground_threshold: 240
     background_threshold: 10
     erode_size: 10

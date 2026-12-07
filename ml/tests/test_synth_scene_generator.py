@@ -1,4 +1,6 @@
 import json
+import sys
+import types
 from pathlib import Path
 
 import numpy as np
@@ -8,6 +10,7 @@ import pytest
 
 from ml.autoresearch.synth_scene_generator import (
     generate,
+    load_cutout,
     passes_occlusion,
     unseen_skus,
     visible_fraction,
@@ -87,3 +90,28 @@ def test_occlusion_rule_flags_more_than_forty_percent():
 def test_label_rejects_out_of_bounds_box():
     with pytest.raises(ValueError, match="outside image bounds"):
         yolo_label((-1, 0, 2, 2), 10, 10)
+
+
+def test_load_cutout_uses_cpu_matting_model_and_preserves_soft_alpha(tmp_path, monkeypatch):
+    source = tmp_path / "opaque.png"
+    Image.new("RGB", (32, 32), (120, 80, 60)).save(source)
+    calls = {}
+
+    def new_session(model, providers):
+        calls["session"] = (model, providers)
+        return object()
+
+    def remove(image, **kwargs):
+        calls["remove"] = kwargs
+        result = image.convert("RGBA")
+        result.putalpha(Image.linear_gradient("L").resize(image.size))
+        return result
+
+    monkeypatch.setitem(sys.modules, "rembg", types.SimpleNamespace(new_session=new_session, remove=remove))
+    cutout, _ = load_cutout(source, matting={"model": "birefnet-general-lite", "alpha_matting": False})
+
+    assert calls["session"] == ("birefnet-general-lite", ["CPUExecutionProvider"])
+    assert calls["remove"]["alpha_matting"] is False
+    assert calls["remove"]["post_process_mask"] is False
+    assert calls["remove"]["decontaminate"] is True
+    assert cutout.getchannel("A").getextrema()[0] < cutout.getchannel("A").getextrema()[1]

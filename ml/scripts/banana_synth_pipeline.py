@@ -48,6 +48,10 @@ from scipy.optimize import linear_sum_assignment
 # ---------------------------------------------------------------------------
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+from ml.autoresearch.synth_constants import LETTERBOX_FILL_RGB
+
 CATALOG_PATH = REPO_ROOT / "ml" / "data" / "catalog_100_vn_skus.json"
 REF_ROOT = Path("/home/dat/.cache/taphoa-ml/references_100_v2")
 CACHE_ROOT = Path("/home/dat/.cache/taphoa-ml/banana_gemini_v3")
@@ -1329,7 +1333,7 @@ def _embed_siglip_onnx(sess: Any, crops_rgb: list[Image.Image]) -> np.ndarray:
 
     batch = []
     for im in crops_rgb:
-        sq = ImageOps.pad(im.convert("RGB"), (sz, sz), color=(128, 128, 128), method=Image.Resampling.BICUBIC)
+        sq = ImageOps.pad(im.convert("RGB"), (sz, sz), color=LETTERBOX_FILL_RGB, method=Image.Resampling.BICUBIC)
         arr = (np.array(sq, dtype=np.float32) / 255.0 - 0.5) / 0.5
         batch.append(np.transpose(arr, (2, 0, 1)))
     inp = np.stack(batch, axis=0).astype(np.float32)
@@ -1370,7 +1374,7 @@ def run_auto_label(args: argparse.Namespace) -> None:
                 p = REF_ROOT / r["raw_path"]
             if p.exists():
                 im = Image.open(p).convert("RGBA")
-                bg = Image.new("RGBA", im.size, (240, 240, 240, 255))
+                bg = Image.new("RGBA", im.size, (*LETTERBOX_FILL_RGB, 255))
                 bg.alpha_composite(im)
                 imgs.append(bg.convert("RGB"))
         embs = _embed_siglip_onnx(emb_sess, imgs)

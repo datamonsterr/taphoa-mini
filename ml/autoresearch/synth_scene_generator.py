@@ -58,11 +58,11 @@ def load_cutout(source: Path, *, matting: dict[str, Any], session: Any = None) -
     if session is None:
         session = new_session(matting.get("model", "u2netp"), providers=["CPUExecutionProvider"])
     image = remove(
-        image.convert("RGB"), session=session, alpha_matting=True,
+        image.convert("RGB"), session=session, alpha_matting=bool(matting.get("alpha_matting", False)),
         alpha_matting_foreground_threshold=int(matting.get("foreground_threshold", 240)),
         alpha_matting_background_threshold=int(matting.get("background_threshold", 10)),
         alpha_matting_erode_size=int(matting.get("erode_size", 10)),
-        post_process_mask=True, decontaminate=True,
+        post_process_mask=False, decontaminate=True,
     ).convert("RGBA")
     return trim_alpha(image), session
 

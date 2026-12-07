@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
@@ -40,6 +41,9 @@ import numpy as np
 from PIL import Image, ImageOps
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+from ml.autoresearch.synth_constants import LETTERBOX_FILL_RGB
 DEFAULT_DATASET_DIR = Path("/home/dat/.cache/taphoa-ml/final_dataset")
 DEFAULT_METRICS_DIR = REPO_ROOT / "ml/reports/metrics"
 DEFAULT_CHARTS_DIR = REPO_ROOT / "ml/reports/charts/error_analysis"
@@ -472,7 +476,7 @@ def render_embedder_failure_contact_sheet(
     )
 
     def _fit_sq(im: Image.Image, size: int = 180) -> Image.Image:
-        return ImageOps.pad(im.convert("RGB"), (size, size), color=(240, 240, 240))
+        return ImageOps.pad(im.convert("RGB"), (size, size), color=LETTERBOX_FILL_RGB)
 
     for i in range(rows * cols_pair):
         r_idx = i // cols_pair
