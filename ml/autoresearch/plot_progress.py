@@ -176,7 +176,7 @@ def plot_progress(rows: list[dict[str, str]], output_path: Path) -> None:
         )
 
     # Axes, labels, and title
-    compact_labels = len(rows) > 10
+    compact_labels = len(rows) >= 8
     ax.set_xticks(xs)
     ax.set_xticklabels(
         [_short_label(row["iteration"], compact=compact_labels) for row in rows],
@@ -266,6 +266,18 @@ def render_readme(rows: list[dict[str, str]], readme_path: Path, image_name: str
             "1. Read the loop protocol and phase plan in [`program.md`](program.md).",
             "2. Verify benchmark integrity and check stopping status with `ml/.venv/bin/python ml/autoresearch/loop_controller.py status`.",
             "3. After recording a new trial in `results.tsv`, regenerate this chart and table with `ml/.venv/bin/python ml/autoresearch/plot_progress.py`.",
+            "",
+            "Use `postproc_sweep.py` to screen confidence, NMS, background rejection, and reranking on "
+            "`val_dev`. Replay any apparent improvement with `eval_harness.py --include-index-test` before "
+            "recording it. Use unseen-index scores for reporting only and keep `locked_test` sealed until the stopping rule fires.",
+            "",
+            "[`hf_artifacts.json`](hf_artifacts.json) pins the benchmark snapshot and winning ONNX pair. "
+            "It also records the latest replay pair when it differs from the winner. "
+            "The replay config at `configs/<iteration>.json` pins that row's model revision and paths. "
+            "A PR that changes `results.tsv` runs `.github/workflows/ml-autoresearch-gate.yml`. It preserves the "
+            "base ledger byte for byte, checks each appended decision in order (including rebaselines), and "
+            "verifies and replays the latest appended row on CPU from pinned private Hugging Face artifacts. "
+            "Repository secret `HF_TOKEN` must have read access to both private repositories.",
             "",
         ]
     )

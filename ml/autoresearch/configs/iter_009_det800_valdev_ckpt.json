@@ -1,0 +1,14 @@
+{
+  "detector_conf": 0.25,
+  "crop_pads": [0.0],
+  "rerank_top_k": 5,
+  "rerank_weight": 0.5,
+  "background_threshold": 0.5,
+  "detector_size": 800,
+  "models": {
+    "repo_id": "datamonsterr/taphoa-vn-recognition-models",
+    "revision": "a8d08fff5dd0701e5ab62b07b6ef075e4513b881",
+    "detector_path": "autoresearch/iter_009_det800_valdev_ckpt/detector.onnx",
+    "embedder_path": "autoresearch/iter_006_conf25_bg50/embedder.onnx"
+  }
+}

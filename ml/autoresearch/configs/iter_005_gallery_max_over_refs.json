@@ -3,5 +3,11 @@
   "crop_pads": [0.0],
   "rerank_top_k": 100,
   "rerank_weight": 1.0,
-  "background_threshold": 0.45
+  "background_threshold": 0.45,
+  "models": {
+    "repo_id": "datamonsterr/taphoa-vn-recognition-models",
+    "revision": "a8d08fff5dd0701e5ab62b07b6ef075e4513b881",
+    "detector_path": "autoresearch/iter_006_conf25_bg50/detector.onnx",
+    "embedder_path": "autoresearch/iter_006_conf25_bg50/embedder.onnx"
+  }
 }
