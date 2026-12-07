@@ -231,3 +231,15 @@ def test_load_cutout_uses_cpu_matting_model_and_preserves_soft_alpha(tmp_path, m
     assert calls["remove"]["post_process_mask"] is False
     assert calls["remove"]["decontaminate"] is True
     assert cutout.getchannel("A").getextrema()[0] < cutout.getchannel("A").getextrema()[1]
+
+
+def test_generation_accepts_sixty_five_percent_max_occlusion(tmp_path):
+    config, _ = fixture_inputs(tmp_path)
+    data = yaml.safe_load(config.read_text())
+    data["synthesis"]["max_occlusion"] = 0.65
+    config.write_text(yaml.safe_dump(data))
+    assert len(generate(config, 17, 4, tmp_path / "valid")) == 4
+    data["synthesis"]["max_occlusion"] = 0.651
+    config.write_text(yaml.safe_dump(data))
+    with pytest.raises(ValueError, match="65% occlusion"):
+        generate(config, 17, 4, tmp_path / "invalid")

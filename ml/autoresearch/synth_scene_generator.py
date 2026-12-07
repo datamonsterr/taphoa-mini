@@ -378,8 +378,8 @@ def generate_scenes(cfg: dict[str, Any], seed: int, n_scenes: int, out_dir: Path
     occlusion_limit = float(cfg.get("max_occlusion", .40))
     empty_scenes = int(cfg.get("empty_scenes", 0))
     small_probability = float(cfg.get("small_item_probability", 0))
-    if not (1 <= minimum <= maximum <= 6 and 0 <= occlusion_limit <= .40 and min(size) >= 32):
-        raise ValueError("Require 1–6 items, up to 40% occlusion, and image dimensions of at least 32 px")
+    if not (1 <= minimum <= maximum <= 6 and 0 <= occlusion_limit <= .65 and min(size) >= 32):
+        raise ValueError("Require 1–6 items, up to 65% occlusion, and image dimensions of at least 32 px")
     if not (0 <= empty_scenes <= n_scenes and 0 <= small_probability <= 1):
         raise ValueError("Invalid empty-scene count or small-item probability")
     refs = load_references(refs_dir, split, reuse_catalog_cutouts)
