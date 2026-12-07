@@ -38,6 +38,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
+import yaml
 from matplotlib import patches
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 from scipy.optimize import linear_sum_assignment
@@ -2094,6 +2095,7 @@ def main() -> int:
         required=True,
         choices=["pilot", "plan", "batch", "augment-phone", "auto-label", "report"],
     )
+    parser.add_argument("--config", type=Path, default=REPO_ROOT / "ml" / "autoresearch" / "synth_config.yaml")
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--pilot-version", default="v1", choices=["v1", "v2", "v3"])
     parser.add_argument("--num-scenes", type=int, default=45)
@@ -2109,6 +2111,9 @@ def main() -> int:
     parser.add_argument("--variants", type=int, default=2)
     parser.add_argument("--conf-thresh", type=float, default=0.25)
     args = parser.parse_args()
+    synthesis_cfg = yaml.safe_load(args.config.read_text(encoding="utf-8")).get("synthesis", {})
+    if args.mode in {"pilot", "batch"} and not synthesis_cfg.get("gemini_enabled", False):
+        parser.error(f"Gemini image generation is disabled in {args.config}; set synthesis.gemini_enabled: true to opt in")
     if args.recover_batch_job:
         if args.mode != "batch" or not re.fullmatch(r"batches/[A-Za-z0-9_-]+", args.recover_batch_job):
             parser.error("--recover-batch-job requires --mode batch and a batches/JOB_ID resource name")

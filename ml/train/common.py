@@ -20,6 +20,8 @@ import numpy as np
 from PIL import Image
 from sklearn.metrics import roc_auc_score
 
+from ml.autoresearch.synth_constants import LETTERBOX_FILL_RGB
+
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
 SIGLIP2_MEAN = (0.5, 0.5, 0.5)
@@ -71,7 +73,7 @@ def fit_dimensions(width: int, height: int, longest: int) -> tuple[int, int]:
     return nw, nh
 
 
-def letterbox_pil(img: Image.Image, side: int, bg_rgb: tuple[int, int, int] = (128, 128, 128)) -> Image.Image:
+def letterbox_pil(img: Image.Image, side: int, bg_rgb: tuple[int, int, int] = LETTERBOX_FILL_RGB) -> Image.Image:
     """Aspect-preserving resize centered on a square filled with `bg_rgb`."""
     rgb = img.convert("RGB")
     nw, nh = fit_dimensions(rgb.width, rgb.height, side)
