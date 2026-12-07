@@ -1118,21 +1118,20 @@ export async function expectDashboardShows(
     net: number;
   },
 ) {
+  // Scope to visible tiles so inactive React Navigation screens kept mounted in the DOM do not trigger strict-mode duplicates.
+  const tile = (label: string) =>
+    page.getByLabel(label).filter({ visible: true });
   await expect(
-    page.getByLabel(
-      `Doanh thu ${formatVnd(report.revenue)}, ${report.sales_count} đơn`,
-    ),
+    tile(`Doanh thu ${formatVnd(report.revenue)}, ${report.sales_count} đơn`),
   ).toBeVisible();
   await expect(
-    page.getByLabel(`Tiền mặt ${formatVnd(report.cash_revenue)}`),
+    tile(`Tiền mặt ${formatVnd(report.cash_revenue)}`),
   ).toBeVisible();
   await expect(
-    page.getByLabel(`Chuyển khoản ${formatVnd(report.transfer_revenue)}`),
+    tile(`Chuyển khoản ${formatVnd(report.transfer_revenue)}`),
   ).toBeVisible();
-  await expect(
-    page.getByLabel(`Chi ${formatVnd(report.expenses)}`),
-  ).toBeVisible();
-  await expect(page.getByLabel(`Lãi ${formatVnd(report.net)}`)).toBeVisible();
+  await expect(tile(`Chi ${formatVnd(report.expenses)}`)).toBeVisible();
+  await expect(tile(`Lãi ${formatVnd(report.net)}`)).toBeVisible();
 }
 
 /**

@@ -7,6 +7,7 @@ import {
   expect,
   expectDashboardShows,
   formatVnd,
+  openShop,
   openShopLoading,
   recordApi,
   seedTradingDay,
@@ -361,7 +362,9 @@ test.describe('dashboard alerts and review', () => {
     });
     expect(product.body).toMatchObject({ name: 'Kẹo lạc', price: 5_000 });
 
-    // back on the dashboard the line is gone from the open list
+    // `page.goto('/enroll?...')` replaced the stack, so save's `router.back()` lands on `/` rather than `/dashboard`.
+    await expect(page).not.toHaveURL(/\/enroll/);
+    await openShop(page, '/dashboard');
     await expect(heading(page)).toBeVisible();
     await expect(pill(page, /^0 món bán không có trong kho$/)).toBeVisible();
     const open = await store.api.get('/v1/review/manual-lines?status=open');

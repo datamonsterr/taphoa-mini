@@ -115,6 +115,7 @@ test.describe('one-trip enroll (real SAM and DINO models)', () => {
       )
       .toBe(true);
 
+    // QuickEnrollForm submits MIN_SHOTS (3) references and asyncImportQueue caps extra frames at 8.
     await expect
       .poll(
         async () =>
@@ -122,8 +123,8 @@ test.describe('one-trip enroll (real SAM and DINO models)', () => {
             .length,
         { timeout: 30_000 },
       )
-      .toBe(15);
-    expect(await extraImages.stop()).toHaveLength(12);
+      .toBe(11);
+    expect(await extraImages.stop()).toHaveLength(8);
 
     await store.api.waitForIndex(created.body.id);
     await scanAndAdd(page, created.body);

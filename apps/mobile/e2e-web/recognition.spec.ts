@@ -115,6 +115,7 @@ test.describe('recognition and enroll (real models)', () => {
     expect(created.requestBody.references).toHaveLength(3);
     expect(created.body.images).toHaveLength(3);
 
+    // QuickEnrollForm submits MIN_SHOTS (3) references and asyncImportQueue caps extra frames at 8.
     await expect
       .poll(
         async () =>
@@ -122,8 +123,8 @@ test.describe('recognition and enroll (real models)', () => {
             .length,
         { timeout: 30_000 },
       )
-      .toBe(15);
-    expect(await extraImages.stop()).toHaveLength(12);
+      .toBe(11);
+    expect(await extraImages.stop()).toHaveLength(8);
     await store.api.waitForIndex(created.body.id);
   });
 
