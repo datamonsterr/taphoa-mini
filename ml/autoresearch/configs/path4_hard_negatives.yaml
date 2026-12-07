@@ -1,0 +1,89 @@
+seed: 42
+
+synthesis:
+  photoreal_fraction: 0.125
+  min_items: 1
+  max_items: 5
+  img_width: 800
+  img_height: 600
+  max_iou: 0.25
+  lookalike_prob: 0.35
+  crop_padding: 0.0
+  reference_crops: true
+  synthetic_validation_scenes: 24
+  background_dir: null
+
+hard_negatives:
+  # Replace part of the standard synthetic training fold. Preserve its
+  # independent synthetic checkpoint-validation fold and the photoreal mix.
+  scene_fraction: 0.55
+  empty_fraction: 0.18
+  scene_options:
+    lookalike_prob: 0.65
+    small_item_probability: 0.55
+    lying_prob: 0.45
+    stacked_prob: 0.55
+    max_occlusion: 0.40
+    distractor_prob: 0.85
+    foreground_distractor_prob: 0.60
+    effects:
+      motion_blur: true
+      defocus_blur: true
+      jpeg: true
+      white_balance: true
+      sensor_noise: true
+      glare: true
+  crop_weights:
+    tight: 0.55
+    partial: 0.20
+    context: 0.25
+  background_per_batch: 4
+  background_cosine_margin: 0.40
+  background_push_weight: 0.40
+  # Ordered by aggregate incumbent val_dev confusion frequency.
+  confusion_pairs:
+    - [chinsu-tuong-ca-250g, chinsu-nuoc-mam-ca-hoi-500ml]
+    - [hao-hao-sa-te-hanh-tim-75g, hao-hao-tom-chua-cay-75g]
+    - [orion-chocopie-6-cai, orion-custas-kem-trung-6-cai]
+    - [revive-chanh-muoi-pet-390ml, revive-original-pet-500ml]
+    - [compact-pet-330ml, number-1-pet-330ml]
+    - [gau-do-tom-chua-cay-63g, cung-dinh-suon-ham-ngu-qua-80g]
+    - [khan-giay-pulppy-hop, nhang-muoi-jumbo-vape-hop]
+    - [number-1-pet-330ml, red-bull-can-250ml]
+    - [omachi-xot-bo-ham-80g, omachi-tom-chua-cay-80g]
+    - [orion-custas-kem-trung-6-cai, orion-chocopie-6-cai]
+
+detector:
+  model: hf:experiments/D1_v2_yolo11n_nc1/best.pt
+  epochs: 30
+  imgsz: 640
+  batch: 32
+  workers: 2
+  train_args:
+    optimizer: AdamW
+    lr0: 0.0006
+    lrf: 0.05
+    cos_lr: true
+    warmup_epochs: 1.5
+    mosaic: 0.3
+    close_mosaic: 5
+    mixup: 0.0
+    copy_paste: 0.0
+
+embedder:
+  backbone: google/siglip2-base-patch16-224
+  side: 224
+  epochs: 8
+  batches_per_epoch: 75
+  classes_per_batch: 16
+  instances_per_class: 4
+  workers: 2
+  lora_rank: 24
+  lora_alpha: 48
+  unfreeze_last2: true
+  lora_lr: 0.00015
+  head_lr: 0.0001
+  block_lr: 0.00003
+  ema_decay: 0.995
+  label_smoothing: 0.05
+  multi_similarity_weight: 0.5

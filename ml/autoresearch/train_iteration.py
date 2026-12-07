@@ -18,6 +18,12 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from ml.autoresearch.eval_harness import load_split, sha256_file, verify_integrity
+from ml.autoresearch.hard_negative_curriculum import (
+    BACKGROUND_SKU,
+    background_push_loss,
+    detector_crop,
+    seen_confusion_pairs,
+)
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -36,6 +42,7 @@ LEAKY_CHECKPOINTS = (
 # letterboxes them with the embedder mean (128 for SigLIP2), as it does for
 # scene crops. Training reference crops use the same two steps.
 GALLERY_BACKGROUND = (240, 240, 240, 255)
+CROP_MODES = ("tight", "partial", "context")
 
 
 def assert_no_eval_leakage(manifest: dict, family_ids) -> None:
@@ -136,6 +143,8 @@ def add_scene_crops(
     skus: dict,
     dataset: Path,
     pad: float,
+    *,
+    jitter: tuple[random.Random, list[float]] | None = None,
 ) -> list[dict]:
     width, height = image.size
     rows = []
@@ -154,7 +163,13 @@ def add_scene_crops(
             min(height, y2 + dy),
         )
         rel = f"crops/{source}_{scene_number:05d}_{item_number:02d}.jpg"
-        image.crop(crop_box).save(dataset / rel, quality=95)
+        if jitter is None:
+            crop = image.crop(crop_box)
+        else:
+            rng, weights = jitter
+            mode = rng.choices(CROP_MODES, weights=weights)[0]
+            crop = detector_crop(image, item["bbox"], mode, rng)
+        crop.save(dataset / rel, quality=95)
         rows.append(
             {
                 "sku_id": sku,
@@ -211,6 +226,7 @@ def prepare_hybrid_dataset(
 ) -> tuple[Path, list[dict]]:
     synth = config["synthesis"]
     seed = config["seed"]
+    curriculum = config.get("hard_negatives", {})
     fraction = float(synth["photoreal_fraction"])
     if not 0.10 <= fraction <= 0.15:
         raise ValueError("photoreal_fraction must be between 0.10 and 0.15")
@@ -230,6 +246,18 @@ def prepare_hybrid_dataset(
     seen = set(manifest["seen_skus"])
     if seen.intersection(manifest["unseen_skus"]):
         raise ValueError("Seen and unseen SKU sets overlap")
+    if curriculum and (config["detector"].get("select_on_val_dev") or synth.get("background_dir")):
+        raise ValueError("Hard-negative curriculum requires synthetic validation and procedural backgrounds")
+    pairs = seen_confusion_pairs(curriculum.get("confusion_pairs", []), seen)
+    jitter = None
+    if weights := curriculum.get("crop_weights"):
+        if (
+            set(weights) != set(CROP_MODES)
+            or any(not 0 <= value <= 1 for value in weights.values())
+            or not sum(weights.values())
+        ):
+            raise ValueError("Crop weights must cover tight, partial, and context modes")
+        jitter = random.Random(seed + 1), [weights[mode] for mode in CROP_MODES]
     for scene in photos:
         if not scene["items"] or any(
             item["sku_id"] not in seen for item in scene["items"]
@@ -242,10 +270,17 @@ def prepare_hybrid_dataset(
     # Count every selected photoreal scene once. Hold out separately generated
     # cut-paste scenes for the detector's checkpoint selection.
     num_cutpaste = round(len(photos) / fraction) - len(photos)
+    hard_fraction = curriculum.get("scene_fraction", 0)
+    empty_fraction = curriculum.get("empty_fraction", 0)
+    if not (0 <= hard_fraction < 1 and 0 <= empty_fraction < 1):
+        raise ValueError("Hard and empty scene fractions must be in [0, 1)")
+    num_hard = round(num_cutpaste * hard_fraction)
+    num_empty = round(num_hard * empty_fraction)
+    num_standard = num_cutpaste - num_hard
     num_val = int(synth["synthetic_validation_scenes"])
     if num_val < 1:
         raise ValueError("synthetic_validation_scenes must be positive")
-    total = num_cutpaste + num_val + 1  # The synthesizer also requires a test fold.
+    total = num_standard + num_val + 1  # The synthesizer also requires a test fold.
     refs = work_dir / "seen_references"
     skus = filter_references(gallery, refs, seen)
     synthetic = work_dir / "synthetic"
@@ -259,7 +294,7 @@ def prepare_hybrid_dataset(
         "--num-scenes",
         str(total),
         "--train-ratio",
-        str(num_cutpaste / total),
+        str(num_standard / total),
         "--val-ratio",
         str(num_val / total),
         "--seed",
@@ -289,7 +324,7 @@ def prepare_hybrid_dataset(
     synth_crops = []
     metadata = json.loads((synthetic / "metadata.json").read_text())
     if (
-        metadata["split_counts"]["train"] != num_cutpaste
+        metadata["split_counts"]["train"] != num_standard
         or metadata["split_counts"]["val"] != num_val
     ):
         raise ValueError(
@@ -321,8 +356,54 @@ def prepare_hybrid_dataset(
                         skus,
                         dataset,
                         crop_pad,
+                        jitter=jitter,
                     )
                 )
+
+    backgrounds = []
+    if num_hard:
+        from ml.autoresearch.synth_scene_generator import generate
+
+        hard_root = work_dir / "hard_scenes"
+        split_path = work_dir / "synthesis_split.json"
+        split_path.write_text(json.dumps({key: manifest[key] for key in ("seen_skus", "unseen_skus")}))
+        hard_config = work_dir / "hard_scenes.yaml"
+        scene_options = {
+            **curriculum.get("scene_options", {}),
+            "img_width": synth["img_width"],
+            "img_height": synth["img_height"],
+            "references_dir": str(gallery.resolve()),
+            "split_manifest": str(split_path.resolve()),
+            "background_dir": None,
+            "background_cache_dir": str(work_dir / "textures"),
+            "min_items": 3,
+            "max_items": 6,
+            "empty_scenes": num_empty,
+            "confusion_pairs": [list(pair) for pair in pairs],
+        }
+        hard_config.write_text(yaml.safe_dump({"synthesis": scene_options}))
+        scenes = generate(hard_config, seed + 2, num_hard, hard_root, reuse_catalog_cutouts=True)
+        for number, scene in enumerate(scenes):
+            name = f"hard_{number:05d}"
+            image_path = hard_root / scene["image"]
+            link_scene(dataset, "train", name, image_path, hard_root / scene["labels"])
+            with Image.open(image_path) as source:
+                image = source.convert("RGB")
+                if scene["items"]:
+                    synth_crops.extend(add_scene_crops(
+                        image, scene["items"], "hard", number, name, skus, dataset, crop_pad,
+                        jitter=jitter,
+                    ))
+                else:
+                    box = scene["distractors"][0]["bbox"]
+                    rel = f"crops/{name}_background.jpg"
+                    detector_crop(image, box, "context", random.Random(seed + number)).save(dataset / rel, quality=92)
+                    backgrounds.append({
+                        "sku_id": BACKGROUND_SKU,
+                        "rel_path": rel,
+                        "family_id": name,
+                        "source": "synthetic_background",
+                    })
 
     photo_crops = []
     for number, scene in enumerate(photos):
@@ -340,6 +421,7 @@ def prepare_hybrid_dataset(
                     skus,
                     dataset,
                     crop_pad,
+                    jitter=jitter,
                 )
             )
             size = image.size
@@ -384,6 +466,10 @@ def prepare_hybrid_dataset(
             "Hybrid scene or crop split could not satisfy the 10–15% photoreal fraction"
         )
 
+    embed_rows.extend(backgrounds)
+    if pairs:
+        available = {row["sku_id"] for row in embed_rows}
+        seen_confusion_pairs(pairs, available)
     (dataset / "detector.yaml").write_text(
         yaml.safe_dump(
             {
@@ -408,6 +494,14 @@ def prepare_hybrid_dataset(
         "photoreal_crops": num_photo_crops,
         "photoreal_crop_fraction": crop_fraction,
     }
+    if curriculum:
+        mix.update(
+            hard_scenes=num_hard,
+            background_scenes=num_empty,
+            hard_product_crops=sum(row["source"] == "hard" for row in embed_rows),
+            background_crops=len(backgrounds),
+            confusion_pairs=len(pairs),
+        )
     (dataset / "training_mix.json").write_text(json.dumps(mix, indent=2) + "\n")
     print(json.dumps(mix), flush=True)
     return dataset, embed_rows
@@ -452,7 +546,8 @@ def train_detector(
 
 
 def train_embedder(
-    dataset: Path, rows: list[dict], work_dir: Path, config: dict, cuda: bool, seed: int
+    dataset: Path, rows: list[dict], work_dir: Path, config: dict, cuda: bool, seed: int,
+    *, curriculum: dict | None = None,
 ) -> Path:
     """E10 recipe: SigLIP2 + DoRA, last two blocks, EMA, cosine LR, photoreal augmentation."""
     import math
@@ -492,23 +587,35 @@ def train_embedder(
     )
     ema = ModelEMA(model, decay=config["ema_decay"])
 
-    sku_to_label = {
-        sku: label for label, sku in enumerate(sorted({row["sku_id"] for row in rows}))
-    }
+    curriculum = curriculum or {}
+    product_rows = [row for row in rows if row["sku_id"] != BACKGROUND_SKU]
+    background_rows = [row for row in rows if row["sku_id"] == BACKGROUND_SKU]
+    product_skus = {row["sku_id"] for row in product_rows}
+    sku_to_label = {sku: label for label, sku in enumerate(sorted(product_skus))}
     if len(sku_to_label) < 2:
         raise ValueError(
             "Metric learning requires crop samples for at least two seen SKUs"
         )
-    rows = [row | {"_abs_path": str(dataset / row["rel_path"])} for row in rows]
+    background_count = curriculum.get("background_per_batch", 0)
+    background_weight = curriculum.get("background_push_weight", 0)
+    background_margin = curriculum.get("background_cosine_margin", .4)
+    if background_count and not (background_weight > 0 and -1 <= background_margin <= 1):
+        raise ValueError("Background sampling needs a positive loss weight and a valid cosine margin")
+    rows = [row | {"_abs_path": str(dataset / row["rel_path"])} for row in product_rows + background_rows]
     side = config["side"]
-    images = V3PhotorealBridgeDataset(rows, sku_to_label, side, SIGLIP2_MEAN, SIGLIP2_STD)
+    images = V3PhotorealBridgeDataset(
+        rows, sku_to_label | {BACKGROUND_SKU: -1}, side, SIGLIP2_MEAN, SIGLIP2_STD,
+    )
     sampler = BrandFamilyPKSampler(
-        rows,
+        product_rows,
         p_classes=min(config["classes_per_batch"], len(sku_to_label)),
         k_instances=config["instances_per_class"],
         batches_per_epoch=config["batches_per_epoch"],
         seed=seed,
+        background_indices=list(range(len(product_rows), len(rows))),
+        background_per_batch=background_count,
     )
+    sampler.update_confused_pairs(seen_confusion_pairs(curriculum.get("confusion_pairs", []), product_skus))
     batches = DataLoader(
         images,
         batch_sampler=sampler,
@@ -545,16 +652,22 @@ def train_embedder(
     for epoch in range(config["epochs"]):
         model.train()
         total_loss = 0.0
+        total_background_loss = 0.0
         for pixels, labels in batches:
             pixels = pixels.to(device, non_blocking=cuda)
             labels = labels.to(device, non_blocking=cuda)
             optimizer.zero_grad(set_to_none=True)
             with torch.amp.autocast("cuda", enabled=cuda, dtype=amp_type):
                 embeddings = F.normalize(model(pixels).float(), dim=-1)
+                push = 0.0
+                if background_count:
+                    products, backgrounds = embeddings[:-background_count], embeddings[-background_count:]
+                    push = background_weight * background_push_loss(backgrounds, products, background_margin)
+                    embeddings, labels = products, labels[:-background_count]
                 loss = arcface(embeddings, labels)
                 loss = loss + config["multi_similarity_weight"] * ms_loss(
                     embeddings, labels, ms_miner(embeddings, labels)
-                )
+                ) + push
             scaler.scale(loss).backward()
             scaler.unscale_(optimizer)
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -563,8 +676,14 @@ def train_embedder(
             scheduler.step()
             ema.update(model)
             total_loss += loss.item()
+            if background_count:
+                total_background_loss += push.item()
+        background_summary = (
+            f", weighted background loss {total_background_loss / len(batches):.4f}"
+            if background_count else ""
+        )
         print(
-            f"Embedder epoch {epoch + 1} mean loss {total_loss / len(batches):.4f}",
+            f"Embedder epoch {epoch + 1} mean loss {total_loss / len(batches):.4f}{background_summary}",
             flush=True,
         )
 
@@ -695,7 +814,8 @@ def main() -> int:
             )
         if train_emb:
             embedder = train_embedder(
-                dataset, rows, work_dir, config["embedder"], cuda, config["seed"]
+                dataset, rows, work_dir, config["embedder"], cuda, config["seed"],
+                curriculum=config.get("hard_negatives"),
             )
         if args.skip_eval:
             return 0

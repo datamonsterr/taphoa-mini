@@ -109,12 +109,18 @@ class BrandFamilyPKSampler(Sampler[list[int]]):
         k_instances: int = 4,
         batches_per_epoch: int = 80,
         seed: int = 42,
+        background_indices: list[int] | None = None,
+        background_per_batch: int = 0,
     ) -> None:
         self.rows = rows
         self.p = p_classes
         self.k = k_instances
         self.batches_per_epoch = batches_per_epoch
         self.rng = random.Random(seed)
+        self.background_indices = background_indices or []
+        self.background_per_batch = background_per_batch
+        if background_per_batch < 0 or (background_per_batch and not self.background_indices):
+            raise ValueError("Background sampling needs a nonempty background pool and a positive count")
 
         self.sku_to_indices: dict[str, list[int]] = defaultdict(list)
         self.sku_weight: dict[str, float] = {}
@@ -144,7 +150,7 @@ class BrandFamilyPKSampler(Sampler[list[int]]):
 
     def update_confused_pairs(self, pairs: list[tuple[str, str]]) -> None:
         self.confused_pairs = [
-            (a, b) for a, b in pairs if a in self.sku_to_indices and b in self.sku_to_indices
+            (a, b) for a, b in pairs if a != b and a in self.sku_to_indices and b in self.sku_to_indices
         ]
 
     def __len__(self) -> int:
@@ -158,10 +164,10 @@ class BrandFamilyPKSampler(Sampler[list[int]]):
             # 1) Inject 1-2 recently confused SKU pairs if available
             if self.confused_pairs:
                 for a, b in self.rng.sample(self.confused_pairs, k=min(2, len(self.confused_pairs))):
-                    for s in (a, b):
-                        if s not in chosen_set and len(chosen_skus) < self.p:
-                            chosen_skus.append(s)
-                            chosen_set.add(s)
+                    missing = [sku for sku in (a, b) if sku not in chosen_set]
+                    if len(chosen_skus) + len(missing) <= self.p:
+                        chosen_skus.extend(missing)
+                        chosen_set.update(missing)
 
             # 2) Sample 4-5 brand look-alike families, taking 2-3 siblings from each
             if self.multi_groups:
@@ -190,6 +196,10 @@ class BrandFamilyPKSampler(Sampler[list[int]]):
                     batch_indices.extend(self.rng.sample(pool, k=self.k))
                 else:
                     batch_indices.extend(self.rng.choices(pool, k=self.k))
+            if self.background_per_batch <= len(self.background_indices):
+                batch_indices.extend(self.rng.sample(self.background_indices, k=self.background_per_batch))
+            else:
+                batch_indices.extend(self.rng.choices(self.background_indices, k=self.background_per_batch))
             yield batch_indices
 
 
