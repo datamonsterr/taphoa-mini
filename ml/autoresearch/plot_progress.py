@@ -238,6 +238,18 @@ def render_readme(rows: list[dict[str, str]], readme_path: Path, image_name: str
             f"{seen_top} | {unseen_top_f1} | {latency} | {hypothesis} |"
         )
 
+    notes = []
+    if sum(row["decision"] == "baseline" for row in rows) > 1:
+        notes = [
+            "## Rebaselines",
+            "",
+            "Each later `baseline` row restarts best-F1 and plateau tracking (`record --rebaseline`). "
+            "Rows `iter_001`–`iter_003` used V3 checkpoints that were trained on Banana families from "
+            "`val_dev`, `locked_test` and `unseen_index_test`; they stay for history only. "
+            "`train_iteration.py` now fails if any evaluation family reaches training or a V3 checkpoint "
+            "seeds a model. Model files stay outside Git; `results.tsv` records their SHA-256.",
+            "",
+        ]
     content = "\n".join(
         [
             "# Vision Autoresearch Progress",
@@ -248,6 +260,7 @@ def render_readme(rows: list[dict[str, str]], readme_path: Path, image_name: str
             "",
             *table_lines,
             "",
+            *notes,
             "## Quickstart",
             "",
             "1. Read the loop protocol and phase plan in [`program.md`](program.md).",
