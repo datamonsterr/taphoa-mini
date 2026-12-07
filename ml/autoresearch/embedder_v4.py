@@ -138,6 +138,17 @@ def calibration_loss(scores, proto_labels, products):
     return positive + F.relu(background - 0.15).sum() / max(1, len(background))
 
 
+def prototype_margin_loss(scores, prototypes, margin=0.15, scale=24.0):
+    enrolled = prototypes >= 0
+    if not bool(enrolled.any()):
+        return scores.sum() * 0
+    logits = scores.clone()
+    logits[enrolled, prototypes[enrolled]] -= margin
+    return F.cross_entropy(
+        logits[enrolled] * scale, prototypes[enrolled], reduction="sum"
+    ) / enrolled.sum().clamp_min(1)
+
+
 def pair_loss(features, labels, cluster_ids):
     matrix = features @ features.T
     same = (labels[:, None] == labels[None, :]) & ~torch.eye(
@@ -158,7 +169,10 @@ def pair_loss(features, labels, cluster_ids):
 
 
 class ParameterEMA:
-    def __init__(self, model):
+    def __init__(self, model, decay=0.99):
+        if not 0.0 <= decay <= 1.0:
+            raise ValueError("EMA decay must be in [0, 1]")
+        self.decay = float(decay)
         self.params = {
             name: p for name, p in model.named_parameters() if p.requires_grad
         }
@@ -169,7 +183,7 @@ class ParameterEMA:
     @torch.no_grad()
     def update(self):
         torch._foreach_lerp_(
-            tuple(self.shadow.values()), tuple(self.params.values()), 0.001
+            tuple(self.shadow.values()), tuple(self.params.values()), 1.0 - self.decay
         )
 
     @contextmanager
@@ -204,7 +218,7 @@ class GalleryBank:
         self.centroids = None
 
     @torch.inference_mode()
-    def refresh(self, model, device):
+    def refresh(self, model, device, momentum=0.5):
         model.eval()
         with torch.autocast(
             device.type, enabled=device.type == "cuda", dtype=torch.float16
@@ -219,7 +233,7 @@ class GalleryBank:
             torch.stack([vectors[start:end].mean(0) for start, end in self.ranges])
         )
         if self.centroids is not None:
-            centers = F.normalize(0.9 * self.centroids + 0.1 * centers)
+            centers = F.normalize(momentum * self.centroids + (1.0 - momentum) * centers)
         # Training autograd saves the detached bank for the query gradient.
         with torch.inference_mode(False):
             self.centroids = centers.clone()
@@ -277,9 +291,11 @@ def query_effects(image, rng):
     if rng.random() < 0.25:
         image = image.filter(ImageFilter.GaussianBlur(rng.uniform(0.25, 1.8)))
     if rng.random() < 0.3:
+        brightness = rng.uniform(0.88, 1.12)
+        gains = [brightness * rng.uniform(0.97, 1.03) for _ in range(3)]
         table = [
             min(255, round(i * gain))
-            for gain in [rng.uniform(0.88, 1.12) for _ in range(3)]
+            for gain in gains
             for i in range(256)
         ]
         image = image.point(table)
@@ -446,6 +462,14 @@ def save_checkpoint(
     temp.replace(path)
 
 
+def select_export_weights(ema, export_weights):
+    if export_weights == "ema":
+        # Export after copying EMA values so merge/unload cannot mutate optimizer state.
+        with torch.no_grad():
+            for name, parameter in ema.params.items():
+                parameter.copy_(ema.shadow[name])
+
+
 def train(args):
     from pytorch_metric_learning import losses, miners
 
@@ -466,7 +490,7 @@ def train(args):
     )
     bank = GalleryBank(args.corpus, data["enrollment"], args.embed_batch)
     model, teacher, groups = build_model(device, args.pretrained)
-    ema = ParameterEMA(model)
+    ema = ParameterEMA(model, decay=args.ema_decay)
     optimizer = torch.optim.AdamW(groups, weight_decay=0.05, fused=use_amp)
     scaler = torch.amp.GradScaler(device.type, enabled=use_amp)
     scheduler = torch.optim.lr_scheduler.LambdaLR(
@@ -504,15 +528,13 @@ def train(args):
         flush=True,
     )
     for step in range(first_step, args.steps):
-        if bank.centroids is None or step % 100 == 0:
-            with ema.applied():
-                bank.refresh(model, device)
+        if bank.centroids is None or step % args.bank_refresh == 0:
+            bank.refresh(model, device, momentum=args.bank_momentum)
         images, labels, prototypes, clusters = (
             tensor.to(device, non_blocking=use_amp) for tensor in next(iterator)
         )
         optimizer.zero_grad(set_to_none=True)
         products = labels >= 0
-        enrolled = prototypes >= 0
         with torch.autocast(device.type, enabled=use_amp, dtype=torch.float16):
             features, gate_logits, vectors = model.encode(images)
             selected = torch.randperm(len(images), device=device)[: len(images) // 2]
@@ -521,16 +543,16 @@ def train(args):
                     pixel_values=images[selected]
                 ).pooler_output.float()
         scores = vectors @ bank.centroids.T
-        proto = F.cross_entropy(
-            scores[enrolled] / 0.05, prototypes[enrolled], reduction="sum"
-        ) / enrolled.sum().clamp_min(1)
+        proto = prototype_margin_loss(
+            scores, prototypes, margin=args.proto_margin, scale=args.proto_scale
+        )
         cal = calibration_loss(scores, prototypes, products)
         pair = pair_loss(features[products], labels[products], clusters[products])
         mined = ms_miner(features[products], labels[products])
         ms = ms_loss(features[products], labels[products], mined)
         kd = (1 - F.cosine_similarity(features[selected], teacher_features)).mean()
         gate = F.binary_cross_entropy_with_logits(gate_logits, products.float())
-        loss = proto + cal + 0.5 * pair + 0.5 * ms + kd + gate
+        loss = proto + cal + 0.5 * pair + 0.5 * ms + args.kd_weight * kd + gate
         scaler.scale(loss).backward()
         scaler.step(optimizer)
         scaler.update()
@@ -573,10 +595,7 @@ def train(args):
                 dataset_sha,
             )
     del iterator, teacher, optimizer
-    # Export after copying EMA values so merge/unload cannot mutate optimizer state.
-    with torch.no_grad():
-        for name, parameter in ema.params.items():
-            parameter.copy_(ema.shadow[name])
+    select_export_weights(ema, args.export_weights)
     dataset.augment = False
     indices = [
         next(i for i, row in enumerate(dataset.rows) if row["source"] == origin)
@@ -589,7 +608,7 @@ def train(args):
     )
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--corpus", type=Path, default=CACHE / "corpus")
     parser.add_argument("--output", type=Path, default=CACHE / "train")
@@ -601,21 +620,43 @@ def main():
     parser.add_argument("--classes", type=int, default=5)
     parser.add_argument("--backgrounds", type=int, default=3)
     parser.add_argument("--embed-batch", type=int, default=24)
+    parser.add_argument("--bank-refresh", type=int, default=50)
+    parser.add_argument("--bank-momentum", type=float, default=0.5)
+    parser.add_argument("--proto-margin", type=float, default=0.15)
+    parser.add_argument("--proto-scale", type=float, default=24.0)
+    parser.add_argument("--kd-weight", type=float, default=0.10)
+    parser.add_argument("--ema-decay", type=float, default=0.99)
+    parser.add_argument("--export-weights", choices=("live", "ema"), default="live")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if not args.output.resolve().is_relative_to(
         CACHE
     ) or not args.corpus.resolve().is_relative_to(CACHE):
         parser.error(f"training paths must be under {CACHE}")
     if (
-        min(args.steps, args.classes, args.backgrounds, args.embed_batch) < 1
+        min(
+            args.steps,
+            args.classes,
+            args.backgrounds,
+            args.embed_batch,
+            args.bank_refresh,
+        )
+        < 1
         or args.workers < 0
     ):
         parser.error(
-            "steps and batch sizes must be positive, and workers cannot be negative"
+            "steps, refresh interval, and batch sizes must be positive, and workers cannot be negative"
         )
-    train(args)
+    if not 0.0 <= args.bank_momentum <= 1.0 or not 0.0 <= args.ema_decay <= 1.0:
+        parser.error("bank-momentum and ema-decay must be in [0, 1]")
+    if args.proto_margin < 0.0 or args.proto_scale <= 0.0 or args.kd_weight < 0.0:
+        parser.error("proto-margin and kd-weight must be >= 0, and proto-scale must be > 0")
+    return args
+
+
+def main():
+    train(parse_args())
 
 
 if __name__ == "__main__":

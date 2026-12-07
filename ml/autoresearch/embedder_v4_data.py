@@ -256,23 +256,39 @@ def lookalike_groups(skus):
 
 
 class PKSampler:
-    def __init__(self, rows, clusters, classes, instances, backgrounds, seed):
+    def __init__(
+        self,
+        rows,
+        clusters,
+        classes,
+        instances,
+        backgrounds,
+        seed,
+        photoreal_boost=6.0,
+    ):
+        if photoreal_boost <= 0:
+            raise ValueError("photoreal_boost must be positive")
         self.rng = random.Random(seed)
         self.classes = classes
         self.instances = instances
         self.backgrounds = backgrounds
+        self.photoreal_boost = float(photoreal_boost)
         self.by_sku = defaultdict(list)
+        self.sku_weights = defaultdict(list)
         self.by_background = defaultdict(list)
         self.refs = []
         for index, row in enumerate(rows):
+            source = row.get("source")
             if row["sku"] is None:
-                self.by_background[row["source"]].append(index)
-            elif row["source"] == "reference":
+                self.by_background[source].append(index)
+            elif source == "reference":
                 self.refs.append(index)
                 self.by_sku[row["sku"]].append(index)
+                self.sku_weights[row["sku"]].append(1.0)
             else:
-                self.by_sku[row["sku"]].extend(
-                    [index] * (4 if row["source"] == "photoreal" else 1)
+                self.by_sku[row["sku"]].append(index)
+                self.sku_weights[row["sku"]].append(
+                    self.photoreal_boost if source == "photoreal" else 1.0
                 )
         self.world = [sku for sku in self.by_sku if sku.startswith("world:")]
         self.seen = [sku for sku in self.by_sku if sku not in self.world]
@@ -293,9 +309,11 @@ class PKSampler:
             self.rng.sample(remaining, min(len(remaining), self.classes - len(skus)))
         )
         batch = [
-            self.rng.choice(self.by_sku[sku])
+            index
             for sku in skus
-            for _ in range(self.instances)
+            for index in self.rng.choices(
+                self.by_sku[sku], weights=self.sku_weights[sku], k=self.instances
+            )
         ]
         if self.refs:
             batch.append(self.refs[self.step % len(self.refs)])
