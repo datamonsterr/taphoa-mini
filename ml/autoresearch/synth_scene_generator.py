@@ -197,6 +197,7 @@ def place_products(canvas: Image.Image, products: list[tuple[str, Image.Image, f
                    rng: random.Random) -> list[Layer]:
     width, height = canvas.size
     maximum = float(cfg.get("max_occlusion", .40))
+    target = float(cfg.get("target_occlusion", 0))
     for shrink in (1, .86, .73, .58):
         layers: list[Layer] = []
         for i, (sid, cutout, cm, source) in enumerate(products):
@@ -208,12 +209,13 @@ def place_products(canvas: Image.Image, products: list[tuple[str, Image.Image, f
             # Try a crossing overlap first for stacks, then ordinary positions. A failed
             # layout retries at a smaller scale while retaining every sampled SKU.
             for trial in range(96):
-                stacked = prefer_stack and trial < 24
+                target_pair = target > 0 and i == 1 and trial < 48
+                stacked = target_pair or (prefer_stack and trial < 24)
                 nearby_pair = len(lookalike_pair) == 2 and i == 1 and trial < 20
                 if stacked or nearby_pair:
                     anchor = layers[0] if nearby_pair else rng.choice(layers)
                     cx, cy = anchor.center()
-                    reach = .45 if stacked else .64
+                    reach = rng.uniform(0, .5) if target_pair else (.45 if stacked else .64)
                     angle = rng.uniform(0, 2 * np.pi)
                     x = round(cx - w / 2 + np.cos(angle) * (anchor.image.width + w) * reach)
                     y = round(cy - h / 2 + np.sin(angle) * (anchor.image.height + h) * reach)
@@ -227,6 +229,8 @@ def place_products(canvas: Image.Image, products: list[tuple[str, Image.Image, f
                 if stacked:
                     overlap = np.count_nonzero(anchor.mask & candidate.mask)
                     if overlap < .10 * min(np.count_nonzero(anchor.mask), np.count_nonzero(candidate.mask)):
+                        continue
+                    if target_pair and overlap < target * np.count_nonzero(anchor.mask):
                         continue
                 if within_occlusion([*layers, candidate], maximum):
                     candidate.image = color_match(item, canvas, x, y)
@@ -376,10 +380,18 @@ def generate_scenes(cfg: dict[str, Any], seed: int, n_scenes: int, out_dir: Path
     size = int(cfg.get("img_width", 800)), int(cfg.get("img_height", 600))
     minimum, maximum = int(cfg.get("min_items", 1)), int(cfg.get("max_items", 6))
     occlusion_limit = float(cfg.get("max_occlusion", .40))
+    target_occlusion = float(cfg.get("target_occlusion", 0))
+    min_visible = float(cfg.get("min_visible", 0))
+    maximum_occlusion = .60 if target_occlusion else .40
     empty_scenes = int(cfg.get("empty_scenes", 0))
     small_probability = float(cfg.get("small_item_probability", 0))
-    if not (1 <= minimum <= maximum <= 6 and 0 <= occlusion_limit <= .40 and min(size) >= 32):
-        raise ValueError("Require 1–6 items, up to 40% occlusion, and image dimensions of at least 32 px")
+    if not (1 <= minimum <= maximum <= 6 and 0 <= target_occlusion <= occlusion_limit <= maximum_occlusion
+            and min(size) >= 32):
+        raise ValueError(
+            f"Require 1–6 items, up to {maximum_occlusion:.0%} occlusion, and image dimensions of at least 32 px"
+        )
+    if not 0 <= min_visible <= 1:
+        raise ValueError("Require a visible fraction between 0 and 1")
     if not (0 <= empty_scenes <= n_scenes and 0 <= small_probability <= 1):
         raise ValueError("Invalid empty-scene count or small-item probability")
     refs = load_references(refs_dir, split, reuse_catalog_cutouts)
@@ -474,11 +486,14 @@ def generate_scenes(cfg: dict[str, Any], seed: int, n_scenes: int, out_dir: Path
         masks = visible_masks(layers, foreground.mask if foreground else None)
         for layer, visible, small in zip(layers, masks, small_items, strict=True):
             ys, xs = np.nonzero(visible)
+            fraction = len(xs) / np.count_nonzero(layer.mask)
+            if not len(xs) or fraction < min_visible:
+                continue
             box = (int(xs.min()), int(ys.min()), int(xs.max() + 1), int(ys.max() + 1))
             labels.append(yolo_label(box, *size))
             items.append({"sku_id": layer.name, "bbox": list(box), "pose": layer.pose, "source": layer.source,
                           "stacked": layer.stacked, "small_scale": small,
-                          "occlusion": round(1 - len(xs) / np.count_nonzero(layer.mask), 6)})
+                          "occlusion": round(1 - fraction, 6)})
         image, applied, quality = effects(canvas, cfg.get("effects", {}), scene_rng)
         stem = f"scene_{n:06d}"
         # Lossless storage keeps the disabled JPEG path clean and preserves the optional single compression pass.
