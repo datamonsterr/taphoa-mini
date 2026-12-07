@@ -121,7 +121,7 @@ def build_plan(seen, unseen, seed=42):
     return scenes
 
 
-def reference_collage(scene, catalog, refs, references_root):
+def reference_collage(scene, catalog, refs, references_root, *, include_fallback=False):
     columns = min(3, len(scene["skus"]))
     canvas = Image.new("RGB", (columns * 340, ((len(scene["skus"]) + 2) // 3) * 340), "#f5f5f5")
     draw = ImageDraw.Draw(canvas)
@@ -129,15 +129,17 @@ def reference_collage(scene, catalog, refs, references_root):
         y, x = (idx // 3) * 340, (idx % 3) * 340
         draw.rectangle((x, y, x + 339, y + 32), fill="#1c2028")
         draw.text((x + 8, y + 8), f"[{idx + 1}] {catalog[sku_id]['name_en'][:45]}", fill="white")
-        real = [ref for ref in refs[sku_id] if ref["source"] != "procedural_fallback"][:2]
-        if not real:
+        selected = [ref for ref in refs[sku_id] if ref["source"] != "procedural_fallback"][:2]
+        if not selected and include_fallback:
+            selected = refs[sku_id][:1]
+        if not selected:
             draw.multiline_text((x + 12, y + 105), f"AUTHENTIC VN RETAIL ITEM\n{catalog[sku_id]['name_vi']}\n"
                                 "Render genuine store packaging.", fill="#232d41")
-        for view, ref in enumerate(real):
+        for view, ref in enumerate(selected):
             raw = references_root / ref["raw_path"]
             with Image.open(raw if raw.exists() else references_root / ref["cutout_path"]) as image:
                 rgb = ImageOps.exif_transpose(image).convert("RGBA")
-            width = 330 // len(real)
+            width = 330 // len(selected)
             rgb.thumbnail((width - 8, 296), Image.Resampling.LANCZOS)
             canvas.paste(rgb, (x + 5 + view * width + (width - rgb.width) // 2,
                                y + 36 + (300 - rgb.height) // 2), rgb)

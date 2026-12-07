@@ -4,9 +4,16 @@
 from __future__ import annotations
 
 import argparse
+import json
+import os
+import re
+import shlex
 import sys
 from dataclasses import dataclass
+from itertools import chain
 from pathlib import Path
+from urllib.request import Request, urlopen
+from uuid import uuid4
 
 import numpy as np
 from PIL import Image, ImageOps
@@ -30,6 +37,22 @@ ANNOTATION_VERSION = 1
 MIN_SIDE = 0.020
 MIN_VISIBLE = 0.25
 FLORENCE_SIDE = 768
+JEV_MODEL = "jev-latest"
+JEV_URL = "https://api.typesafe.ai/v1/systemone"
+SAM_MODEL = "sam-3.1"
+META_URL = "https://api.meta.ai/v1"
+JEV_MIN_PRESENCE = 0.45
+SAM_MATCH_IOU = 0.45
+SAM_MIN_CONF = 0.30
+SAM_MAX_AREA = 0.75
+SAM_NUMBER = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
+SAM_BOX = re.compile(
+    r"<\|box;"
+    + ";".join(
+        rf"{field}=({SAM_NUMBER})" for field in ("x1", "y1", "x2", "y2", "w", "h", "c")
+    )
+    + r"\|>"
+)
 
 
 @dataclass(frozen=True)
@@ -37,6 +60,14 @@ class Candidate:
     bbox: list[float]
     confidence: float
     source: str
+
+
+@dataclass(frozen=True)
+class JevItem:
+    sku_id: str
+    present_prob: float
+    box_conf: float
+    bbox: list[float] | None
 
 
 def clipped_box(box, size):
@@ -49,6 +80,263 @@ def clipped_box(box, size):
     return (
         coords.tolist() if np.min(sides) >= MIN_SIDE and sides.prod() <= 0.86 else None
     )
+
+
+def api_key(name, file):
+    value = os.environ.get(name)
+    if value is None and file.is_file():
+        for line in file.read_text(encoding="utf-8").splitlines():
+            key, _, raw = line.strip().removeprefix("export ").partition("=")
+            if key.strip() == name:
+                try:
+                    (value,) = shlex.split(raw, comments=True)
+                except ValueError:
+                    raise ValueError(f"Invalid {name} in {file}") from None
+    value = (value or "").strip()
+    if not value:
+        raise ValueError(f"Set {name} or add it to {file}")
+    if not re.fullmatch(r"[!-~]+", value):
+        raise ValueError(f"Invalid {name}")
+    return value
+
+
+def multipart_request(url, headers, fields, images):
+    boundary = uuid4().hex
+    body = []
+    for name, content_type, data in fields:
+        body.extend(
+            [
+                f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n'
+                f"Content-Type: {content_type}\r\n\r\n".encode(),
+                data,
+                b"\r\n",
+            ]
+        )
+    for name, path in images:
+        extension = path.suffix.lower()
+        content_type = {
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+        }.get(extension, "application/octet-stream")
+        body.extend(
+            [
+                f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"; '
+                f'filename="{name}{extension if content_type.startswith("image/") else ""}"\r\n'
+                f"Content-Type: {content_type}\r\n\r\n".encode(),
+                path.read_bytes(),
+                b"\r\n",
+            ]
+        )
+    body.append(f"--{boundary}--\r\n".encode())
+    return Request(
+        url,
+        method="POST",
+        headers=headers | {"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        data=b"".join(body),
+    )
+
+
+def jev_detect(photo, size, references, key):
+    state = {"checkout_photo": "scene_img", "reference_products": {}}
+    assets = {"scene_img": {"type": "image", "part": "scene_file"}}
+    images = [("scene_file", photo)]
+    questions = {}
+    for i, (sku, ref) in enumerate(references.items()):
+        ref_key, part = f"ref_img_{i}", f"ref_file_{i}"
+        state["reference_products"][sku] = ref_key
+        assets[ref_key] = {"type": "image", "part": part}
+        images.append((part, ref))
+        product = f"product on the counter in `checkout_photo` matching `reference_products[{sku}]`"
+        questions[f"present_{i}"] = {
+            "type": "noul",
+            "instructions": f"Is the foreground {product} visible?",
+        }
+        questions[f"box_{i}"] = {
+            "type": "box",
+            "instructions": f"The visible extent of the foreground {product}",
+        }
+    payload = {
+        "model": JEV_MODEL,
+        "state": state,
+        "assets": assets,
+        "questions": questions,
+    }
+    request = multipart_request(
+        JEV_URL,
+        {"Authorization": f"Bearer {key}", "TypeSafe-Danger-Zone-Images": "true"},
+        [("request", "application/json", json.dumps(payload).encode())],
+        images,
+    )
+    with urlopen(request, timeout=180) as response:
+        answers = json.load(response)["answers"]
+    width, height = size
+    detections = []
+    for i, sku in enumerate(references):
+        present_prob = answers[f"present_{i}"]["noul"]
+        if type(present_prob) not in (int, float) or not 0 <= present_prob <= 1:
+            raise ValueError(f"Invalid Jev presence probability for {sku}")
+        answer = answers.get(f"box_{i}") or {}
+        conf = answer.get("confidence", 0.0)
+        if type(conf) not in (int, float) or not 0 <= conf <= 1:
+            raise ValueError(f"Invalid Jev box confidence for {sku}")
+        box = answer.get("box")
+        bbox = None
+        if isinstance(box, dict):
+            coords = [box.get(edge) for edge in ("left", "top", "right", "bottom")]
+            if all(type(value) in (int, float) for value in coords):
+                bbox = clipped_box(
+                    [
+                        value * scale
+                        for value, scale in zip(coords, (width, height) * 2)
+                    ],
+                    size,
+                )
+        detections.append(JevItem(sku, present_prob, conf, bbox))
+    return detections
+
+
+def parse_sam_stream(stream, size):
+    boxes = []
+    finished = False
+    event_type = None
+    data = []
+    for raw in chain(stream, (b"\n",)):
+        line = raw.decode("utf-8").rstrip("\r\n")
+        if line:
+            field, _, value = line.partition(":")
+            if field == "data":
+                data.append(value.removeprefix(" "))
+            elif field == "event":
+                event_type = value.strip()
+            continue
+        if not data:
+            event_type = None
+            continue
+        payload = "\n".join(data)
+        data.clear()
+        if payload == "[DONE]":
+            break
+        event = json.loads(payload)
+        kind = event.get("type", event_type)
+        event_type = None
+        if kind in {"error", "response.failed", "response.incomplete"}:
+            raise ValueError("SAM segmentation failed")
+        if kind == "response.completed":
+            finished = True
+        if kind != "response.output_text.done":
+            continue
+        finished = True
+        for match in SAM_BOX.finditer(event["text"]):
+            x1, y1, x2, y2, width, height, confidence = map(float, match.groups())
+            if not (
+                SAM_MIN_CONF <= confidence <= 1
+                and 0 < width < float("inf")
+                and 0 < height < float("inf")
+            ):
+                continue
+            sx, sy = size[0] / width, size[1] / height
+            box = clipped_box([x1 * sx, y1 * sy, x2 * sx, y2 * sy], size)
+            if box is not None:
+                boxes.append(Candidate(box, confidence, "sam"))
+    if not finished:
+        raise ValueError("SAM segmentation stream is incomplete")
+    return boxes
+
+
+def sam_detect(photo, size, key):
+    headers = {"Authorization": f"Bearer {key}"}
+    upload = multipart_request(
+        f"{META_URL}/files",
+        headers,
+        [("purpose", "text/plain", b"user_data")],
+        [("file", photo)],
+    )
+    with urlopen(upload, timeout=180) as response:
+        file_id = json.load(response)["id"]
+    payload = {
+        "model": SAM_MODEL,
+        "input": [
+            {
+                "type": "message",
+                "role": "user",
+                "content": [
+                    {"type": "input_text", "text": "product"},
+                    {"type": "input_image", "file_id": file_id},
+                ],
+            }
+        ],
+        "stream": True,
+        "metadata": {"mask_encoding": "lossless", "include_confidence": "true"},
+    }
+    request = Request(
+        f"{META_URL}/responses",
+        method="POST",
+        headers=headers
+        | {"Content-Type": "application/json", "Accept": "text/event-stream"},
+        data=json.dumps(payload).encode(),
+    )
+    with urlopen(request, timeout=180) as response:
+        return parse_sam_stream(response, size)
+
+
+def fuse_jev_sam(detections, sam_boxes, size, reviewed=None):
+    max_area = SAM_MAX_AREA * size[0] * size[1]
+    available = [
+        box
+        for box in sam_boxes
+        if (box.bbox[2] - box.bbox[0]) * (box.bbox[3] - box.bbox[1]) <= max_area
+    ]
+    items, candidates, flags = [], [], []
+    for jev in sorted(detections, key=lambda row: -(row.present_prob * row.box_conf)):
+        sku = jev.sku_id
+        fraction = (reviewed or {}).get(sku)
+        identity = {
+            "sku_id": sku,
+            "present_prob": jev.present_prob,
+            "box_conf": jev.box_conf,
+        }
+        missing = jev.present_prob < JEV_MIN_PRESENCE or jev.bbox is None
+        if missing:
+            flags.append(identity | {"reason": "missing_planned_sku"})
+        if fraction is not None and fraction < MIN_VISIBLE:
+            flags.append(
+                identity
+                | {"reason": "below_visibility_threshold", "visible_fraction": fraction}
+            )
+            continue
+        if missing:
+            continue
+        ious = eh._iou_matrix(
+            np.asarray([jev.bbox], dtype=float),
+            np.asarray([box.bbox for box in available], dtype=float),
+        )[0]
+        best = int(ious.argmax()) if len(ious) else None
+        best_iou = float(ious[best]) if best is not None else 0.0
+        evidence = identity | {"sam_iou": best_iou, "bbox": jev.bbox, "source": "jev"}
+        if best is not None and best_iou >= SAM_MATCH_IOU:
+            sam = available.pop(best)
+            evidence.update(bbox=sam.bbox, source="jev+sam", sam_conf=sam.confidence)
+        else:
+            flags.append(
+                evidence
+                | {
+                    "reason": "low_jev_sam_confidence",
+                    "low_presence": jev.present_prob < 0.65,
+                    "low_box_confidence": jev.box_conf < 0.50,
+                }
+            )
+        if fraction is None:
+            flags.append(
+                {
+                    "sku_id": sku,
+                    "reason": "visibility_unverified",
+                    "bbox": evidence["bbox"],
+                }
+            )
+        items.append(evidence | {"visible_fraction": fraction})
+        candidates.append(evidence | {"jev_bbox": jev.bbox})
+    return {"items": items, "candidates": candidates, "qa_flags": flags}
 
 
 def florence_candidates(florence, image):
@@ -322,27 +610,9 @@ def scene_candidates(florence, detector, image, cfg):
     return fuse_candidates(gathered)
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--round", type=int, choices=ROUNDS, required=True)
-    parser.add_argument("--root", type=Path, default=ROOT)
-    parser.add_argument("--manifest", type=Path, default=eh.MANIFEST)
-    parser.add_argument("--references", type=Path, default=REFERENCES)
-    parser.add_argument("--detector", type=Path, required=True)
-    parser.add_argument("--embedder", type=Path)
-    parser.add_argument("--identity", choices=("onnx", "clip"), default="onnx")
-    parser.add_argument(
-        "--config",
-        type=Path,
-        help="Champion preprocessing config for eval_harness.load_config",
-    )
-    parser.add_argument("--min-similarity", type=float)
-    parser.add_argument(
-        "--visibility-review",
-        type=Path,
-        help='JSON mapping scene IDs to {"image_sha256": ..., "fractions": {sku_id: fraction}}',
-    )
-    args = parser.parse_args(argv)
+def florence_onnx_backend(args, parser):
+    if args.detector is None:
+        parser.error("--detector is required for --backend florence-onnx")
     if args.identity == "onnx" and args.embedder is None:
         parser.error("--embedder is required for --identity onnx")
     threshold = (
@@ -354,18 +624,8 @@ def main(argv=None):
     )
     if not -1 <= threshold <= 1:
         parser.error("--min-similarity must be in [-1, 1]")
-    directory = round_directory(args.root, args.round)
-    plan = read_json(directory / "scene_plan.json")
-    scenes = plan["scenes"]
-    if plan["benchmark_round"] != args.round or [
-        row["scene_id"] for row in scenes
-    ] != scene_ids(args.round):
-        parser.error("Scene plan IDs do not match the selected round")
     manifest = read_json(args.manifest)
     skus = sorted(manifest["seen_skus"] + manifest["unseen_skus"])
-    reviews = read_json(args.visibility_review) if args.visibility_review else {}
-    if set(reviews) - set(scene_ids(args.round)):
-        parser.error("Visibility review contains scene IDs outside the selected round")
 
     import onnxruntime as ort
 
@@ -406,6 +666,92 @@ def main(argv=None):
         "gallery_sha256": gallery_hash,
         "identity_threshold": threshold,
     }
+
+    def annotate(_path, image, scene, fractions):
+        boxes = scene_candidates(florence, detector, image, detect_cfg)
+        scores = (
+            ranker(image, [row["bbox"] for row in boxes])
+            if boxes
+            else np.empty((0, len(skus)))
+        )
+        return assign_items(boxes, scores, skus, scene["skus"], threshold, fractions)
+
+    return annotate, provenance
+
+
+def jev_sam_backend(references, scenes):
+    config = Path.home() / ".config"
+    jev_key = api_key("TYPESAFE_API_KEY", config / "typesafe/typesafe.env")
+    sam_key = api_key("META_AI_API_KEY", config / "taphoa-ml/secrets.env")
+    planned = {sku for scene in scenes for sku in scene["skus"]}
+    paths = {}
+    index = read_json(references / "references_index.json")["references"]
+    for ref in sorted(index, key=lambda row: row["source"] == "procedural_fallback"):
+        sku = ref["sku_id"]
+        if sku not in planned or sku in paths:
+            continue
+        for field in ("raw_path", "cutout_path"):
+            if ref.get(field):
+                path = eh._relative_path(references, ref[field])
+                if path.is_file():
+                    paths[sku] = path
+                    break
+    if missing := planned - paths.keys():
+        raise ValueError(f"Missing Jev references for {', '.join(sorted(missing))}")
+
+    def annotate(path, image, scene, fractions):
+        detections = jev_detect(
+            path, image.size, {sku: paths[sku] for sku in scene["skus"]}, jev_key
+        )
+        sam_boxes = sam_detect(path, image.size, sam_key)
+        return fuse_jev_sam(detections, sam_boxes, image.size, fractions)
+
+    return annotate, {
+        "backend": "jev-sam",
+        "jev_model": JEV_MODEL,
+        "sam_model": SAM_MODEL,
+    }
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--round", type=int, choices=ROUNDS, required=True)
+    parser.add_argument("--root", type=Path, default=ROOT)
+    parser.add_argument(
+        "--backend", choices=("jev-sam", "florence-onnx"), default="jev-sam"
+    )
+    parser.add_argument("--manifest", type=Path, default=eh.MANIFEST)
+    parser.add_argument("--references", type=Path, default=REFERENCES)
+    parser.add_argument("--detector", type=Path, help="Detector ONNX for florence-onnx")
+    parser.add_argument("--embedder", type=Path)
+    parser.add_argument("--identity", choices=("onnx", "clip"), default="onnx")
+    parser.add_argument(
+        "--config",
+        type=Path,
+        help="Champion preprocessing config for eval_harness.load_config",
+    )
+    parser.add_argument("--min-similarity", type=float)
+    parser.add_argument(
+        "--visibility-review",
+        type=Path,
+        help='JSON mapping scene IDs to {"image_sha256": ..., "fractions": {sku_id: fraction}}',
+    )
+    args = parser.parse_args(argv)
+    directory = round_directory(args.root, args.round)
+    plan = read_json(directory / "scene_plan.json")
+    scenes = plan["scenes"]
+    if plan["benchmark_round"] != args.round or [
+        row["scene_id"] for row in scenes
+    ] != scene_ids(args.round):
+        parser.error("Scene plan IDs do not match the selected round")
+    reviews = read_json(args.visibility_review) if args.visibility_review else {}
+    if set(reviews) - set(scene_ids(args.round)):
+        parser.error("Visibility review contains scene IDs outside the selected round")
+    if args.backend == "florence-onnx":
+        annotate, provenance = florence_onnx_backend(args, parser)
+    else:
+        annotate, provenance = jev_sam_backend(args.references, scenes)
+
     needs_review = 0
     for scene in scenes:
         key = scene["scene_id"]
@@ -426,13 +772,7 @@ def main(argv=None):
                 raise ValueError(f"Invalid or stale visibility review for {key}")
         with Image.open(path) as photo:
             image = photo.convert("RGB")
-        boxes = scene_candidates(florence, detector, image, detect_cfg)
-        scores = (
-            ranker(image, [row["bbox"] for row in boxes])
-            if boxes
-            else np.empty((0, len(skus)))
-        )
-        output = assign_items(boxes, scores, skus, scene["skus"], threshold, fractions)
+        output = annotate(path, image, scene, fractions)
         needs_review += bool(output["qa_flags"])
         write_json(
             directory / "annotations" / f"{key}.json",

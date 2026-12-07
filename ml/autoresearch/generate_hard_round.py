@@ -30,6 +30,7 @@ from ml.autoresearch.generate_lite_100 import read_json, write_bytes, write_json
 
 ROUNDS = range(2, 6)
 ROUND_SIZE = 100
+TARGET_OCCLUSION = (0.50, 0.60)
 OPENROUTER_MODEL = f"google/{lite.MODEL}"
 REJECTED_STATUS_CODES = {400, 401, 402, 403, 404, 429}
 
@@ -43,6 +44,45 @@ def scene_ids(number):
         f"lite_{i:03d}"
         for i in range((number - 1) * ROUND_SIZE + 1, number * ROUND_SIZE + 1)
     ]
+
+
+def build_layout(skus, lookalike_pair, rng):
+    pairings = [tuple(sku for sku in skus if sku in lookalike_pair)]
+    others = [sku for sku in skus if sku not in lookalike_pair]
+    if len(others) >= 2:
+        pairings.append(tuple(others[:2]))
+        others = others[2:]
+    groups = [*pairings, *((sku,) for sku in others)]
+    anchors = list(itertools.product((10, 57), (6, 36, 66)))
+    rng.shuffle(anchors)
+    items = {}
+    pairs = []
+
+    def zone(x, y):
+        return [value / 100 for value in (x, y, x + 24, y + 20)]
+
+    for group, (x, y) in zip(groups, anchors):
+        x += rng.randint(-2, 2)
+        y += rng.randint(-2, 2)
+        front, *back = group
+        if back:
+            (occluded,) = back
+            items[occluded] = {"zone": zone(x, y), "depth": "back"}
+            # Both axes retain 75% overlap, covering 56.25% of the back zone.
+            x += rng.choice((-6, 6))
+            y += 5
+            pairs.append(
+                {
+                    "occluder_sku": front,
+                    "occluded_sku": occluded,
+                    "target_occlusion": list(TARGET_OCCLUSION),
+                }
+            )
+        items[front] = {"zone": zone(x, y), "depth": "front"}
+    return {
+        "items": {sku: items[sku] for sku in skus},
+        "occlusion_pairs": pairs,
+    }
 
 
 def build_plan(number, seen, catalog, seed=42):
@@ -82,40 +122,63 @@ def build_plan(number, seen, catalog, seed=42):
                 "background": background,
                 "angle_deg": angle,
                 "lighting": rng.choice(tuple(lite.v3.LIGHT_MAP)),
-                "target_occlusion": [0.50, 0.60],
-                "prompt_version": "hard_occlusion_v1",
+                "target_occlusion": list(TARGET_OCCLUSION),
+                "prompt_version": "layout_occlusion_v2",
+                "layout": build_layout(skus, pair, random.Random(f"{seed}:{scene_id}")),
             }
         )
     return scenes
 
 
 def make_request(scene, catalog, refs, references_root):
-    request = lite.make_request(
-        scene | {"occlusion": "light_overlap"}, catalog, refs, references_root
+    layout = scene["layout"]
+    zones = []
+    for index, sku in enumerate(scene["skus"], 1):
+        item = layout["items"][sku]
+        coords = ",".join(f"{value:.2f}" for value in item["zone"])
+        zones.append(f"[{index}] {sku} {item['depth']} [{coords}]")
+    overlap = ", ".join(
+        f"{pair['occluder_sku']}>{pair['occluded_sku']}"
+        for pair in layout["occlusion_pairs"]
     )
-    parts = request["request"]["contents"][0]["parts"]
-    for part in parts:
-        if "text" not in part:
-            continue
-        before, _, instructions = part["text"].partition(
-            "4. NATURAL ANGLES & MILD OCCLUSION:"
-        )
-        _, _, lighting = instructions.partition("5. LIGHTING:")
-        if not lighting:
-            raise ValueError(
-                "The reference prompt no longer has the expected occlusion and lighting sections"
-            )
-        pair = ", ".join(catalog[sku]["name_en"] for sku in scene["lookalike_pair"])
-        part["text"] = (
-            f"{before}4. HARD OCCLUSION: Stack and overlap products at casual angles. "
-            f"Place the look-alike variants ({pair}) against one another. "
-            "Create realistic checkout clutter using bags, hands, receipts and banknotes in the foreground. "
-            "Cover 50%–60% of the projected area of multiple partially occluded items using neighboring "
-            "products and clutter. Require >=40% visible extent with a readable brand/variant cue on "
-            "every product. Keep products inside the frame and exclude unlisted products.\n"
-            f"5. LIGHTING:{lighting}"
-        )
-    return request
+    surface = lite.v3.BG_MAP[scene["background"]]["label"]
+    lighting = scene["lighting"].replace("_", " ")
+    prompt = "\n".join(
+        [
+            f"Realistic Vietnamese checkout photo on {surface}; {scene['angle_deg']}° above counter; {lighting}.",
+            "One product per numbered reference. Zones [x1,y1,x2,y2] normalized from top-left:",
+            *zones,
+            f"Front>back covers 50%–60% of each back product: {overlap}.",
+            "Keep >=40% visible extent and readable brand/variant cues. No extra products.",
+            "Keep bags, hands, receipts and banknotes at frame edges.",
+        ]
+    )
+    collage = lite.reference_collage(
+        scene, catalog, refs, references_root, include_fallback=True
+    )
+    return {
+        "key": scene["scene_id"],
+        "request": {
+            "contents": [
+                {
+                    "role": "user",
+                    "parts": [
+                        {"text": prompt},
+                        {
+                            "inline_data": {
+                                "mime_type": "image/jpeg",
+                                "data": base64.b64encode(collage).decode("ascii"),
+                            }
+                        },
+                    ],
+                }
+            ],
+            "generation_config": {
+                "response_modalities": ["IMAGE"],
+                "image_config": {"aspect_ratio": "4:3", "image_size": "1K"},
+            },
+        },
+    }
 
 
 def openrouter_payload(request):
