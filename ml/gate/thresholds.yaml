@@ -1,0 +1,79 @@
+# Versioned acceptance thresholds for the taphoa-mini ML Accuracy CI Gate (#491).
+# Aligned with ml/reports/model_techniques_research.md §4.3.
+# Metrics with `min` require value >= min; metrics with `max` require value <= max.
+
+schema_version: 1
+max_regression_pp: 1.0
+
+tiers:
+  smoke:
+    description: 'Fast stratified CPU gate (<90s on GitHub Actions ubuntu-latest)'
+    detector:
+      checkout_map50:
+        min: 0.85
+      checkout_recall:
+        min: 0.88
+      openset_recall:
+        min: 0.82
+      openset_precision:
+        min: 0.70
+      cpu_ms_detector:
+        max: 250.0
+      onnx_size_mb:
+        max: 200.0
+    embedder:
+      seen_top1:
+        min: 0.85
+      seen_top5:
+        min: 0.94
+      lookalike_top1:
+        min: 0.78
+      openset_top1:
+        min: 0.75
+      unknown_auroc:
+        min: 0.85
+      cpu_ms_per_crop:
+        max: 350.0
+      onnx_size_mb:
+        max: 450.0
+    end_to_end:
+      checkout_f1:
+        min: 0.82
+      projected_5crop_scan_ms:
+        max: 2000.0
+
+  full:
+    description: 'Full promotion acceptance gate (100% of A1 Seen, A1 Open-Set, Checkout & Open-Set Detector)'
+    detector:
+      checkout_map50:
+        min: 0.90
+      checkout_recall:
+        min: 0.92
+      openset_recall:
+        min: 0.88
+      openset_precision:
+        min: 0.75
+      cpu_ms_detector:
+        max: 250.0
+      onnx_size_mb:
+        max: 200.0
+    embedder:
+      seen_top1:
+        min: 0.90
+      seen_top5:
+        min: 0.97
+      lookalike_top1:
+        min: 0.85
+      openset_top1:
+        min: 0.80
+      unknown_auroc:
+        min: 0.90
+      cpu_ms_per_crop:
+        max: 300.0
+      onnx_size_mb:
+        max: 450.0
+    end_to_end:
+      checkout_f1:
+        min: 0.88
+      projected_5crop_scan_ms:
+        max: 1500.0

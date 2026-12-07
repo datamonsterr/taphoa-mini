@@ -1,0 +1,63 @@
+# Named model & dataset registry for the taphoa-mini ML Accuracy CI Gate (#491).
+# Any entry can be selected by key (e.g. --detector yolo11n-v2 --embedder siglip2-v1-tuned)
+# or bypassed completely by passing a direct hf://, https://, or local .onnx URI + --*-preset.
+
+schema_version: 1
+
+datasets:
+  v2:
+    description: 'Vietnamese 100-SKU retail dataset v2 (85 seen + 15 open-set, 240 test + 150 openset scenes)'
+    repo_id: 'datamonsterr/taphoa-vn-100sku-dataset'
+    detector_archive: 'hf://datamonsterr/taphoa-vn-100sku-dataset/v2/detector_v2.tar.gz'
+    embedder_archive: 'hf://datamonsterr/taphoa-vn-100sku-dataset/v2/embedder_v2.tar.gz'
+    sku_splits: 'hf://datamonsterr/taphoa-vn-100sku-dataset/v2/sku_splits.json'
+  v1:
+    description: 'Vietnamese 100-SKU retail dataset v1 (legacy baseline)'
+    repo_id: 'datamonsterr/taphoa-vn-100sku-dataset'
+    detector_archive: 'hf://datamonsterr/taphoa-vn-100sku-dataset/archives/detector.tar.gz'
+    embedder_archive: 'hf://datamonsterr/taphoa-vn-100sku-dataset/archives/embedder.tar.gz'
+    sku_splits: 'hf://datamonsterr/taphoa-vn-100sku-dataset/sku_splits.json'
+
+models:
+  detectors:
+    yolo11n-v2:
+      name: 'D1_v2_yolo11n_nc1'
+      uri: 'hf://datamonsterr/taphoa-vn-recognition-models/experiments/D1_v2_yolo11n_nc1/D1_v2_yolo11n_nc1.onnx'
+      preset: 'yolo11-nc1-640'
+      description: 'Fine-tuned YOLO11n class-agnostic detector on VN 100-SKU v2'
+      baseline_metrics:
+        checkout_map50: 0.9869
+        checkout_recall: 0.9819
+        openset_recall: 0.9422
+        openset_precision: 0.8093
+
+    yolo11s-v2:
+      name: 'D2_v2_yolo11s_nc1'
+      uri: 'hf://datamonsterr/taphoa-vn-recognition-models/experiments/D2_v2_yolo11s_nc1/D2_v2_yolo11s_nc1.onnx'
+      preset: 'yolo11-nc1-640'
+      description: 'Primary fine-tuned YOLO11s class-agnostic detector on VN 100-SKU v2'
+
+    rtdetr-v2:
+      name: 'D3_v2_rtdetr_l_nc1'
+      uri: 'hf://datamonsterr/taphoa-vn-recognition-models/experiments/D3_v2_rtdetr_l_nc1/D3_v2_rtdetr_l_nc1.onnx'
+      preset: 'rtdetr-ultralytics-nc1-640'
+      description: 'RT-DETR-L NMS-free class-agnostic detector challenger on VN 100-SKU v2'
+
+  embedders:
+    siglip2-v1-tuned:
+      name: 'E3_siglip2_b16_224_tuned'
+      uri: 'hf://datamonsterr/taphoa-vn-recognition-models/experiments/E3_siglip2_b16_224_tuned/siglip2_b16_224_tuned.onnx'
+      preset: 'siglip2-b16-224'
+      description: 'LoRA + Sub-Center ArcFace fine-tuned SigLIP2 B/16 224px letterbox embedder'
+
+    dinov2-v1-legacy:
+      name: 'dinov2-vits14-onnx-112'
+      uri: 'hf://datamonsterr/taphoa-vn-recognition-models/experiments/E0_dinov2_vits14/dinov2_vits14.onnx'
+      preset: 'dinov2-vits14-112'
+      description: 'Legacy production DINOv2 ViT-S/14 112px CLS embedder baseline'
+
+    convnext-tiny-candidate:
+      name: 'E6_convnext_tiny_224'
+      uri: 'hf://datamonsterr/taphoa-vn-recognition-models/experiments/E6_convnext_tiny_224/convnext_tiny_224.onnx'
+      preset: 'convnext-tiny-224'
+      description: 'Fast CPU CNN challenger (ConvNeXt-Tiny 224px pooled 768-d)'
