@@ -1,0 +1,9 @@
+# Minimal zero-PyTorch CI dependencies for ml/gate/
+# Matches production apps/backend/scripts/fetch-onnxruntime.sh (ORT 1.23.2)
+onnxruntime==1.23.2
+onnx==1.17.0
+numpy>=1.26.4,<3.0
+pillow>=10.4.0,<14.0
+pyyaml>=6.0.1,<7.0
+huggingface_hub>=0.25.0,<3.0
+pytest>=8.0.0,<10.0

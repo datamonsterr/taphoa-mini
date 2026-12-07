@@ -1,0 +1,302 @@
+name: ML Accuracy Gate
+
+on:
+  pull_request:
+    paths:
+      - 'ml/gate/**'
+      - 'apps/backend/crates/recognition/**'
+      - 'apps/backend/scripts/fetch-models.sh'
+      - '.github/workflows/ml-accuracy-gate.yml'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Evaluation stage to run'
+        type: choice
+        options:
+          - detector
+          - embedder
+          - end_to_end
+        default: detector
+      tier:
+        description: 'Evaluation tier (smoke <90s CPU, full 100% dataset)'
+        type: choice
+        options:
+          - smoke
+          - full
+        default: smoke
+      detector_uri:
+        description: 'Detector registry key (e.g. yolo11n-v2), hf://..., or https://... ONNX URI'
+        type: string
+        required: false
+        default: ''
+      detector_preset:
+        description: 'Detector contract preset'
+        type: choice
+        options:
+          - yolo11-nc1-640
+          - rtdetr-nc1-640
+          - rtdetr-ultralytics-nc1-640
+          - onnx-nms-640
+          - custom
+        default: yolo11-nc1-640
+      embedder_uri:
+        description: 'Embedder registry key (e.g. siglip2-v1-tuned), hf://..., or https://... ONNX URI'
+        type: string
+        required: false
+        default: ''
+      embedder_preset:
+        description: 'Embedder contract preset'
+        type: choice
+        options:
+          - siglip2-b16-224
+          - dinov2-vits14-224
+          - dinov2-vits14-112
+          - convnext-tiny-224
+          - custom
+        default: siglip2-b16-224
+      contract_override_json:
+        description: 'Optional JSON string overriding any contract field(s)'
+        type: string
+        required: false
+        default: ''
+      dataset_uri:
+        description: 'Dataset profile (e.g. v2) or archive URI (hf://... or https://...)'
+        type: string
+        required: false
+        default: 'v2'
+      max_regression_pp:
+        description: 'Maximum allowed accuracy regression vs baseline (percentage points)'
+        type: string
+        required: false
+        default: '1.0'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ml-accuracy-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Job 1: Always runs on PRs and workflow_dispatch (zero secrets required).
+  contract-and-unit-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Cache pip dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ml-gate-pip-${{ runner.os }}-${{ hashFiles('ml/gate/requirements-ci.txt') }}
+          restore-keys: |
+            ml-gate-pip-${{ runner.os }}-
+
+      - name: Install lightweight zero-PyTorch gate dependencies
+        run: python -m pip install --upgrade pip && pip install -r ml/gate/requirements-ci.txt
+
+      - name: Validate workflow & gate YAML files
+        run: |
+          python -c "
+          import yaml
+          for p in [
+              '.github/workflows/ml-accuracy-gate.yml',
+              'ml/gate/registry.yaml',
+              'ml/gate/thresholds.yaml',
+          ]:
+              with open(p, 'r', encoding='utf-8') as f:
+                  yaml.safe_load(f)
+          print('All YAML configs valid.')
+          "
+
+      - name: Run contract & gate unit tests
+        run: python -m pytest -v ml/gate/tests/test_accuracy_gate.py
+
+  # Job 2: Fast stratified CPU smoke gate (<90s on ubuntu-latest).
+  accuracy-gate-smoke:
+    needs: contract-and-unit-tests
+    if: >
+      github.event_name == 'pull_request' ||
+      (github.event_name == 'workflow_dispatch' && inputs.tier == 'smoke')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check credentials / public URI availability
+        id: preflight
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          DETECTOR_URI: ${{ inputs.detector_uri }}
+          EMBEDDER_URI: ${{ inputs.embedder_uri }}
+        run: |
+          if [ -n "$HF_TOKEN" ]; then
+            echo "can_run=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$DETECTOR_URI" == https://* || "$EMBEDDER_URI" == https://* ]]; then
+            echo "can_run=true" >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "::error::HF_TOKEN secret is required for hf:// or registry model/dataset URIs."
+            exit 1
+          else
+            echo "can_run=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### ML Accuracy Gate (smoke)"
+              echo ""
+              echo "Skipped live HuggingFace model evaluation on PR because \`secrets.HF_TOKEN\` is not configured."
+              echo "All synthetic ONNX contract & gating unit tests passed in \`contract-and-unit-tests\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/setup-python@v5
+        if: steps.preflight.outputs.can_run == 'true'
+        with:
+          python-version: '3.12'
+
+      - name: Cache pip dependencies
+        if: steps.preflight.outputs.can_run == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ml-gate-pip-${{ runner.os }}-${{ hashFiles('ml/gate/requirements-ci.txt') }}
+          restore-keys: |
+            ml-gate-pip-${{ runner.os }}-
+
+      - name: Cache downloaded models & datasets
+        if: steps.preflight.outputs.can_run == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/taphoa-gate
+          key: ml-gate-data-${{ runner.os }}-${{ inputs.dataset_uri || 'v2' }}-${{ hashFiles('ml/gate/registry.yaml') }}
+          restore-keys: |
+            ml-gate-data-${{ runner.os }}-${{ inputs.dataset_uri || 'v2' }}-
+            ml-gate-data-${{ runner.os }}-
+
+      - name: Install lightweight zero-PyTorch gate dependencies
+        if: steps.preflight.outputs.can_run == 'true'
+        run: pip install -r ml/gate/requirements-ci.txt
+
+      - name: Run smoke accuracy gate
+        if: steps.preflight.outputs.can_run == 'true'
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          MODE: ${{ inputs.mode || 'detector' }}
+          DETECTOR_URI: ${{ inputs.detector_uri }}
+          DETECTOR_PRESET: ${{ inputs.detector_preset || 'yolo11-nc1-640' }}
+          EMBEDDER_URI: ${{ inputs.embedder_uri }}
+          EMBEDDER_PRESET: ${{ inputs.embedder_preset || 'siglip2-b16-224' }}
+          CONTRACT_OVERRIDE_JSON: ${{ inputs.contract_override_json }}
+          DATASET_URI: ${{ inputs.dataset_uri || 'v2' }}
+          MAX_REGRESSION_PP: ${{ inputs.max_regression_pp || '1.0' }}
+        run: |
+          args=(
+            --tier smoke
+            --dataset "$DATASET_URI"
+            --max-regression-pp "$MAX_REGRESSION_PP"
+            --output-json "$RUNNER_TEMP/gate_result.json"
+            --output-md "$RUNNER_TEMP/gate_scorecard.md"
+          )
+          if [ "$MODE" = "detector" ] || [ "$MODE" = "end_to_end" ]; then
+            det="${DETECTOR_URI:-yolo11n-v2}"
+            args+=(--detector "$det" --detector-preset "$DETECTOR_PRESET")
+          fi
+          if [ "$MODE" = "embedder" ] || [ "$MODE" = "end_to_end" ]; then
+            emb="${EMBEDDER_URI:-siglip2-v1-tuned}"
+            args+=(--embedder "$emb" --embedder-preset "$EMBEDDER_PRESET")
+          fi
+          if [ -n "$CONTRACT_OVERRIDE_JSON" ]; then
+            args+=(--contract-override-json "$CONTRACT_OVERRIDE_JSON")
+          fi
+          python ml/gate/evaluate_gate.py "${args[@]}"
+
+      - name: Upload smoke gate report
+        if: always() && steps.preflight.outputs.can_run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ml-accuracy-gate-smoke-report
+          path: |
+            ${{ runner.temp }}/gate_result.json
+            ${{ runner.temp }}/gate_scorecard.md
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # Job 3: Full 100% dataset promotion gate (manual workflow_dispatch only).
+  accuracy-gate-full:
+    needs: contract-and-unit-tests
+    if: github.event_name == 'workflow_dispatch' && inputs.tier == 'full'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Cache pip dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ml-gate-pip-${{ runner.os }}-${{ hashFiles('ml/gate/requirements-ci.txt') }}
+          restore-keys: |
+            ml-gate-pip-${{ runner.os }}-
+
+      - name: Cache downloaded models & datasets
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/taphoa-gate
+          key: ml-gate-data-${{ runner.os }}-${{ inputs.dataset_uri || 'v2' }}-${{ hashFiles('ml/gate/registry.yaml') }}
+          restore-keys: |
+            ml-gate-data-${{ runner.os }}-${{ inputs.dataset_uri || 'v2' }}-
+            ml-gate-data-${{ runner.os }}-
+
+      - name: Install lightweight zero-PyTorch gate dependencies
+        run: pip install -r ml/gate/requirements-ci.txt
+
+      - name: Run full accuracy gate
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          MODE: ${{ inputs.mode || 'detector' }}
+          DETECTOR_URI: ${{ inputs.detector_uri }}
+          DETECTOR_PRESET: ${{ inputs.detector_preset || 'yolo11-nc1-640' }}
+          EMBEDDER_URI: ${{ inputs.embedder_uri }}
+          EMBEDDER_PRESET: ${{ inputs.embedder_preset || 'siglip2-b16-224' }}
+          CONTRACT_OVERRIDE_JSON: ${{ inputs.contract_override_json }}
+          DATASET_URI: ${{ inputs.dataset_uri || 'v2' }}
+          MAX_REGRESSION_PP: ${{ inputs.max_regression_pp || '1.0' }}
+        run: |
+          args=(
+            --tier full
+            --dataset "$DATASET_URI"
+            --max-regression-pp "$MAX_REGRESSION_PP"
+            --output-json "$RUNNER_TEMP/gate_result.json"
+            --output-md "$RUNNER_TEMP/gate_scorecard.md"
+          )
+          if [ "$MODE" = "detector" ] || [ "$MODE" = "end_to_end" ]; then
+            det="${DETECTOR_URI:-yolo11n-v2}"
+            args+=(--detector "$det" --detector-preset "$DETECTOR_PRESET")
+          fi
+          if [ "$MODE" = "embedder" ] || [ "$MODE" = "end_to_end" ]; then
+            emb="${EMBEDDER_URI:-siglip2-v1-tuned}"
+            args+=(--embedder "$emb" --embedder-preset "$EMBEDDER_PRESET")
+          fi
+          if [ -n "$CONTRACT_OVERRIDE_JSON" ]; then
+            args+=(--contract-override-json "$CONTRACT_OVERRIDE_JSON")
+          fi
+          python ml/gate/evaluate_gate.py "${args[@]}"
+
+      - name: Upload full gate report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ml-accuracy-gate-full-report
+          path: |
+            ${{ runner.temp }}/gate_result.json
+            ${{ runner.temp }}/gate_scorecard.md
+          if-no-files-found: ignore
+          retention-days: 14
