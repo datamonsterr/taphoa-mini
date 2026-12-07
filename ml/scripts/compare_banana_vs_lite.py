@@ -27,6 +27,7 @@ import random
 import re
 import shutil
 import statistics
+import sys
 import time
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -47,6 +48,10 @@ from scipy.optimize import linear_sum_assignment
 # ---------------------------------------------------------------------------
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+from ml.autoresearch.synth_constants import LETTERBOX_FILL_RGB, composite_rgb
+
 CATALOG_PATH = REPO_ROOT / "ml" / "data" / "catalog_100_vn_skus.json"
 
 FLASH_CACHE_ROOT = Path("/home/dat/.cache/taphoa-ml/banana_gemini_v3")
@@ -820,7 +825,7 @@ def embed_siglip_onnx(sess: Any, crops_rgb: list[Image.Image]) -> tuple[np.ndarr
 
     batch = []
     for im in crops_rgb:
-        sq = ImageOps.pad(im.convert("RGB"), (sz, sz), color=(128, 128, 128), method=Image.Resampling.BICUBIC)
+        sq = ImageOps.pad(composite_rgb(im), (sz, sz), color=LETTERBOX_FILL_RGB, method=Image.Resampling.BICUBIC)
         arr = (np.array(sq, dtype=np.float32) / 255.0 - 0.5) / 0.5
         batch.append(np.transpose(arr, (2, 0, 1)))
     inp = np.ascontiguousarray(np.stack(batch, axis=0), dtype=np.float32)
@@ -853,10 +858,7 @@ def build_gallery_matrix(
                 p = REF_ROOT / r["raw_path"]
             if p.exists():
                 with Image.open(p) as im_f:
-                    im = im_f.convert("RGBA")
-                bg = Image.new("RGBA", im.size, (240, 240, 240, 255))
-                bg.alpha_composite(im)
-                imgs.append(bg.convert("RGB"))
+                    imgs.append(composite_rgb(im_f))
         embs, _ = embed_siglip_onnx(emb_sess, imgs)
         proto = embs.mean(axis=0)
         proto /= np.linalg.norm(proto) + 1e-12

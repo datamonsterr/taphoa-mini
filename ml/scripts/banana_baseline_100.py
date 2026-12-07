@@ -12,6 +12,7 @@ import os
 import platform
 import random
 import shutil
+import sys
 import tempfile
 import time
 from collections import Counter, defaultdict
@@ -29,6 +30,10 @@ import matplotlib.pyplot as plt
 from matplotlib.ticker import PercentFormatter
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from ml.autoresearch.synth_constants import composite_rgb
+
 CACHE = Path.home() / ".cache/taphoa-ml"
 MODEL_REPO = "datamonsterr/taphoa-vn-recognition-models"
 DETECTORS = ("D1_v2_yolo11n_nc1", "D2_v2_yolo11s_nc1", "D3_v2_rtdetr_l_nc1")
@@ -410,10 +415,7 @@ def gallery_inputs(gallery_root, skus, images):
             cutout = gallery_root / safe_relative(reference["cutout_path"])
             used = cutout if cutout.is_file() else raw
             with Image.open(used) as source:
-                rgba = source.convert("RGBA")
-            matte = Image.new("RGBA", rgba.size, (240, 240, 240, 255))
-            matte.alpha_composite(rgba)
-            gallery.append(matte.convert("RGB"))
+                gallery.append(composite_rgb(source))
             reused = reference["raw_path"] in covered
             if reused:
                 overlap_skus.add(sku)
@@ -429,7 +431,7 @@ def gallery_inputs(gallery_root, skus, images):
     return gallery, {
         "name": gallery_root.name,
         "index_sha256": sha256(index),
-        "method": "First four indexed views per SKU (cutout preferred; RGBA composited on RGB 240); mean of unit embeddings, normalized per SKU.",
+        "method": "First four indexed views per SKU (cutout preferred; alpha composited on RGB 128); mean of unit embeddings, normalized per SKU.",
         "sku_count": len(skus),
         "reference_count": len(reference_rows),
         "by_source": dict(Counter(row["source"] for row in reference_rows)),

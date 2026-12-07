@@ -118,6 +118,28 @@ def _image(root: Path, rel: str, color: tuple[int, int, int]) -> str:
     return eval_harness.sha256_file(path)
 
 
+@pytest.mark.parametrize("mode, foreground, expected", [
+    ("RGB", (44, 112, 212), (44, 112, 212)),
+    ("RGBA", (44, 112, 212, 128), (86, 120, 170)),
+    ("LA", (44, 128), (86, 86, 86)),
+    ("P", 0, (128, 128, 128)),
+    ("PA", (0, 128), (64, 64, 64)),
+])
+def test_read_image_composites_alpha_over_shared_gray(tmp_path, monkeypatch, mode, foreground, expected):
+    path = tmp_path / "input.png"
+    image = Image.new(mode, (1, 1), foreground)
+    if mode == "P":
+        image.save(path, transparency=0)
+    elif mode == "PA":  # Pillow's PNG encoder cannot store a PA image directly.
+        Image.new("RGB", (1, 1)).save(path)
+        monkeypatch.setattr(real_eval.Image, "open", lambda _: image)
+    else:
+        image.save(path)
+    row = {"image_path": path.name, "image_sha256": eval_harness.sha256_file(path)}
+    result = real_eval._read_image(tmp_path, row)
+    assert result.mode == "RGB" and result.getpixel((0, 0)) == expected
+
+
 def _scene(root, scene_id, session, color, skus=("a",)):
     rel = f"scenes/{session}/{scene_id}.png"
     return {

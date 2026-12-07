@@ -29,8 +29,10 @@ from PIL import Image
 
 if __package__ in {None, ""}:
     import eval_harness as eh
+    from synth_constants import composite_rgb
 else:
     from . import eval_harness as eh
+    from .synth_constants import composite_rgb
 
 HERE = Path(__file__).resolve().parent
 REAL_MANIFEST = HERE / "real_manifest.json"
@@ -291,7 +293,7 @@ def _read_image(root: Path, row: dict[str, Any]) -> Image.Image:
     raw = eh._relative_path(root, row["image_path"]).read_bytes()
     eh._check_digest(hashlib.sha256(raw).hexdigest(), row["image_sha256"], row["image_path"])
     with Image.open(io.BytesIO(raw)) as image:
-        return image.convert("RGB")
+        return composite_rgb(image)
 
 
 def ref_subsets(
