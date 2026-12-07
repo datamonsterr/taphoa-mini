@@ -8,7 +8,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from ml.autoresearch import eval_harness, loop_controller
+from ml.autoresearch import eval_harness, loop_controller, plot_progress
 from ml.autoresearch.generate_lite_100 import ANGLES, build_plan, v3
 from ml.autoresearch.prepare_benchmark import SPLITS, partition_families
 
@@ -157,3 +157,64 @@ def test_target_stops_at_point_ninety_five():
     status = loop_controller.loop_status([0.9, 0.95])
     assert status["target_reached"] and status["stop"]
     assert not status["plateau_reached"]
+
+
+def test_plot_progress_generates_png_and_readme_from_ledger(tmp_path):
+    digest = "0" * 64
+    rows = [
+        ("iter_000_v2_baseline", "baseline", 0.179, 0.18, 0.77, 0.0, 0.60, 0.88, 0.40, 0.125, 0.82, 10.1, 1249.4, "Baseline"),
+        ("iter_001_cand_a", "keep", 0.502, 0.76, 0.74, 0.41, 0.67, 0.93, 0.48, 0.308, 0.87, 0.8, 1186.6, "Improve synth"),
+        ("iter_002_cand_b", "discard", 0.481, 0.71, 0.70, 0.38, 0.65, 0.91, 0.45, 0.290, 0.85, 0.9, 1205.0, "Higher conf | regressed"),
+    ]
+    ledger = tmp_path / "results.tsv"
+    lines = ["\t".join(loop_controller.FIELDS)]
+    for iter_id, decision, f1, bp, br, ec, s1, s5, u1, uf1, auroc, mae, lat, hyp in rows:
+        lines.append(
+            "\t".join(
+                [
+                    iter_id,
+                    "a" * 40,
+                    "2026-12-07T08:41:15+00:00",
+                    decision,
+                    str(f1),
+                    str(bp),
+                    str(br),
+                    str(ec),
+                    str(s1),
+                    str(s5),
+                    str(u1),
+                    str(uf1),
+                    str(auroc),
+                    str(mae),
+                    str(lat),
+                    digest,
+                    digest,
+                    digest,
+                    digest,
+                    digest,
+                    hyp,
+                ]
+            )
+        )
+    ledger.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    png_path = tmp_path / "progress.png"
+    readme_path = tmp_path / "README.md"
+    plot_progress.generate_progress(results_path=ledger, output_path=png_path, readme_path=readme_path)
+
+    png_bytes = png_path.read_bytes()
+    assert png_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+    assert len(png_bytes) > 1024
+
+    readme = readme_path.read_text(encoding="utf-8")
+    assert "![Autoresearch Progress](progress.png)" in readme
+    assert "`iter_000_v2_baseline`" in readme
+    assert "`iter_001_cand_a`" in readme
+    assert "`iter_002_cand_b`" in readme
+    assert "| baseline |" in readme
+    assert "| keep |" in readme
+    assert "| discard |" in readme
+    assert "Higher conf \\| regressed" in readme
+    assert "program.md" in readme
+    assert "loop_controller.py" in readme
+

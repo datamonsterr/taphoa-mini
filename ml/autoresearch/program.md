@@ -44,7 +44,8 @@ python ml/autoresearch/loop_controller.py --benchmark-root "$benchmark" verify-i
    python ml/autoresearch/loop_controller.py --benchmark-root "$benchmark" record \
      --iteration iter_001 --commit "$candidate" --metrics "$run/metrics.json" \
      --hypothesis 'Reduce synthetic edge halos to improve box recall'
-   git add ml/autoresearch/results.tsv
+   ml/.venv/bin/python ml/autoresearch/plot_progress.py
+   git add ml/autoresearch/results.tsv ml/autoresearch/progress.png ml/autoresearch/README.md
    git commit -m 'chore(ml): record autoresearch iteration 001'
    ```
 
