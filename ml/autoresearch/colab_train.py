@@ -61,6 +61,7 @@ def remote(params: dict) -> None:
     with tarfile.open("/content/code.tar.gz") as tar:
         tar.extractall(code, filter="data")
     stream(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv"])
+    print(f"cpus={os.cpu_count()}", flush=True)
     run = Path("/content/run")
     shutil.rmtree(run, ignore_errors=True)
     command = [
