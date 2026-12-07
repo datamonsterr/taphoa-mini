@@ -14,6 +14,9 @@ Supports three workflows:
      Colab-friendly incremental uploader for Wave 4B (#490+) experiments. Uploads
      ``.pt`` / LoRA adapters / ``.onnx`` / ``metrics.json`` to
      ``experiments/<run_id>/`` and updates ``experiments/index.json`` on the Hub.
+  4. ``--upload-autoresearch-benchmark``:
+     Publishes the locked benchmark and iter_003 ONNX pair to pinned paths in
+     the private dataset and model repositories, then records their revisions.
 
 Security:
   Uses ``huggingface_hub.HfApi()`` default authentication (``~/.cache/huggingface/token``
@@ -23,7 +26,9 @@ Security:
 from __future__ import annotations
 
 import argparse
+import csv
 import datetime as dt
+import hashlib
 import json
 import shutil
 import subprocess
@@ -32,7 +37,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from huggingface_hub import HfApi, hf_hub_download
+from huggingface_hub import CommitOperationAdd, HfApi, hf_hub_download
 from huggingface_hub.utils import EntryNotFoundError, HfHubHTTPError
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -40,6 +45,15 @@ DEFAULT_CACHE_ROOT = Path("/home/dat/.cache/taphoa-ml")
 DEFAULT_DATASET_REPO = "datamonsterr/taphoa-vn-100sku-dataset"
 DEFAULT_MODEL_REPO = "datamonsterr/taphoa-vn-recognition-models"
 DEFAULT_V1_DETECTOR_PT = Path("/tmp/taphoa_artifacts/best_detector.pt")
+DEFAULT_AUTORESEARCH_BENCHMARK = Path.home() / ".cache" / "taphoa-ml" / "autoresearch_benchmark"
+AUTORESEARCH_MODELS = {
+    "detector": "experiments/D1_v3_yolo11n_photoreal/D1_v3_yolo11n_photoreal.onnx",
+    "embedder": "experiments/E10_v3_siglip2_b16_224_photoreal/E10_v3_siglip2_b16_224_photoreal.onnx",
+}
+AUTORESEARCH_MODEL_PATHS = {
+    "detector": "autoresearch/iter_003/D1_v3_yolo11n_photoreal.onnx",
+    "embedder": "autoresearch/iter_003/E10_v3_siglip2_b16_224_photoreal.onnx",
+}
 
 
 def _utc_now_iso() -> str:
@@ -162,6 +176,15 @@ for meta in ("sku_splits.json", "build_summary.json", "catalog_100_vn_skus.json"
 ```
 
 _Last updated: {_utc_now_iso()}_
+
+<!-- autoresearch-benchmark:start -->
+## Locked autoresearch benchmark
+
+CI uses the immutable benchmark snapshot in `autoresearch/benchmark.tar.gz`. It contains
+`autoresearch_benchmark/` scene splits and the `references_100_v2/` seen/unseen galleries.
+The adjacent `autoresearch/benchmark_manifest.json` and `.sha256` lock the evaluation data.
+The SHA-256 file is checked before evaluation; private access requires an HF read token.
+<!-- autoresearch-benchmark:end -->
 """
 
 
@@ -412,6 +435,119 @@ def upload_dataset(
         print(f"[dataset] Cleaned temporary staging dir: {staging_root}")
 
 
+def upload_autoresearch_benchmark(
+    api: HfApi,
+    dataset_repo: str,
+    model_repo: str,
+    benchmark_root: Path,
+    private: bool = True,
+) -> dict[str, Any]:
+    """Publish the locked benchmark and iter_003 ONNX pair as pinned CI inputs."""
+    autoresearch = REPO_ROOT / "ml/autoresearch"
+    manifest = autoresearch / "benchmark_manifest.json"
+    lock = autoresearch / "benchmark_manifest.sha256"
+    gallery_root = benchmark_root.parent / "references_100_v2"
+    expected = lock.read_text(encoding="utf-8").split()[0]
+    actual = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    if actual != expected:
+        raise ValueError("benchmark_manifest.sha256 does not match benchmark_manifest.json")
+    if not benchmark_root.is_dir() or not gallery_root.is_dir():
+        raise FileNotFoundError(f"Benchmark or gallery missing: {benchmark_root}, {gallery_root}")
+    with (autoresearch / "results.tsv").open(encoding="utf-8", newline="") as ledger_file:
+        ledger_row = next(
+            (row for row in csv.DictReader(ledger_file, delimiter="\t") if row["iteration"] == "iter_003_postproc_pad0_rerank_bg45"),
+            None,
+        )
+    if ledger_row is None or ledger_row["benchmark_manifest_sha256"] != actual:
+        raise ValueError("iter_003 is missing or references a different benchmark manifest")
+
+    for repo_id, repo_type in ((dataset_repo, "dataset"), (model_repo, "model")):
+        api.create_repo(repo_id=repo_id, repo_type=repo_type, private=private, exist_ok=True)
+        info = api.repo_info(repo_id=repo_id, repo_type=repo_type, files_metadata=False)
+        if private and not info.private:
+            raise ValueError(f"Refusing to upload autoresearch artifacts to public repo {repo_id}")
+
+    staging = Path(tempfile.mkdtemp(prefix="taphoa_autoresearch_hf_"))
+    try:
+        archive = staging / "benchmark.tar.gz"
+        subprocess.run(
+            ["tar", "-chzf", str(archive), "-C", str(benchmark_root.parent), benchmark_root.name, gallery_root.name],
+            check=True,
+        )
+        (staging / "benchmark_manifest.json").write_bytes(manifest.read_bytes())
+        (staging / "benchmark_manifest.sha256").write_bytes(lock.read_bytes())
+        card_path = Path(hf_hub_download(repo_id=dataset_repo, filename="README.md", repo_type="dataset"))
+        card = card_path.read_text(encoding="utf-8")
+        section = (
+            "<!-- autoresearch-benchmark:start -->\n"
+            "## Locked autoresearch benchmark\n\n"
+            "CI uses the immutable benchmark snapshot in `autoresearch/benchmark.tar.gz`. It contains "
+            "`autoresearch_benchmark/` scene splits and the `references_100_v2/` seen/unseen galleries. "
+            "The adjacent `autoresearch/benchmark_manifest.json` and `.sha256` lock the evaluation data. "
+            "The SHA-256 file is checked before evaluation; private access requires an HF read token.\n"
+            "<!-- autoresearch-benchmark:end -->\n"
+        )
+        start, end = "<!-- autoresearch-benchmark:start -->", "<!-- autoresearch-benchmark:end -->"
+        if start in card and end in card:
+            card = card[:card.index(start)] + section.strip() + card[card.index(end) + len(end):]
+        else:
+            card = card.rstrip() + "\n\n" + section
+        card_file = staging / "README.md"
+        card_file.write_text(card, encoding="utf-8")
+        dataset_paths = {
+            "autoresearch/benchmark.tar.gz": archive,
+            "autoresearch/benchmark_manifest.json": staging / "benchmark_manifest.json",
+            "autoresearch/benchmark_manifest.sha256": staging / "benchmark_manifest.sha256",
+            "README.md": card_file,
+        }
+        dataset_commit = api.create_commit(
+            repo_id=dataset_repo,
+            repo_type="dataset",
+            operations=[CommitOperationAdd(path_in_repo=path, path_or_fileobj=str(src)) for path, src in dataset_paths.items()],
+            commit_message="Publish locked autoresearch benchmark snapshot",
+        )
+
+        model_ops = []
+        for name, source_path in AUTORESEARCH_MODELS.items():
+            source = hf_hub_download(repo_id=model_repo, filename=source_path, repo_type="model")
+            expected_digest = ledger_row[f"{name}_sha256"]
+            if hashlib.sha256(Path(source).read_bytes()).hexdigest() != expected_digest:
+                raise ValueError(f"HF source digest differs from locked ledger for {name}")
+            model_ops.append(CommitOperationAdd(path_in_repo=AUTORESEARCH_MODEL_PATHS[name], path_or_fileobj=source))
+        model_commit = api.create_commit(
+            repo_id=model_repo,
+            repo_type="model",
+            operations=model_ops,
+            commit_message="Pin iter_003 autoresearch ONNX models",
+        )
+        result = {
+            "schema_version": 1,
+            "updated_at": _utc_now_iso(),
+            "benchmark": {
+                "repo_id": dataset_repo,
+                "revision": dataset_commit.oid,
+                "archive_path": "autoresearch/benchmark.tar.gz",
+                "manifest_path": "autoresearch/benchmark_manifest.json",
+                "manifest_sha256_path": "autoresearch/benchmark_manifest.sha256",
+                "manifest_sha256": actual,
+            },
+            "models": {
+                "repo_id": model_repo,
+                "revision": model_commit.oid,
+                "detector_path": AUTORESEARCH_MODEL_PATHS["detector"],
+                "embedder_path": AUTORESEARCH_MODEL_PATHS["embedder"],
+            },
+        }
+        out = autoresearch / "hf_artifacts.json"
+        out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        print(f"[autoresearch] Dataset revision: {dataset_commit.oid}")
+        print(f"[autoresearch] Model revision: {model_commit.oid}")
+        print(f"[autoresearch] Wrote {out}")
+        return result
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
 def upload_v1_models(
     api: HfApi,
     repo_id: str,
@@ -588,6 +724,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--upload-dataset", action="store_true", help="Pack & upload final_dataset to HF dataset repo.")
     p.add_argument("--upload-v1-models", action="store_true", help="Upload V1 metrics, charts, index, and local weights.")
     p.add_argument("--upload-checkpoint", type=Path, default=None, help="Directory of a single run to upload.")
+    p.add_argument("--upload-autoresearch-benchmark", action="store_true", help="Upload the locked autoresearch benchmark and iter_003 models.")
+    p.add_argument("--autoresearch-benchmark-root", type=Path, default=DEFAULT_AUTORESEARCH_BENCHMARK)
     p.add_argument("--run-id", type=str, default=None, help="Experiment run ID (required with --upload-checkpoint).")
     p.add_argument("--track", type=str, default="embedder", choices=["detector", "embedder", "end_to_end"])
     p.add_argument("--wave", type=str, default="V2")
@@ -605,8 +743,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    if not (args.all or args.upload_dataset or args.upload_v1_models or args.upload_checkpoint):
-        print("Error: specify at least one of --all, --upload-dataset, --upload-v1-models, or --upload-checkpoint.", file=sys.stderr)
+    if not (args.all or args.upload_dataset or args.upload_v1_models or args.upload_checkpoint or args.upload_autoresearch_benchmark):
+        print("Error: specify at least one upload mode.", file=sys.stderr)
         return 2
 
     api = HfApi()
@@ -617,6 +755,14 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.all or args.upload_v1_models:
         upload_v1_models(api, args.model_repo, v1_detector_pt=args.v1_detector_pt, private=private, dry_run=args.dry_run)
+
+    if args.upload_autoresearch_benchmark:
+        if args.dry_run or args.public:
+            print("Error: autoresearch artifacts require an authenticated private upload.", file=sys.stderr)
+            return 2
+        upload_autoresearch_benchmark(
+            api, args.dataset_repo, args.model_repo, args.autoresearch_benchmark_root, private=True
+        )
 
     if args.upload_checkpoint:
         if not args.run_id:
