@@ -309,8 +309,7 @@ def effects(image: Image.Image, options: dict[str, Any], rng: random.Random) -> 
     return image, applied, quality
 
 
-def load_references(refs_dir: Path, manifest: Path, reuse_catalog_cutouts: bool = False) -> dict[str, list[tuple[Path, str]]]:
-    split = json.loads(manifest.read_text(encoding="utf-8"))
+def load_references(refs_dir: Path, split: dict[str, Any], reuse_catalog_cutouts: bool = False) -> dict[str, list[tuple[Path, str]]]:
     excluded = set(split["unseen_skus"])
     seen = set(split["seen_skus"]) if "seen_skus" in split else None
     index = json.loads((refs_dir / "references_index.json").read_text(encoding="utf-8"))
@@ -354,18 +353,26 @@ def choose_backgrounds(cfg: dict[str, Any], refs_dir: Path) -> tuple[list[Path],
 
 def generate(config_path: Path, seed: int, n_scenes: int, out_dir: Path,
              *, reuse_catalog_cutouts: bool = False) -> list[dict[str, Any]]:
+    cfg = yaml.safe_load(config_path.read_text(encoding="utf-8"))["synthesis"]
+    refs_dir = Path(cfg["references_dir"]).expanduser()
+    manifest = Path(cfg.get("split_manifest", REPO / "ml/autoresearch/benchmark_manifest.json")).expanduser()
+    split = json.loads(manifest.read_text(encoding="utf-8"))
+    return generate_scenes(cfg, seed, n_scenes, out_dir, refs_dir, split,
+                           reuse_catalog_cutouts=reuse_catalog_cutouts)
+
+
+def generate_scenes(cfg: dict[str, Any], seed: int, n_scenes: int, out_dir: Path,
+                    refs_dir: Path, split: dict[str, Any],
+                    *, reuse_catalog_cutouts: bool = False) -> list[dict[str, Any]]:
     if n_scenes < 1:
         raise ValueError("n_scenes must be positive")
-    cfg = yaml.safe_load(config_path.read_text(encoding="utf-8"))["synthesis"]
     rng = random.Random(seed)
     size = int(cfg.get("img_width", 800)), int(cfg.get("img_height", 600))
     minimum, maximum = int(cfg.get("min_items", 1)), int(cfg.get("max_items", 6))
     occlusion_limit = float(cfg.get("max_occlusion", .40))
     if not (1 <= minimum <= maximum <= 6 and 0 <= occlusion_limit <= .40 and min(size) >= 32):
         raise ValueError("Require 1–6 items, up to 40% occlusion, and image dimensions of at least 32 px")
-    refs_dir = Path(cfg["references_dir"]).expanduser()
-    manifest = Path(cfg.get("split_manifest", REPO / "ml/autoresearch/benchmark_manifest.json")).expanduser()
-    refs = load_references(refs_dir, manifest, reuse_catalog_cutouts)
+    refs = load_references(refs_dir, split, reuse_catalog_cutouts)
     sku_order = sorted(refs)
     catalog = json.loads((REPO / "ml/data/catalog_100_vn_skus.json").read_text(encoding="utf-8"))["skus"]
     packaging = {sku["id"]: sku["packaging"] for sku in catalog}
@@ -379,6 +386,7 @@ def generate(config_path: Path, seed: int, n_scenes: int, out_dir: Path,
         (out_dir / folder).mkdir(parents=True, exist_ok=True)
     matting = cfg.get("matting", {})
     cached: dict[Path, Image.Image] = {}
+    fitted_surfaces: dict[Path, Image.Image] = {}
     session = None
     records = []
     counts: list[int] = []
@@ -389,9 +397,14 @@ def generate(config_path: Path, seed: int, n_scenes: int, out_dir: Path,
         count = counts.pop()
         scene_rng = random.Random(rng.getrandbits(64))
         bg_path = scene_rng.choice(backgrounds)
-        with Image.open(bg_path) as src:
-            canvas = ImageOps.fit(ImageOps.exif_transpose(src).convert("RGB"), size,
-                                  method=Image.Resampling.LANCZOS).convert("RGBA")
+        if bg_path in fitted_surfaces:
+            canvas = fitted_surfaces[bg_path].copy()
+        else:
+            with Image.open(bg_path) as src:
+                canvas = ImageOps.fit(ImageOps.exif_transpose(src).convert("RGB"), size,
+                                      method=Image.Resampling.LANCZOS).convert("RGBA")
+            if procedural:
+                fitted_surfaces[bg_path] = canvas.copy()
         pixels_per_cm = min(size) / scene_rng.uniform(43, 56)
         pair = []
         if count >= 2 and lookalikes and scene_rng.random() < float(cfg.get("lookalike_prob", .35)):
