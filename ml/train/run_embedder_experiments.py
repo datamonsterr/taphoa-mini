@@ -109,20 +109,28 @@ class BrandFamilyPKSampler(Sampler[list[int]]):
         k_instances: int = 4,
         batches_per_epoch: int = 80,
         seed: int = 42,
+        reference_views: int = 0,
     ) -> None:
+        if not 0 <= reference_views < k_instances:
+            raise ValueError("reference_views must leave at least one scene view per SKU")
         self.rows = rows
         self.p = p_classes
         self.k = k_instances
         self.batches_per_epoch = batches_per_epoch
         self.rng = random.Random(seed)
+        self.reference_views = reference_views
 
         self.sku_to_indices: dict[str, list[int]] = defaultdict(list)
+        self.sku_to_references: dict[str, list[int]] = defaultdict(list)
+        self.sku_to_scenes: dict[str, list[int]] = defaultdict(list)
         self.sku_weight: dict[str, float] = {}
         self.group_to_skus: dict[str, list[str]] = defaultdict(list)
 
         for idx, r in enumerate(rows):
             sku = r["sku_id"]
             self.sku_to_indices[sku].append(idx)
+            by_source = self.sku_to_references if r.get("source") == "reference" else self.sku_to_scenes
+            by_source[sku].append(idx)
             self.sku_weight[sku] = max(self.sku_weight.get(sku, 0.0), float(r.get("weight", 0.3)))
 
         seen_group_sku: set[tuple[str, str]] = set()
@@ -186,7 +194,15 @@ class BrandFamilyPKSampler(Sampler[list[int]]):
             batch_indices: list[int] = []
             for sku in chosen_skus:
                 pool = self.sku_to_indices[sku]
-                if len(pool) >= self.k:
+                refs, scenes = self.sku_to_references[sku], self.sku_to_scenes[sku]
+                if self.reference_views and refs and scenes:
+                    selected = self.rng.sample(refs, k=min(self.reference_views, len(refs)))
+                    selected += self.rng.sample(scenes, k=min(self.k - len(selected), len(scenes)))
+                    remaining = [index for index in pool if index not in selected]
+                    selected += self.rng.sample(remaining, k=min(self.k - len(selected), len(remaining)))
+                    selected += self.rng.choices(pool, k=self.k - len(selected))
+                    batch_indices.extend(selected)
+                elif len(pool) >= self.k:
                     batch_indices.extend(self.rng.sample(pool, k=self.k))
                 else:
                     batch_indices.extend(self.rng.choices(pool, k=self.k))

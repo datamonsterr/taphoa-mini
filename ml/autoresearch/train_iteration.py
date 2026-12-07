@@ -451,37 +451,30 @@ def train_detector(
     return detector
 
 
-def train_embedder(
-    dataset: Path, rows: list[dict], work_dir: Path, config: dict, cuda: bool, seed: int
-) -> Path:
-    """E10 recipe: SigLIP2 + DoRA, last two blocks, EMA, cosine LR, photoreal augmentation."""
-    import math
+def build_embedder(config: dict, device):
+    from ml.train.run_v3_embedder import build_siglip2_v3_model
 
-    import torch
-    import torch.nn.functional as F
-    from pytorch_metric_learning import losses, miners
-    from torch.utils.data import DataLoader
+    backbone = config["backbone"]
+    if backbone == "convnext_tiny.fb_in22k_ft_in1k":
+        from ml.train.run_v2_embedder import ConvNeXtTinyGeMEmbedder
 
-    # run_v3_embedder puts ml/train on sys.path and re-exports its helpers.
-    from ml.train.run_v3_embedder import (
-        SIGLIP2_MEAN,
-        SIGLIP2_STD,
-        BrandFamilyPKSampler,
-        LabelSmoothedSubCenterArcFaceLoss,
-        ModelEMA,
-        Siglip2VisionWrapper,
-        V3PhotorealBridgeDataset,
-        build_siglip2_v3_model,
-        export_embedder_onnx_and_verify,
-        set_seed,
-    )
+        if config["side"] != 224:
+            raise ValueError("ConvNeXt-Tiny expects 224 px crops")
+        model = ConvNeXtTinyGeMEmbedder().to(device)
+        return model, [
+            {"params": model.backbone.parameters(), "lr": config["block_lr"]},
+            {"params": [*model.gem.parameters(), *model.head.parameters()], "lr": config["head_lr"]},
+        ], model.head[-1].out_features
 
-    if any(name in config["backbone"] for name in LEAKY_CHECKPOINTS):
-        raise AssertionError(f"Backbone was trained on evaluation families: {config['backbone']}")
-    set_seed(seed)
-    device = torch.device("cuda" if cuda else "cpu")
+    if any(name in backbone for name in LEAKY_CHECKPOINTS):
+        raise AssertionError(f"Backbone was trained on evaluation families: {backbone}")
+    if backbone not in {f"google/siglip2-base-patch16-{side}" for side in (224, 256, 384)}:
+        raise ValueError(f"Unsupported public embedder backbone: {backbone}")
+    side = int(backbone.rsplit("-", 1)[-1])
+    if config["side"] != side:
+        raise ValueError(f"{backbone} expects {side} px crops")
     model, param_groups, _ = build_siglip2_v3_model(
-        model_name=config["backbone"],
+        model_name=backbone,
         lora_r=config["lora_rank"],
         lora_alpha=config["lora_alpha"],
         unfreeze_last2=config["unfreeze_last2"],
@@ -490,6 +483,66 @@ def train_embedder(
         block_lr=config["block_lr"],
         device=device,
     )
+    return model, param_groups, model.vision_model.config.hidden_size
+
+
+def embedder_preprocessing(config: dict) -> dict:
+    from ml.train.common import IMAGENET_MEAN, IMAGENET_STD, SIGLIP2_MEAN, SIGLIP2_STD
+
+    imagenet = config.get("backbone") == "convnext_tiny.fb_in22k_ft_in1k"
+    return {
+        "embedder_size": config["side"],
+        "embedder_mean": list(IMAGENET_MEAN if imagenet else SIGLIP2_MEAN),
+        "embedder_std": list(IMAGENET_STD if imagenet else SIGLIP2_STD),
+        "embedder_letterbox": True,
+    }
+
+
+def export_iteration_embedder(model, rows, work_dir, config, dim):
+    from ml.train.run_v3_embedder import Siglip2VisionWrapper, export_embedder_onnx_and_verify
+
+    prep = embedder_preprocessing(config)
+    if isinstance(model, Siglip2VisionWrapper):
+        model = Siglip2VisionWrapper(model.vision_model.merge_and_unload())
+    parity_images = []
+    for row in rows[:16]:
+        with Image.open(row["_abs_path"]) as image:
+            parity_images.append(image.convert("RGB"))
+    output = work_dir / "embedder.onnx"
+    parity = export_embedder_onnx_and_verify(
+        model, output, parity_images, prep["embedder_size"],
+        tuple(prep["embedder_mean"]), tuple(prep["embedder_std"]), prep["embedder_letterbox"],
+        expected_dim=dim,
+    )
+    (work_dir / "onnx_parity.json").write_text(json.dumps(parity, indent=2) + "\n")
+    if not parity["parity_gate_passed"]:
+        raise RuntimeError(f"Embedder ONNX parity failed: {parity}")
+    (work_dir / "embedding_config.json").write_text(json.dumps(prep, indent=2) + "\n")
+    return output
+
+
+def train_embedder(
+    dataset: Path, rows: list[dict], work_dir: Path, config: dict, cuda: bool, seed: int
+) -> Path:
+    """Train a public backbone with Sub-Center ArcFace and optional pair loss."""
+    import math
+
+    import torch
+    import torch.nn.functional as F
+    from pytorch_metric_learning import losses, miners
+    from torch.utils.data import DataLoader
+
+    from ml.train.run_v3_embedder import (
+        BrandFamilyPKSampler,
+        LabelSmoothedSubCenterArcFaceLoss,
+        ModelEMA,
+        V3PhotorealBridgeDataset,
+        set_seed,
+    )
+
+    set_seed(seed)
+    device = torch.device("cuda" if cuda else "cpu")
+    model, param_groups, dim = build_embedder(config, device)
     ema = ModelEMA(model, decay=config["ema_decay"])
 
     sku_to_label = {
@@ -500,14 +553,18 @@ def train_embedder(
             "Metric learning requires crop samples for at least two seen SKUs"
         )
     rows = [row | {"_abs_path": str(dataset / row["rel_path"])} for row in rows]
-    side = config["side"]
-    images = V3PhotorealBridgeDataset(rows, sku_to_label, side, SIGLIP2_MEAN, SIGLIP2_STD)
+    prep = embedder_preprocessing(config)
+    images = V3PhotorealBridgeDataset(
+        rows, sku_to_label, prep["embedder_size"], tuple(prep["embedder_mean"]),
+        tuple(prep["embedder_std"]), prep["embedder_letterbox"],
+    )
     sampler = BrandFamilyPKSampler(
         rows,
         p_classes=min(config["classes_per_batch"], len(sku_to_label)),
         k_instances=config["instances_per_class"],
         batches_per_epoch=config["batches_per_epoch"],
         seed=seed,
+        reference_views=config.get("reference_views", 0),
     )
     batches = DataLoader(
         images,
@@ -517,13 +574,15 @@ def train_embedder(
         persistent_workers=config["workers"] > 0,
     )
 
-    dim = 768
     arcface = LabelSmoothedSubCenterArcFaceLoss(
         len(sku_to_label), dim, sub_centers=3, margin_deg=20.0, scale=32.0,
         label_smoothing=config["label_smoothing"],
     ).to(device)
     ms_loss = losses.MultiSimilarityLoss(alpha=2.0, beta=50.0, base=0.5).to(device)
     ms_miner = miners.MultiSimilarityMiner(epsilon=0.15)
+    ms_weight = config.get("multi_similarity_weight", 0.0)
+    supcon_weight = config.get("supcon_weight", 0.0)
+    supcon = losses.SupConLoss(temperature=0.1).to(device)
     optimizer = torch.optim.AdamW(
         [*param_groups, {"params": arcface.parameters(), "lr": 1e-3}], weight_decay=1e-2
     )
@@ -550,11 +609,15 @@ def train_embedder(
             labels = labels.to(device, non_blocking=cuda)
             optimizer.zero_grad(set_to_none=True)
             with torch.amp.autocast("cuda", enabled=cuda, dtype=amp_type):
-                embeddings = F.normalize(model(pixels).float(), dim=-1)
-                loss = arcface(embeddings, labels)
-                loss = loss + config["multi_similarity_weight"] * ms_loss(
+                features = model(pixels)
+            embeddings = F.normalize(features.float(), dim=-1)
+            loss = arcface(embeddings, labels)
+            if ms_weight:
+                loss = loss + ms_weight * ms_loss(
                     embeddings, labels, ms_miner(embeddings, labels)
                 )
+            if supcon_weight:
+                loss = loss + supcon_weight * supcon(embeddings, labels)
             scaler.scale(loss).backward()
             scaler.unscale_(optimizer)
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -569,20 +632,7 @@ def train_embedder(
         )
 
     ema.copy_to(model)
-    model.eval()
-    merged = Siglip2VisionWrapper(model.vision_model.merge_and_unload()).eval()
-    parity_images = []
-    for row in rows[:16]:
-        with Image.open(row["_abs_path"]) as image:
-            parity_images.append(image.convert("RGB"))
-    output = work_dir / "embedder.onnx"
-    parity = export_embedder_onnx_and_verify(
-        merged, output, parity_images, side, SIGLIP2_MEAN, SIGLIP2_STD, True,
-        expected_dim=dim,
-    )
-    if not parity["parity_gate_passed"]:
-        raise RuntimeError(f"Embedder ONNX parity failed: {parity}")
-    return output
+    return export_iteration_embedder(model.eval(), rows, work_dir, config, dim)
 
 
 def shrink_for_smoke(config: dict) -> None:
@@ -717,8 +767,9 @@ def main() -> int:
         "--output",
         str(work_dir / "metrics.json"),
     ]
-    if args.inference_config:
-        command.extend(["--config", str(args.inference_config)])
+    inference_config = args.inference_config or (work_dir / "embedding_config.json" if train_emb else None)
+    if inference_config:
+        command.extend(["--config", str(inference_config)])
     return subprocess.run(command, check=False).returncode
 
 

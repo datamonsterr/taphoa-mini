@@ -25,6 +25,7 @@ from ml.autoresearch import eval_harness as eh
 
 PAD = 0.0
 MIN_CONF = 0.10
+NMS_IOUS = (0.45, 0.55, 0.65)
 
 
 def detect_all(session, image, cfg):
@@ -36,15 +37,21 @@ def detect_all(session, image, cfg):
     tensor = np.ascontiguousarray(np.asarray(boxed, dtype=np.float32).transpose(2, 0, 1)[None] / 255)
     result = session.run(None, {name: tensor})[0]
     rows = np.asarray(result[0] if result.ndim == 3 and result.shape[0] == 1 else result)
-    if rows.shape[1] != 5:
+    columns = 5 if cfg["detector_format"] == "raw_xywh" else 6
+    if rows.ndim != 2 or columns not in rows.shape:
+        raise ValueError(f"Unexpected {cfg['detector_format']} ONNX output shape: {result.shape}")
+    if rows.shape[1] != columns:
         rows = rows.T
     rows = rows[np.isfinite(rows).all(axis=1) & (rows[:, 4] >= MIN_CONF)]
-    centers, half = rows[:, :2], rows[:, 2:4] / 2
-    boxes = (np.column_stack((centers - half, centers + half)) - [xoff, yoff, xoff, yoff]) / scale
+    boxes = rows[:, :4].astype(np.float64, copy=True)
+    if cfg["detector_format"] == "raw_xywh":
+        centers, half = boxes[:, :2], boxes[:, 2:] / 2
+        boxes = np.column_stack((centers - half, centers + half))
+    boxes = (boxes - [xoff, yoff, xoff, yoff]) / scale
     boxes = np.clip(boxes, 0, [image.width, image.height, image.width, image.height])
     valid = ((boxes[:, 2:] - boxes[:, :2]) >= cfg["min_box_side"]).all(axis=1)
     order = np.flatnonzero(valid)
-    order = order[np.argsort(-rows[order, 4], kind="stable")][:300]
+    order = order[np.argsort(-rows[order, 4], kind="stable")]
     return boxes[order], rows[order, 4]
 
 
@@ -58,14 +65,14 @@ def nms(boxes, scores, conf, iou, limit):
     return kept
 
 
-def build_cache(args):
+def build_cache(args, cfg):
     import onnxruntime as ort
 
     manifest = eh.verify_integrity(eh.MANIFEST, args.benchmark_root)
     rows = eh.load_split(args.benchmark_root, manifest, "val_dev")
-    cfg = eh.load_config(None) | {"crop_pads": [PAD]}
     options = ort.SessionOptions()
     options.intra_op_num_threads = cfg["cpu_threads"]
+    options.inter_op_num_threads = 1
     detector = ort.InferenceSession(str(args.detector), options, providers=["CPUExecutionProvider"])
     embedder = ort.InferenceSession(str(args.embedder), options, providers=["CPUExecutionProvider"])
     refs, _ = eh._enroll(embedder, args.gallery, manifest["seen_skus"], cfg)
@@ -73,7 +80,16 @@ def build_cache(args):
     for row in rows:
         image = eh.read_scene(args.benchmark_root, row)
         boxes, scores = detect_all(detector, image, cfg)
-        vectors = eh._embed_boxes(embedder, image, boxes, cfg)[0] if len(boxes) else np.zeros((0, 768))
+        # For a fixed IoU, increasing confidence can only drop a suffix of
+        # the NMS results. Embed the union of boxes the sweep can ever retain.
+        min_conf = 0.15 if args.joint else 0.20
+        ious = (*NMS_IOUS, cfg["detector_nms_iou"]) if args.joint else NMS_IOUS
+        kept = sorted({
+            index for iou in ious
+            for index in nms(boxes, scores, min_conf, iou, cfg["max_detections"])
+        })
+        boxes, scores = boxes[kept], scores[kept]
+        vectors = eh._embed_boxes(embedder, image, boxes, cfg)[0] if kept else None
         scenes.append({"items": row["items"], "boxes": boxes, "scores": scores, "vectors": vectors})
     return refs, scenes
 
@@ -111,14 +127,14 @@ def main() -> int:
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
 
-    refs, scenes = build_cache(args)
     base = eh.load_config(args.base_config) | {"crop_pads": [PAD]}
+    refs, scenes = build_cache(args, base)
     results = []
     grid = itertools.product(
         (0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50),
-        (0.45, 0.55, 0.65),
-        (None, 0.30, 0.35, 0.40, 0.45, 0.50),
-        ((0, 0.0), (5, 0.5), (100, 1.0), (100, 0.7), (100, 0.5)),
+        NMS_IOUS,
+        (None, 0.30, 0.35, 0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90),
+        ((0, 0.0), (5, 0.25), (5, 0.5), (5, 0.75), (100, 1.0), (100, 0.7), (100, 0.5)),
     )
     for conf, iou, background, (top_k, weight) in grid:
         cfg = base | {"detector_conf": conf, "detector_nms_iou": iou, "background_threshold": background,
