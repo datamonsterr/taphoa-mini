@@ -49,7 +49,9 @@ def plot_progress(rows: list[dict[str, str]], output_path: Path) -> None:
     running_best: list[float] = []
     prev_best_at: list[float | None] = []
     best = -1.0
-    for score in val_f1s:
+    for score, decision in zip(val_f1s, decisions):
+        if decision == "baseline":  # A rebaseline restarts the staircase.
+            best = -1.0
         prev_best_at.append(best if best >= 0.0 else None)
         if score > best:
             best = score
@@ -112,6 +114,11 @@ def plot_progress(rows: list[dict[str, str]], output_path: Path) -> None:
         alpha=0.08,
         zorder=1,
     )
+
+    for index in [i for i, d in enumerate(decisions) if d == "baseline"][1:]:
+        ax.axvline(index - 0.5, color="#475569", linestyle="-.", linewidth=1.0, zorder=2)
+        ax.text(index - 0.45, 0.02, "leakage-free rebaseline", rotation=90, fontsize=7,
+                color="#475569", transform=ax.get_xaxis_transform(), va="bottom")
 
     # Scatter markers for keep/baseline vs discard
     keep_x = [i for i, d in enumerate(decisions) if d in {"baseline", "keep"}]

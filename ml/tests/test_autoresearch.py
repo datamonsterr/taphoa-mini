@@ -218,3 +218,28 @@ def test_plot_progress_generates_png_and_readme_from_ledger(tmp_path):
     assert "program.md" in readme
     assert "loop_controller.py" in readme
 
+
+
+def test_training_rejects_evaluation_families_and_leaky_checkpoints():
+    from ml.autoresearch import train_iteration
+
+    manifest = json.loads(eval_harness.MANIFEST.read_text(encoding="utf-8"))
+    train_iteration.assert_no_eval_leakage(manifest, manifest["splits"]["photoreal_train"]["family_ids"])
+    for split in train_iteration.HELD_OUT_SPLITS:
+        family = manifest["splits"][split]["family_ids"][0]
+        with pytest.raises(AssertionError, match=family):
+            train_iteration.assert_no_eval_leakage(manifest, ["banana_002", family])
+    with pytest.raises(AssertionError):
+        train_iteration.resolve_weights("hf:experiments/D1_v3_yolo11n_photoreal/best.pt")
+    assert train_iteration.resolve_weights("yolo11n.pt") == "yolo11n.pt"
+
+
+def test_rebaseline_restarts_best_and_plateau_tracking():
+    def row(decision, f1):
+        return {"decision": decision, "val_end_to_end_f1": str(f1), "iteration": f"i{f1}"}
+
+    rows = [row("baseline", 0.2), row("keep", 0.6), row("discard", 0.5)]
+    assert loop_controller.status_for(rows)["best_f1"] == 0.6
+    rebased = loop_controller.status_for([*rows, row("baseline", 0.45), row("keep", 0.5)])
+    assert rebased["best_f1"] == 0.5 and rebased["non_improving"] == 0
+    assert rebased["iterations"] == 2 and rebased["best_iteration"] == "i0.5"

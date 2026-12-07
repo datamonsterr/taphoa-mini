@@ -82,6 +82,9 @@ def read_rows(ledger: TextIO) -> list[dict]:
 
 
 def status_for(rows: list[dict]) -> dict:
+    # A later baseline row (record --rebaseline) restarts best-F1 and plateau tracking.
+    starts = [i for i, row in enumerate(rows) if row["decision"] == "baseline"]
+    rows = rows[starts[-1]:] if starts else rows
     status = loop_status(float(row["val_end_to_end_f1"]) for row in rows)
     winner = max(rows, key=lambda row: float(row["val_end_to_end_f1"]), default=None)
     return status | {"best_iteration": winner["iteration"] if winner else None}
@@ -135,7 +138,7 @@ def record(ledger: TextIO, rows: list[dict], args: argparse.Namespace, benchmark
         ["git", "rev-parse", "--verify", "--end-of-options", f"{args.commit}^{{commit}}"],
         cwd=Path(__file__).resolve().parent, text=True,
     ).strip()
-    if not rows:
+    if not rows or args.rebaseline:
         decision = "baseline"
     else:
         decision = "keep" if values["val_end_to_end_f1"] > status["best_f1"] else "discard"
@@ -164,6 +167,10 @@ def main() -> int:
     record_parser.add_argument("--metrics", type=Path, required=True)
     record_parser.add_argument("--hypothesis", required=True)
     record_parser.add_argument("--commit", default="HEAD")
+    record_parser.add_argument(
+        "--rebaseline", action="store_true",
+        help="Record as a new baseline; later decisions compare only against rows from here on",
+    )
     commands.add_parser("status")
     commands.add_parser("check-stop", help="exit 0 to stop, 1 to continue, 2 on error")
     commands.add_parser("verify-integrity")
