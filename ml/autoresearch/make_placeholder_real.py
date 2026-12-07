@@ -1,0 +1,146 @@
+"""Build a tiny PLACEHOLDER real-photo set so real_eval.py runs end to end.
+
+These are Gemini-era benchmark scenes and catalog reference photos, NOT real phone photos.
+The manifest sets "placeholder": true; real_eval.py prints a warning and loop_controller.py
+refuses to record placeholder reports without --allow-placeholder. Replace the output with
+the owner's capture (ml/autoresearch/CAPTURE_PROTOCOL.md) before any real decision.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import random
+import shutil
+from pathlib import Path
+
+from PIL import Image, ImageOps
+
+if __package__ in {None, ""}:
+    import eval_harness as eh
+    import real_eval as rt
+else:
+    from . import eval_harness as eh
+    from . import real_eval as rt
+
+REPO = Path(__file__).resolve().parents[2]
+DEFAULT_OUT = Path.home() / ".cache" / "taphoa-ml" / "real_placeholder"
+PHONES = ("placeholder-phone-a", "placeholder-phone-b")
+LIGHTING = ("daylight", "fluorescent", "warm-led")
+
+
+def split_sessions(sessions: list[str], dev_fraction: float = 0.3, seed: int = 0) -> tuple[list[str], list[str]]:
+    """Assign whole capture sessions (days) to real_dev / real_test, never single scenes."""
+    ordered = sorted(set(sessions))
+    random.Random(seed).shuffle(ordered)
+    n_dev = min(len(ordered) - 1, max(1, round(len(ordered) * dev_fraction)))
+    return sorted(ordered[:n_dev]), sorted(ordered[n_dev:])
+
+
+def _ref_views(raw_paths: list[Path]) -> dict[str, Image.Image]:
+    base = []
+    for path in raw_paths[:3]:
+        with Image.open(path) as image:
+            base.append(image.convert("RGB"))
+    white = (255, 255, 255)
+    return {
+        "front": base[0],
+        "back": base[1] if len(base) > 1 else ImageOps.mirror(base[0]),
+        "angle45": base[2] if len(base) > 2 else base[0].rotate(15, expand=True, fillcolor=white),
+        "tilted": base[0].rotate(90, expand=True, fillcolor=white),
+    }
+
+
+def build(
+    benchmark_root: Path, references: Path, catalog: Path, out: Path, *,
+    scenes: int = 30, sessions: int = 10, unseen_share: float = 0.25, seed: int = 0,
+) -> dict:
+    manifest = eh.verify_integrity(eh.MANIFEST, benchmark_root)
+    seen, unseen = manifest["seen_skus"], manifest["unseen_skus"]
+    rng = random.Random(seed)
+    val_dev = eh.load_split(benchmark_root, manifest, "val_dev")
+    index_test = eh.load_split(benchmark_root, manifest, "unseen_index_test")
+    n_unseen = round(scenes * unseen_share)
+    picked = rng.sample(index_test, n_unseen) + rng.sample(val_dev, scenes - n_unseen)
+    rng.shuffle(picked)
+
+    if out.exists():
+        shutil.rmtree(out)
+    session_ids = [f"PLACEHOLDER-s{i:02d}" for i in range(sessions)]
+    rows = []
+    for number, source in enumerate(picked):
+        slot = number % sessions
+        src = eh._relative_path(benchmark_root, source["image_path"])
+        rel = Path("scenes") / session_ids[slot] / f"{source['scene_id']}{src.suffix}"
+        (out / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, out / rel)
+        rows.append({
+            "scene_id": f"ph_{source['scene_id']}", "session_id": session_ids[slot],
+            "phone": PHONES[slot % len(PHONES)], "lighting": LIGHTING[slot % len(LIGHTING)],
+            "image_path": rel.as_posix(), "image_sha256": eh.sha256_file(out / rel),
+            "items": [{"sku_id": item["sku_id"], "bbox": item["bbox"]} for item in source["items"]],
+            "placeholder_source": source["scene_id"],
+        })
+    dev_sessions, _ = split_sessions(session_ids, 0.3, seed)
+
+    index = json.loads((references / "references_index.json").read_text(encoding="utf-8"))
+    raws: dict[str, list[Path]] = {}
+    for ref in index["references"]:
+        path = eh._relative_path(references, ref["raw_path"])
+        if path.is_file():
+            raws.setdefault(ref["sku_id"], []).append(path)
+    refs = []
+    for sku in sorted({*seen, *unseen}):
+        if sku not in raws:
+            raise ValueError(f"No reference photo for {sku} in {references}")
+        for view, image in _ref_views(sorted(raws[sku])).items():
+            rel = Path("refs") / sku / f"{view}.jpg"
+            (out / rel).parent.mkdir(parents=True, exist_ok=True)
+            image.save(out / rel, quality=92)
+            refs.append({
+                "sku_id": sku, "view": view, "session_id": "PLACEHOLDER-ref",
+                "image_path": rel.as_posix(), "image_sha256": eh.sha256_file(out / rel),
+            })
+
+    groups: dict[str, list[str]] = {}
+    for sku in json.loads(catalog.read_text(encoding="utf-8"))["skus"]:
+        if sku.get("lookalike_group") and sku["id"] in {*seen, *unseen}:
+            groups.setdefault(sku["lookalike_group"], []).append(sku["id"])
+    (out / "PLACEHOLDER_README.txt").write_text(
+        "PLACEHOLDER: Gemini-era benchmark scenes and catalog photos, not real phone photos.\n"
+        "Generated by ml/autoresearch/make_placeholder_real.py. Do not report these numbers.\n",
+        encoding="utf-8",
+    )
+    return rt.write_manifest(
+        out, out / "real_manifest.json",
+        scenes={
+            "real_dev": [row for row in rows if row["session_id"] in dev_sessions],
+            "real_test": [row for row in rows if row["session_id"] not in dev_sessions],
+        },
+        refs=refs, seen=seen, unseen=unseen, placeholder=True,
+        lookalike_groups={name: sorted(skus) for name, skus in sorted(groups.items()) if len(skus) > 1},
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--benchmark-root", type=Path, default=eh.BENCHMARK_ROOT)
+    parser.add_argument("--references", type=Path, default=eh.REFERENCES)
+    parser.add_argument("--catalog", type=Path, default=REPO / "ml" / "data" / "catalog_100_vn_skus.json")
+    parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    parser.add_argument("--scenes", type=int, default=30)
+    parser.add_argument("--sessions", type=int, default=10)
+    parser.add_argument("--seed", type=int, default=0)
+    args = parser.parse_args(argv)
+    manifest = build(
+        args.benchmark_root, args.references, args.catalog, args.out,
+        scenes=args.scenes, sessions=args.sessions, seed=args.seed,
+    )
+    print(json.dumps({name: {k: v for k, v in meta.items() if k != "sessions"}
+                      for name, meta in manifest["splits"].items()}, indent=2))
+    print(f"PLACEHOLDER manifest: {args.out / 'real_manifest.json'}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

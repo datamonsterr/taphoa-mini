@@ -80,3 +80,21 @@ python ml/autoresearch/eval_harness.py --benchmark-root "$benchmark" \
 Once the accuracy phase stops, freeze the winning model pair, inference config, and gallery. Profile detector and five-crop embedder latency with CPU ONNX Runtime and the target hardware. Use `val_dev` for latency/accuracy trade-offs and preserve the sealed test record.
 
 Hand off the selected ONNX detector and embedder, input normalization and letterboxing, gallery embeddings, conf/NMS and cosine thresholds, and parity fixtures to native Rust `taphoa-infer`. Compare box coordinates, ranked SKUs, and output parity against ONNX Runtime before changing production inference.
+
+## Real-photo mode (ADR 0013)
+
+When `ml/autoresearch/real_manifest.json` lands, the loop switches to training on synthetic data and evaluating on real phone photos. The rules are in [ADR 0013](../../docs/adr/0013-synthetic-train-real-photo-eval.md), and the capture format is in [CAPTURE_PROTOCOL.md](CAPTURE_PROTOCOL.md). Treat `real_eval.py`, `real_manifest.json`, `real_manifest.sha256`, `real_test_unlocks.jsonl`, and the real-photo split files as immutable, alongside `eval_harness.py`. Gemini-era scores in `results.tsv` and `archive/results_gemini_benchmark_era.tsv` are not comparable to `results_real.tsv`.
+
+```bash
+real="$HOME/.cache/taphoa-ml/real_benchmark"
+python ml/autoresearch/real_eval.py --real-root "$real" \
+  --detector "$run/detector.onnx" --embedder "$run/embedder.onnx" --config "$config" \
+  --hide-unseen --compare-to "$best_run/metrics.json" --output "$run/metrics.json"
+python ml/autoresearch/loop_controller.py --mode real --benchmark-root "$real" record \
+  --iteration real_001 --commit "$candidate" --metrics "$run/metrics.json" --hypothesis '...'
+python ml/autoresearch/loop_controller.py --mode real --benchmark-root "$real" check-stop
+```
+
+The controller keeps a candidate only when the paired per-scene bootstrap ΔF1 95% CI lower bound on `real_dev_seen_f1` is above 0. Otherwise it records `tie` or `discard`, and both count toward the five-trial plateau. Always pass `--hide-unseen` while tuning. Unseen-SKU metrics go to `metrics.unseen.json` for reporting only. Score `real_test` once, after the stopping rule fires: add `--unlock-test --unlock-reason 'final: <iteration>'`, then commit the appended `real_test_unlocks.jsonl` line.
+
+Before the photos arrive, `python ml/autoresearch/make_placeholder_real.py` builds a tiny PLACEHOLDER set in `~/.cache/taphoa-ml/real_placeholder` from Gemini-era scenes. Run it after any change to `real_eval.py`, because the manifest locks the harness SHA. Use it only to exercise the code. Its manifest is marked `placeholder: true`, and the controller refuses it unless you pass `--allow-placeholder`.
