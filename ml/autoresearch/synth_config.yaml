@@ -1,0 +1,36 @@
+seed: 42
+
+synthesis:
+  # Count the mix separately for detector scenes and embedder crops.
+  photoreal_fraction: 0.125
+  min_items: 1
+  max_items: 5
+  img_width: 800
+  img_height: 600
+  max_iou: 0.25
+  lookalike_prob: 0.35
+  crop_padding: 0.08
+  synthetic_validation_scenes: 24
+  # Optional product-free tabletop photos. Defaults to procedural backgrounds.
+  background_dir: null
+
+detector:
+  model: yolo11s.pt
+  epochs: 8
+  imgsz: 640
+  batch: 16
+  workers: 2
+
+embedder:
+  backbone: google/siglip2-base-patch16-224
+  side: 224
+  epochs: 8
+  batches_per_epoch: 60
+  classes_per_batch: 16
+  instances_per_class: 4
+  workers: 2
+  lora_rank: 16
+  lora_alpha: 32
+  use_dora: true
+  learning_rate: 0.0002
+  multi_similarity_weight: 0.5

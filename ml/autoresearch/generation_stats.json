@@ -1,0 +1,1731 @@
+{
+  "batch_50pct_usd": 1.742357375,
+  "batch_job_name": "batches/fv4fp2elw00scy3b0e8lycl02l6n47ydqyz8",
+  "batch_rates_usd_per_million": {
+    "input": 0.125,
+    "output_image": 15.0,
+    "output_text_and_thinking": 0.75
+  },
+  "batch_status": "JOB_STATE_SUCCEEDED",
+  "downloaded_scene_count": 100,
+  "missing_scene_ids": [],
+  "model": "gemini-3.1-flash-lite-image",
+  "pricing_source": "https://ai.google.dev/gemini-api/docs/pricing",
+  "requested_scene_count": 100,
+  "responses": {
+    "lite_001": {
+      "image_sha256": "af0dbc0ed75c5830f5302920aa238871a28c3f9fe5e771728812393ba8cce599",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1512,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1625,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 505
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3137
+      }
+    },
+    "lite_002": {
+      "image_sha256": "e1b6c2cfe0f352e088887b4b883b461e88a443ed277911a135ee28777cc823fd",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1460,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1624,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 504
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3084
+      }
+    },
+    "lite_003": {
+      "image_sha256": "07c23a6f59f5c66b7806d0143ea1c56b797e8d42fce4a99b3cdf926e291c030c",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1545,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1651,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 531
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3196
+      }
+    },
+    "lite_004": {
+      "image_sha256": "990d6f0731e07b6d780e4f872ddd019adcb3847c79cb95c98d2d7dfcdba32a82",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1492,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1665,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 545
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3157
+      }
+    },
+    "lite_005": {
+      "image_sha256": "dd91e6579df9f13309398364f8871a9a486f8a5f23c1c3e36691971b7e2336db",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1521,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1626,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 506
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3147
+      }
+    },
+    "lite_006": {
+      "image_sha256": "dca11a703fb15252d0d68cca13d02b78ad7754c5d67eb1c16c52932c55ba9f3b",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1481,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1613,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 493
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3094
+      }
+    },
+    "lite_007": {
+      "image_sha256": "35837291a8cc8b863cc51b85ec2a232e7a3a030379a70cde89a61551cb7ef503",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1473,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1651,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 531
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3124
+      }
+    },
+    "lite_008": {
+      "image_sha256": "a82c598a04d4f56b8856e4a96a5aa355c33221acb3016a9b49a432f0ba5e579d",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1478,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1613,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 493
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3091
+      }
+    },
+    "lite_009": {
+      "image_sha256": "e3d1bdb905420f2ab30e06bca9e10f2928d99ee788184bcda4dcbf5aea877140",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1501,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1657,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 537
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3158
+      }
+    },
+    "lite_010": {
+      "image_sha256": "ed2bc2be98ba3935bfc48a9a0322cc5ee7706363df8a005f81c69bd51fffd28d",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1537,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1603,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 483
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3140
+      }
+    },
+    "lite_011": {
+      "image_sha256": "6d81441caeb37b52a3fa6a19f1c5df2a80eb278e631c74aceca649371bc43804",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1502,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1649,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 529
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3151
+      }
+    },
+    "lite_012": {
+      "image_sha256": "03243a7224d4d76679ec5686e37cce85825d36c361af92476690f1cff95e4e76",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1470,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1617,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 497
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3087
+      }
+    },
+    "lite_013": {
+      "image_sha256": "99942b19dce8da8ce4b26c5bde1d5799c2ab71f460d318aa1e626ef452fda8cb",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1472,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1610,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 490
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3082
+      }
+    },
+    "lite_014": {
+      "image_sha256": "ae7b5b50191b33039c2fc15d1058cbc3308fcd1591ee11eaaa8e6fc7132ec8a3",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1529,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1617,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 497
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3146
+      }
+    },
+    "lite_015": {
+      "image_sha256": "93198e589fcc8518b98a8f4d162233bbb3b3a8b301aa410c13e35b3e0f6c04a6",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1530,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1662,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 542
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3192
+      }
+    },
+    "lite_016": {
+      "image_sha256": "d23658cd612614613fb29202f9cd8a1c15656c443b48229a774907c62f387e2d",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1494,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1628,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 508
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3122
+      }
+    },
+    "lite_017": {
+      "image_sha256": "80388e54bdf773f82ed3557c4e83c957c18e92eee33e9ca9ac632ef98f13df48",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1474,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1615,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 495
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3089
+      }
+    },
+    "lite_018": {
+      "image_sha256": "e47a7aaa9b496511beefead01ed8e99c72e580955fbed41e971a78dc06cab230",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1540,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1617,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 497
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3157
+      }
+    },
+    "lite_019": {
+      "image_sha256": "68cf9bfb926740251f0af0caf0e58eff0c21a59c7bd668a6a28f165accab798b",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1463,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1612,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 492
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3075
+      }
+    },
+    "lite_020": {
+      "image_sha256": "c37ecb38d851ec0b39deac2f8a98dfd69efdd02703e7d4e4f96ef9df83a0b01a",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1518,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1610,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 490
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3128
+      }
+    },
+    "lite_021": {
+      "image_sha256": "ae43eead51dea16145c4d0f63ddc5aa7e2f03204e2f7ff65c060c1d65db13547",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1533,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1724,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 604
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3257
+      }
+    },
+    "lite_022": {
+      "image_sha256": "0d3b888311f73bf8cabe5e98edc5db884fd7833d262572a9013b08c643033c6e",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1669,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1734,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 614
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3403
+      }
+    },
+    "lite_023": {
+      "image_sha256": "65f7d8e77e3e41127bee0171060d65e39c333685b44e7c9697e0ce78c31fc722",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1628,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1728,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 608
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3356
+      }
+    },
+    "lite_024": {
+      "image_sha256": "ff06eb42aac993e849ec4f15336a9272e3bfb561493b19e910f6e52cbf10424d",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1656,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1729,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 609
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3385
+      }
+    },
+    "lite_025": {
+      "image_sha256": "b6e3a8ed852138df6862c489506de55b5d65dfc2ea1dfda985531002e701c3fb",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1656,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1725,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 605
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3381
+      }
+    },
+    "lite_026": {
+      "image_sha256": "b1d7b234aaf95cba06ed688e3bb2418ef99f77e6ec0c9cb9aa8a691931edfef7",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1623,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1772,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 652
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3395
+      }
+    },
+    "lite_027": {
+      "image_sha256": "115ab6679cb328be9851e89ae65df27edb94c376efd9f9d1b73b4bcba6836e21",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1607,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1722,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 602
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3329
+      }
+    },
+    "lite_028": {
+      "image_sha256": "a27bc4ec04d2a4573e3ffd0cb9267fc2a2fe75878b5e1b82c7bfb552da2d1368",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1646,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1804,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 684
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3450
+      }
+    },
+    "lite_029": {
+      "image_sha256": "968688520c32af17156965c03631c069cabbed7ac09c8c764f8860be5b5e033f",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1663,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1788,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 668
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3451
+      }
+    },
+    "lite_030": {
+      "image_sha256": "f6c690a0f4fa786cc7a94c3a4cf84dde323c721021b6dd77fb5dcf0ee306b8d9",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1631,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1735,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 615
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3366
+      }
+    },
+    "lite_031": {
+      "image_sha256": "6c8357fb3f4e684d92c58a018ae93757092ee086d0a9479265d0e5438f441474",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1662,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1733,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 613
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3395
+      }
+    },
+    "lite_032": {
+      "image_sha256": "c602a1eb8677eecbaf148b1d7eb364fb328e12636944d1d3fb5ff55cbfb486f8",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1644,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1734,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 614
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3378
+      }
+    },
+    "lite_033": {
+      "image_sha256": "518c1ea89dd881f170925a9e480b191ab1f8093c1ce5307dbb22ef69968fe03d",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1608,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1759,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 639
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3367
+      }
+    },
+    "lite_034": {
+      "image_sha256": "5caef9e9622d28af6abe36db7502e726a216e214c584fb4fe45a4cf93f6c6d46",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1537,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1749,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 629
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3286
+      }
+    },
+    "lite_035": {
+      "image_sha256": "fbb4075c9304ca486b7bdc884288efd7262c08b254e9196c3bd0b6d3ca2c2767",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1591,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1764,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 644
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3355
+      }
+    },
+    "lite_036": {
+      "image_sha256": "21fa8f3802d0f091ecf4c0c0406187b2f6d2eff457feedc4ec01e7fa94b9ca49",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1590,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1819,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 699
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3409
+      }
+    },
+    "lite_037": {
+      "image_sha256": "fd0554c8e90399442ff0d9c1ef258adadf8599b41e91baf5f37743c8754c7741",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1579,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1767,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 647
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3346
+      }
+    },
+    "lite_038": {
+      "image_sha256": "518d9f67740a6cfa0b23d2e3e5963ecf36296e224b45d32e49c6b1930cfbca16",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1497,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1741,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 621
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3238
+      }
+    },
+    "lite_039": {
+      "image_sha256": "a657508c80eae3b67fafad3014706f6c49d1b406a196eab6117dd63d48960041",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1527,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1732,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 612
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3259
+      }
+    },
+    "lite_040": {
+      "image_sha256": "b37f7dfde975c4d96ffc0fb45197cee3d51f27c1a42a9c50438fca0d0f154990",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1545,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1741,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 621
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3286
+      }
+    },
+    "lite_041": {
+      "image_sha256": "d967f86fd16b583af98bb1a87f3fcd9277b410cd2967e7606dc3279b3d1a2faf",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1595,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1838,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 718
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3433
+      }
+    },
+    "lite_042": {
+      "image_sha256": "f6627e89f51e0a4977054f1529a396082aa05b57f0db3c843b2065cf9d2a4d55",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1708,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1826,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 706
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3534
+      }
+    },
+    "lite_043": {
+      "image_sha256": "9593bfbcb2e15b5a0ff2ca7e237af4c707fff256e4c994ee2fce5cc6093d53f6",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1747,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1805,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 685
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3552
+      }
+    },
+    "lite_044": {
+      "image_sha256": "671926cda177b746b6fe44c59bc5d8513e0ec0c3609fbf6c146b393fb5ded909",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1574,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1801,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 681
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3375
+      }
+    },
+    "lite_045": {
+      "image_sha256": "ab363aded3911a2194be984144906f7a73b91272c75d84235eb9cac9cf3bd93f",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1823,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1878,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 758
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3701
+      }
+    },
+    "lite_046": {
+      "image_sha256": "f9bdbff99a0a140bb6234c144afb1bcfcfda1d7e7be95c01b9d9591af4390904",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1594,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1864,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 744
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3458
+      }
+    },
+    "lite_047": {
+      "image_sha256": "abfc57f9452932dae363bbd93c9fdeac409827afae2ae9cb3310445f1378b252",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1748,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1842,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 722
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3590
+      }
+    },
+    "lite_048": {
+      "image_sha256": "77ad8afc1570da29ee28536fec185fdb62211b8b729d013c8394ea12c7fcb8ee",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1669,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1870,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 750
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3539
+      }
+    },
+    "lite_049": {
+      "image_sha256": "cc6d6ac13aaf111a97f3f3cc164cef96a271c331b774d1e8662325c5574b1e6a",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1709,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1842,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 722
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3551
+      }
+    },
+    "lite_050": {
+      "image_sha256": "61c5dadf160e8c68387c990392dfa217aa2e173689e0b68b772dcfcbd0fcec15",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1624,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1807,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 687
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3431
+      }
+    },
+    "lite_051": {
+      "image_sha256": "10c7684c3a1ac9353fb475c66b1df81fc070530fd0b96d435d3e68bfe262cd55",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1731,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1871,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 751
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3602
+      }
+    },
+    "lite_052": {
+      "image_sha256": "01d25ebf22e43892be39517ce7baf786d619726007162c6259a839ad06ecfc34",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1723,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1799,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 679
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3522
+      }
+    },
+    "lite_053": {
+      "image_sha256": "99f4179685429aa0513aea4e2c11ea12f521290cb8163d909479f34a44d6c861",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1787,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1870,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 750
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3657
+      }
+    },
+    "lite_054": {
+      "image_sha256": "5d7dc84f6454aa4c12c68391b82c181bc64907d7e9b3f7ba187c356d13373649",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1664,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1844,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 724
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3508
+      }
+    },
+    "lite_055": {
+      "image_sha256": "8cb2aee57bea10e86f60128df3c64669136393083c740a85d006f01c9a8c9a83",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1629,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1831,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 711
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3460
+      }
+    },
+    "lite_056": {
+      "image_sha256": "d01856bfce3c513911a01fb407e753c0da31bcc32e14a79a3690857db6fe0c5f",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1675,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1814,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 694
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3489
+      }
+    },
+    "lite_057": {
+      "image_sha256": "3f539080be157380b5f24df0be9a0478ee10dd20f1f699168da4a1819e280ebb",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1666,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1809,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 689
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3475
+      }
+    },
+    "lite_058": {
+      "image_sha256": "34c8215bef8415f390582ee0f8de5637caf8dd14876e0bbd73d91025f9bcf253",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1689,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1837,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 717
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3526
+      }
+    },
+    "lite_059": {
+      "image_sha256": "1593b52243e8fb1dd25e3bcbc148b84b51c591e8a4659d4b44f37ba946c658a1",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1710,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1918,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 798
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3628
+      }
+    },
+    "lite_060": {
+      "image_sha256": "485395a30bb0a62a3144b682430f9454b81950a8c2a6a495bdf4ae1bd3b0721a",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1669,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1856,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 736
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3525
+      }
+    },
+    "lite_061": {
+      "image_sha256": "1ce974e881b9f04587e8828494e585f6dbc8c13efb0a538d580ea17a84e435ee",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1680,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1912,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 792
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3592
+      }
+    },
+    "lite_062": {
+      "image_sha256": "65680af771ac68e4b59736574d71f692aba91964e45142e697903e1eee2633e1",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1733,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1909,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 789
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3642
+      }
+    },
+    "lite_063": {
+      "image_sha256": "4c1c46c846ed0e4a5e823ada9c72063ee82d3097c9794e3094dcb5e725f1c80e",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1731,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1897,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 777
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3628
+      }
+    },
+    "lite_064": {
+      "image_sha256": "2b8e4626e24099bc4e1c5553fafecd649e5545fe653328d0e36aa474123b3e8a",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1675,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1866,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 746
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3541
+      }
+    },
+    "lite_065": {
+      "image_sha256": "7b7a4bd5f3e032c6fbaf7b7756ea2fdef6c9ca9d1133535419e9a13eb513b5fb",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1723,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1910,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 790
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3633
+      }
+    },
+    "lite_066": {
+      "image_sha256": "1c12136f7278cd2dc9215eda15641cf922e4066258b93c77551e14a03b3726d9",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1730,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1915,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 795
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3645
+      }
+    },
+    "lite_067": {
+      "image_sha256": "f256e15e59bd73952b24556309c112fb2d0cc18da9204afa0dda0a962f04a786",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1706,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1890,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 770
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3596
+      }
+    },
+    "lite_068": {
+      "image_sha256": "7369b6f2a16a96b0345f1bf5fc3e00348988850462cebb8d0c9f14c0a3f9417b",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1796,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1936,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 816
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3732
+      }
+    },
+    "lite_069": {
+      "image_sha256": "9e4a115ba0dea7205048e87bddb7ca048609d39e0ed50ef6eccb53f0eba9f0b9",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1862,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1978,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 858
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3840
+      }
+    },
+    "lite_070": {
+      "image_sha256": "f60175e8ed37aa1ea6fd9d432fdcd94336f14eebda80fd21a46c6a8e302501d2",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1743,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1967,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 847
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3710
+      }
+    },
+    "lite_071": {
+      "image_sha256": "90e35754097dc6ed1446e630cc692a042b71e2b07120975d0d1bf559705c04e6",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1554,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1874,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 754
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3428
+      }
+    },
+    "lite_072": {
+      "image_sha256": "868f71b566473347e5278636b3c2793eb3a5a45cea9b067b86e7c5106f8820a0",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1638,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1893,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 773
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3531
+      }
+    },
+    "lite_073": {
+      "image_sha256": "f4c19f7e4419b103fed5c30ea1ebe721694295eb5d017f4b7dee8d5303af4bdc",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1567,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1922,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 802
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3489
+      }
+    },
+    "lite_074": {
+      "image_sha256": "9f42dddab4f05c2b8d9af1c2cd5216aabded85d625c2bec93166a79ad6f6089b",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1737,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1958,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 838
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3695
+      }
+    },
+    "lite_075": {
+      "image_sha256": "49268eef462539e5b5465a2209c5dc7a9fe179f28191f514858b4143e9feb8b9",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1725,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1931,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 811
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3656
+      }
+    },
+    "lite_076": {
+      "image_sha256": "cbe6be683fd9591393e061fd2312fcb78a61942c05dfe6850a113154fbf18006",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1609,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1923,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 803
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3532
+      }
+    },
+    "lite_077": {
+      "image_sha256": "3f8ffd7e771e8b9550fe8b42f0c72c6c01b2d99fb52321f8f40db17d25df1a06",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1555,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1868,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 748
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3423
+      }
+    },
+    "lite_078": {
+      "image_sha256": "415320ad25383cc4faed2c3642284b7b1562c1c42c3e5f2e335901dd760be9db",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1661,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1964,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 844
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3625
+      }
+    },
+    "lite_079": {
+      "image_sha256": "13a02f95d81cce31a963f238ce731e0e4da5ed21107a61cfa55ba95959706c02",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1615,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1928,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 808
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3543
+      }
+    },
+    "lite_080": {
+      "image_sha256": "7d8a1a929bb454f5e6382b76b9bed679958032b080b2f6d0be7878f020c43e34",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1773,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1947,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 827
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3720
+      }
+    },
+    "lite_081": {
+      "image_sha256": "e4be664e9239e324655a98cbe94267e409e28da1601b57ccfac054cbd0193615",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1780,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1960,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 840
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3740
+      }
+    },
+    "lite_082": {
+      "image_sha256": "c4f50262225b549bd54cb4c9e07e680179bfbf4a24832e76630c6f9beedb6a7e",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1794,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 2044,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 924
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3838
+      }
+    },
+    "lite_083": {
+      "image_sha256": "288a5399123aeaf03958a7707132c7b01c6e7256854f86b1560f39ad8554295e",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1779,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 2002,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 882
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3781
+      }
+    },
+    "lite_084": {
+      "image_sha256": "714dfdfcda6c2a641e7ba1712b41b9e514cbd191a9718639c991d8d4116bc7ab",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1835,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 2004,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 884
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3839
+      }
+    },
+    "lite_085": {
+      "image_sha256": "418fa5b9819dbcd4f2c7805060c89b06915c0f8f79399bead4d2307dbbf0acb0",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1795,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 2022,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 902
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3817
+      }
+    },
+    "lite_086": {
+      "image_sha256": "0eed7f552aabf3fb4364dc39c155c37c4d3964ffba38d13a6d10f9599d28ac79",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1651,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1974,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 854
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3625
+      }
+    },
+    "lite_087": {
+      "image_sha256": "5f8442a2997925da9aacce4ed50bde28d4bd34e424eb55790e1e429bc5856bde",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1655,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1994,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 874
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3649
+      }
+    },
+    "lite_088": {
+      "image_sha256": "a251cddb463b2f32183356ba33b4f853345a526b80e311ff726a6cfbe4242ec7",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1772,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 2087,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 967
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3859
+      }
+    },
+    "lite_089": {
+      "image_sha256": "153e8906a9998e131b01d3cfad4ea29996399fb30c2ac4baffa7edaec7fe6d64",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1734,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1997,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 877
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3731
+      }
+    },
+    "lite_090": {
+      "image_sha256": "df1d92dbcbd48f4053c91f81f33ffdc76131460bd33aba3901f5c59bd242865e",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1759,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 2017,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 897
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3776
+      }
+    },
+    "lite_091": {
+      "image_sha256": "67bc7463f7ad1130c3ebaddc2cf200b5541dc38262467f6bf557445bf0846c2b",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1770,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 2025,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 905
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3795
+      }
+    },
+    "lite_092": {
+      "image_sha256": "186055e39746419030f7c2101ef01a02f291ce7aa9ed212a8b5b71258ea1f2be",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1901,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 2022,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 902
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3923
+      }
+    },
+    "lite_093": {
+      "image_sha256": "79e0c506435a60219029c7ca261871e26a4b3482bedce173656a4967f1e4ca3d",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1831,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1969,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 849
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3800
+      }
+    },
+    "lite_094": {
+      "image_sha256": "2f7e9432bb1a02bbcb2e1491e94f7038e7b31268b7a8b54b7e6ba9e7272eb915",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1683,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 2032,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 912
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3715
+      }
+    },
+    "lite_095": {
+      "image_sha256": "c1803ae853e33c76cdaef354fe59b81064dac2cba303e4f90621d106340d5b67",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1642,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1990,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 870
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3632
+      }
+    },
+    "lite_096": {
+      "image_sha256": "4ad8f1974fec632fb14ace469ae87e3360940035385780dff36140998a1f0185",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1845,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 2023,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 903
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3868
+      }
+    },
+    "lite_097": {
+      "image_sha256": "13105a906822c39650deeead34f6ae71fffaee05ab5f52bd5886de31ab7989cc",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1710,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1978,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 858
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3688
+      }
+    },
+    "lite_098": {
+      "image_sha256": "6a38243da72fc842cc24f3401bcb256462d286fc1495a57a33afd5463a1fabc6",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1745,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 2057,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 937
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3802
+      }
+    },
+    "lite_099": {
+      "image_sha256": "f4bee499ee0cea7fca7e422cc526dd90addec831d158c9d18eb09693d7bcc4b2",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1709,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 1995,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 875
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3704
+      }
+    },
+    "lite_100": {
+      "image_sha256": "efa20735a95a4deb9ea087681fb3f6fc5319216a5529e6561bac6eac1f52d039",
+      "images_returned": 1,
+      "usage": {
+        "candidates_token_count": 1626,
+        "candidates_tokens_details": {
+          "IMAGE": 1120
+        },
+        "prompt_token_count": 2010,
+        "prompt_tokens_details": {
+          "IMAGE": 1120,
+          "TEXT": 890
+        },
+        "thoughts_token_count": 0,
+        "total_token_count": 3636
+      }
+    }
+  },
+  "token_usage": {
+    "candidates_token_count": 164647,
+    "candidates_tokens_details": {
+      "IMAGE": 112000
+    },
+    "prompt_token_count": 182977,
+    "prompt_tokens_details": {
+      "IMAGE": 112000,
+      "TEXT": 70977
+    },
+    "thoughts_token_count": 0,
+    "total_token_count": 347624
+  },
+  "usage_exact": true
+}

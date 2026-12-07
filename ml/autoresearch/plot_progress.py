@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+"""Generate the Karpathy-style autoresearch progress chart and README from results.tsv."""
+
+from __future__ import annotations
+
+import argparse
+import csv
+from pathlib import Path
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import matplotlib.ticker as mtick
+
+HERE = Path(__file__).resolve().parent
+DEFAULT_RESULTS = HERE / "results.tsv"
+DEFAULT_OUTPUT = HERE / "progress.png"
+DEFAULT_README = HERE / "README.md"
+TARGET_F1 = 0.95
+
+
+def load_results(results_path: Path) -> list[dict[str, str]]:
+    """Read and validate rows from an autoresearch results.tsv ledger."""
+    with results_path.open("r", newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle, delimiter="\t", strict=True)
+        rows = list(reader)
+    if not rows:
+        raise ValueError(f"No iteration rows found in {results_path}")
+    return rows
+
+
+def _short_label(iteration: str, compact: bool) -> str:
+    parts = iteration.split("_", 2)
+    if len(parts) == 3 and parts[0] == "iter" and parts[1].isdigit():
+        if compact:
+            return f"#{int(parts[1])}"
+        return f"iter_{parts[1]}\n{parts[2]}"
+    return iteration
+
+
+def plot_progress(rows: list[dict[str, str]], output_path: Path) -> None:
+    """Render the staircase progress chart to output_path."""
+    xs = list(range(len(rows)))
+    val_f1s = [float(row["val_end_to_end_f1"]) for row in rows]
+    unseen_f1s = [float(row["unseen_index_f1"]) for row in rows]
+    decisions = [row["decision"].strip().lower() for row in rows]
+
+    running_best: list[float] = []
+    prev_best_at: list[float | None] = []
+    best = -1.0
+    for score in val_f1s:
+        prev_best_at.append(best if best >= 0.0 else None)
+        if score > best:
+            best = score
+        running_best.append(best)
+
+    plt.rcParams.update(
+        {
+            "font.family": "DejaVu Sans",
+            "axes.edgecolor": "#cbd5e1",
+            "axes.linewidth": 0.9,
+        }
+    )
+
+    fig, ax = plt.subplots(figsize=(10.5, 5.6), dpi=180)
+    fig.patch.set_facecolor("#ffffff")
+    ax.set_facecolor("#f8fafc")
+
+    # Grid and target gate
+    ax.grid(True, which="major", axis="both", linestyle="-", linewidth=0.6, color="#e2e8f0", zorder=0)
+    ax.axhline(
+        TARGET_F1,
+        color="#d97706",
+        linestyle="--",
+        linewidth=1.4,
+        alpha=0.9,
+        label="Target gate (95.0%)",
+        zorder=2,
+    )
+
+    # Secondary faint line for unseen_index_f1
+    ax.plot(
+        xs,
+        unseen_f1s,
+        color="#64748b",
+        linestyle=":",
+        linewidth=1.4,
+        marker="s",
+        markersize=4.5,
+        alpha=0.55,
+        label="Unseen Index F1",
+        zorder=3,
+    )
+
+    # Primary staircase line tracking running best val_end_to_end_f1
+    ax.step(
+        xs,
+        running_best,
+        where="post",
+        color="#059669",
+        linewidth=2.4,
+        label="Best Val End-to-End F1",
+        zorder=4,
+    )
+    ax.fill_between(
+        xs,
+        0.0,
+        running_best,
+        step="post",
+        color="#10b981",
+        alpha=0.08,
+        zorder=1,
+    )
+
+    # Scatter markers for keep/baseline vs discard
+    keep_x = [i for i, d in enumerate(decisions) if d in {"baseline", "keep"}]
+    keep_y = [val_f1s[i] for i in keep_x]
+    discard_x = [i for i, d in enumerate(decisions) if d == "discard"]
+    discard_y = [val_f1s[i] for i in discard_x]
+
+    if discard_x:
+        ax.scatter(
+            discard_x,
+            discard_y,
+            marker="x",
+            s=64,
+            linewidths=1.8,
+            color="#94a3b8",
+            label="Discard",
+            zorder=5,
+        )
+
+    if keep_x:
+        ax.scatter(
+            keep_x,
+            keep_y,
+            marker="o",
+            s=78,
+            color="#059669",
+            edgecolors="#ffffff",
+            linewidths=1.5,
+            label="Baseline / Keep",
+            zorder=6,
+        )
+
+    # Annotations for kept/baseline iterations
+    for idx in keep_x:
+        score = val_f1s[idx]
+        prev = prev_best_at[idx]
+        if prev is None or decisions[idx] == "baseline":
+            note = f"baseline\n{score * 100:.1f}%"
+        else:
+            delta_pp = (score - prev) * 100.0
+            note = f"{score * 100:.1f}%\n(+{delta_pp:.1f}pp)"
+        y_offset = -24 if score > 0.88 else 10
+        ax.annotate(
+            note,
+            xy=(idx, score),
+            xytext=(0, y_offset),
+            textcoords="offset points",
+            ha="center",
+            va="bottom" if y_offset > 0 else "top",
+            fontsize=8.5,
+            fontweight="bold",
+            color="#065f46",
+            bbox={"boxstyle": "round,pad=0.22", "facecolor": "#ecfdf5", "edgecolor": "#a7f3d0", "linewidth": 0.7},
+            zorder=7,
+        )
+
+    # Axes, labels, and title
+    compact_labels = len(rows) > 10
+    ax.set_xticks(xs)
+    ax.set_xticklabels(
+        [_short_label(row["iteration"], compact=compact_labels) for row in rows],
+        fontsize=8.5,
+        color="#334155",
+    )
+    ax.set_xlim(-0.45, max(len(rows) - 0.55, 0.55))
+    ax.set_ylim(-0.02, 1.04)
+    ax.yaxis.set_major_formatter(mtick.PercentFormatter(1.0, decimals=0))
+    ax.tick_params(axis="y", labelsize=9, colors="#334155")
+
+    ax.set_ylabel("Validation End-to-End F1", fontsize=10, fontweight="bold", color="#1e293b", labelpad=8)
+    ax.set_xlabel("Autoresearch Iteration", fontsize=10, fontweight="bold", color="#1e293b", labelpad=8)
+    ax.set_title(
+        f"Autoresearch Progress — Best Val F1: {best * 100:.2f}% ({len(rows)} iterations)",
+        fontsize=12.5,
+        fontweight="bold",
+        color="#0f172a",
+        pad=14,
+    )
+
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+
+    ax.legend(
+        loc="upper left",
+        bbox_to_anchor=(0.01, 0.93),
+        frameon=True,
+        facecolor="#ffffff",
+        edgecolor="#e2e8f0",
+        fontsize=8.5,
+        ncol=2,
+    )
+
+    fig.tight_layout()
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(output_path, dpi=180)
+    plt.close(fig)
+
+
+def render_readme(rows: list[dict[str, str]], readme_path: Path, image_name: str = "progress.png") -> None:
+    """Write ml/autoresearch/README.md with the embedded chart, iteration table, and quickstart."""
+    best_f1 = max(float(row["val_end_to_end_f1"]) for row in rows)
+    table_lines = [
+        "| Iteration | Decision | Val F1 | Box P / R | Exact Count | Seen Top-1 / Top-5 | Unseen Top-1 / F1 | Latency | Hypothesis |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+    ]
+    for row in rows:
+        val_f1 = float(row["val_end_to_end_f1"])
+        val_cell = f"**{val_f1 * 100:.2f}%**" if val_f1 == best_f1 else f"{val_f1 * 100:.2f}%"
+        box_pr = f"{float(row['box_precision']) * 100:.1f}% / {float(row['box_recall']) * 100:.1f}%"
+        exact_count = f"{float(row['exact_count_rate']) * 100:.1f}%"
+        seen_top = f"{float(row['seen_top1']) * 100:.1f}% / {float(row['seen_top5']) * 100:.1f}%"
+        unseen_top_f1 = f"{float(row['unseen_index_top1']) * 100:.1f}% / {float(row['unseen_index_f1']) * 100:.1f}%"
+        latency = f"{float(row['latency_ms_5crop_est']):.0f} ms"
+        hypothesis = " ".join(row["hypothesis"].split()).replace("|", "\\|")
+        table_lines.append(
+            f"| `{row['iteration']}` | {row['decision']} | {val_cell} | {box_pr} | {exact_count} | "
+            f"{seen_top} | {unseen_top_f1} | {latency} | {hypothesis} |"
+        )
+
+    content = "\n".join(
+        [
+            "# Vision Autoresearch Progress",
+            "",
+            f"![Autoresearch Progress]({image_name})",
+            "",
+            "## Iterations",
+            "",
+            *table_lines,
+            "",
+            "## Quickstart",
+            "",
+            "1. Read the loop protocol and phase plan in [`program.md`](program.md).",
+            "2. Verify benchmark integrity and check stopping status with `ml/.venv/bin/python ml/autoresearch/loop_controller.py status`.",
+            "3. After recording a new trial in `results.tsv`, regenerate this chart and table with `ml/.venv/bin/python ml/autoresearch/plot_progress.py`.",
+            "",
+        ]
+    )
+    readme_path.parent.mkdir(parents=True, exist_ok=True)
+    readme_path.write_text(content, encoding="utf-8")
+
+
+def generate_progress(
+    results_path: Path = DEFAULT_RESULTS,
+    output_path: Path = DEFAULT_OUTPUT,
+    readme_path: Path = DEFAULT_README,
+) -> None:
+    """Load results.tsv and write both progress.png and README.md."""
+    rows = load_results(results_path)
+    plot_progress(rows, output_path)
+    render_readme(rows, readme_path, image_name=output_path.name)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--results", type=Path, default=DEFAULT_RESULTS)
+    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--readme", type=Path, default=DEFAULT_README)
+    args = parser.parse_args()
+    generate_progress(args.results, args.output, args.readme)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
