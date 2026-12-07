@@ -69,15 +69,18 @@ def combine_pads(cache, pads):
     return eh._normalize(np.stack([cache[pad] for pad in pads], axis=1).mean(axis=1))
 
 
-def config_grid(base):
+def config_grid(base, *, include_embedder_trials=True):
+    confidences = (.20, .25, .30, .35, .40, .45, .50)
+    backgrounds = tuple(dict.fromkeys((None, .30, .35, .40, .45, .50, .55, base["background_threshold"])))
+    rerankings = tuple(dict.fromkeys(((0, 0.), (5, .5), (100, 1.), (100, .7), (100, .5),
+                                     (base["rerank_top_k"], base["rerank_weight"]))))
     grid = itertools.product(
-        sorted({.20, .25, .30, .35, .40, .45, .50, base["detector_conf"]}),
+        sorted({*confidences, base["detector_conf"]}),
         sorted({.35, .45, .55, .65, base["detector_nms_iou"]}),
-        dict.fromkeys((None, .30, .35, .40, .45, .50, .55, base["background_threshold"])),
+        backgrounds,
         dict.fromkeys(((0.,), (.08,), (0., .05), (0., .08), tuple(base["crop_pads"]))),
         (True, False),
-        dict.fromkeys(((0, 0.), (5, .5), (100, 1.), (100, .7), (100, .5),
-                       (base["rerank_top_k"], base["rerank_weight"]))),
+        rerankings,
     )
     configs = [
         base | {"detector_conf": conf, "detector_nms_iou": iou, "background_threshold": background,
@@ -90,7 +93,43 @@ def config_grid(base):
     ):
         if (side, maximum) != (base["min_box_side"], base["max_detections"]):
             configs.append(base | {"min_box_side": side, "max_detections": maximum})
+    if include_embedder_trials:
+        embedder_grid = itertools.product(
+            confidences, (.45, .55, .65), (None, .30, .35, .40, .45, .50, .55, .60, .65, .70, .75, .80, .85, .90),
+            ((0, 0.), (5, .25), (5, .5), (5, .75), (100, 1.), (100, .7), (100, .5)),
+        )
+        configs.extend(
+            base | {"detector_conf": conf, "detector_nms_iou": iou, "crop_pads": [0.],
+                    "background_threshold": background, "rerank_top_k": top, "rerank_weight": weight}
+            for conf, iou, background, (top, weight) in embedder_grid
+            if background not in backgrounds or (top, weight) not in rerankings
+        )
     return configs
+
+
+def build_cache(args, cfg, *, split="val_dev", modes=None):
+    import onnxruntime as ort
+
+    manifest = eh.verify_integrity(eh.MANIFEST, args.benchmark_root)
+    rows = eh.load_split(args.benchmark_root, manifest, split)
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = cfg["cpu_threads"]
+    options.inter_op_num_threads = 1
+    providers = ["CPUExecutionProvider"]
+    detector = ort.InferenceSession(str(args.detector), options, providers=providers)
+    embedder = ort.InferenceSession(str(args.embedder), options, providers=providers)
+    focus = set(manifest["unseen_skus"]) if split == "unseen_index_test" else None
+    galleries = {}
+    if modes is None:
+        modes = (cfg["embedder_letterbox"],)
+    for mode in modes:
+        preprocessing = cfg | {"embedder_letterbox": mode}
+        refs, _ = eh._enroll(embedder, args.gallery, manifest["seen_skus"], preprocessing)
+        if focus:
+            unseen, _ = eh._enroll(embedder, args.gallery, manifest["unseen_skus"], preprocessing)
+            refs.update(unseen)
+        galleries[mode] = eh.Gallery(refs) if refs else None
+    return rows, detector, embedder, galleries, focus
 
 
 def _selection_key(cfg):
@@ -177,9 +216,6 @@ def main(argv=None) -> int:
     mode.add_argument("--joint", action="store_true", help="Include exploratory conf**alpha * cosine trials")
     args = parser.parse_args(argv)
 
-    import onnxruntime as ort
-
-    manifest = eh.verify_integrity(eh.MANIFEST, args.benchmark_root)
     base = eh.load_config(args.base_config)
     configs = config_grid(base)
     joint_options = [None] * len(configs)
@@ -192,34 +228,21 @@ def main(argv=None) -> int:
             joint_options.append({"alpha": alpha, "threshold": round(float(threshold), 3)})
     if args.val_results:
         results = json.loads(args.val_results.read_text())
-        if len(results) != len(configs) or any(row.get("joint") for row in results) or {
-            json.dumps(row["config"], sort_keys=True) for row in results
-        } != {
-            json.dumps(cfg, sort_keys=True) for cfg in configs
-        }:
-            raise ValueError("Val report does not match the requested inference grid")
+        expected = configs if len(results) == len(configs) else config_grid(base, include_embedder_trials=False)
         configs = [row["config"] for row in results]
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = base["cpu_threads"]
-    options.inter_op_num_threads = 1
-    providers = ["CPUExecutionProvider"]
-    detector = ort.InferenceSession(str(args.detector), options, providers=providers)
-    embedder = ort.InferenceSession(str(args.embedder), options, providers=providers)
+        if len(results) != len(expected) or any(row.get("joint") for row in results) or {
+            json.dumps(cfg, sort_keys=True) for cfg in configs
+        } != {json.dumps(cfg, sort_keys=True) for cfg in expected}:
+            raise ValueError("Val report does not match the requested inference grid")
+        joint_options = [None] * len(configs)
+    split = "unseen_index_test" if args.val_results else "val_dev"
+    rows, detector, embedder, galleries, focus = build_cache(
+        args, base, split=split, modes={cfg["embedder_letterbox"] for cfg in configs}
+    )
     warmup = eh.Image.new("RGB", (640, 480), (128, 128, 128))
     eh._detect(detector, warmup, base)
     eh._embed(embedder, [warmup], base)
-    focus = set(manifest["unseen_skus"]) if args.val_results else None
-    galleries = {}
-    for mode in {cfg["embedder_letterbox"] for cfg in configs}:
-        cfg = base | {"embedder_letterbox": mode}
-        refs, _ = eh._enroll(embedder, args.gallery, manifest["seen_skus"], cfg)
-        if focus:
-            unseen, _ = eh._enroll(embedder, args.gallery, manifest["unseen_skus"], cfg)
-            refs.update(unseen)
-        galleries[mode] = eh.Gallery(refs)
-    split = "unseen_index_test" if focus else "val_dev"
     print(f"{split}: {args.detector}, {args.embedder}, {len(configs)} configs", file=sys.stderr, flush=True)
-    rows = eh.load_split(args.benchmark_root, manifest, split)
     metrics = sweep_split(rows, args.benchmark_root, detector, embedder, galleries, configs,
                           focus=focus, measure_latency=not focus, joint_options=joint_options)
     if args.val_results:

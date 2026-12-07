@@ -82,6 +82,13 @@ def test_grid_covers_locked_knobs_and_preserves_base():
     assert all(0 <= p <= .5 for cfg in configs for p in cfg["crop_pads"])
 
 
+def test_grid_keeps_embedder_calibration_trials():
+    base = eh.load_config(None) | {"embedder_size": 256}
+    configs = sweep.config_grid(base)
+    assert base | {"detector_conf": .35, "detector_nms_iou": .55, "crop_pads": [0.],
+                   "background_threshold": .90, "rerank_top_k": 5, "rerank_weight": .75} in configs
+
+
 def test_sweep_scores_match_locked_split(monkeypatch):
     image = Image.new("RGB", (100, 100))
     rows = [{"items": [{"sku_id": "a", "bbox": [15, 15, 35, 35]}]}]

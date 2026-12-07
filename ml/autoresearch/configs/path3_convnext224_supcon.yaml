@@ -1,0 +1,31 @@
+seed: 42
+
+synthesis:
+  photoreal_fraction: 0.125
+  min_items: 1
+  max_items: 5
+  img_width: 800
+  img_height: 600
+  max_iou: 0.25
+  lookalike_prob: 0.35
+  crop_padding: 0.0
+  reference_crops: true
+  synthetic_validation_scenes: 24
+  background_dir: null
+
+detector: {} # The embedder track pairs with the incumbent detector.
+
+embedder:
+  backbone: convnext_tiny.fb_in22k_ft_in1k
+  side: 224
+  epochs: 10
+  batches_per_epoch: 65
+  classes_per_batch: 12
+  instances_per_class: 4
+  reference_views: 2
+  workers: 4
+  head_lr: 0.0003
+  block_lr: 0.00005
+  ema_decay: 0.99
+  label_smoothing: 0.05
+  supcon_weight: 0.5
