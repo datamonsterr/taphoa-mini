@@ -1,0 +1,839 @@
+{
+  "version": "1.0.0",
+  "description": "Vietnamese convenience store (tap hoa) market filter taxonomy mapping global retail, grocery, and checkout datasets into VN-appropriate product categories and training tiers.",
+  "filter_tiers": {
+    "exact_vn_brand": {
+      "description": "Global/regional brands ubiquitous in Vietnamese tap hoa stores (exact brand & packaging match).",
+      "recommended_training_use": "Embedder metric-learning positives/hard-negatives + Detector fine-tuning"
+    },
+    "vn_equivalent": {
+      "description": "Asian or global packaged products whose form factor (cans, PET bottles, noodle packs/cups, chip pouches, biscuit boxes, gum packs, sachets, toiletries) closely transfers to Vietnamese tap hoa.",
+      "recommended_training_use": "Embedder hard-negative mining & representation pretraining + Detector generalization"
+    },
+    "detector_scene": {
+      "description": "Multi-item checkout counter or dense retail shelf scenes with bounding boxes for class-agnostic 'product' detection.",
+      "recommended_training_use": "Class-agnostic YOLO / product detector pretraining & multi-item localization"
+    }
+  },
+  "vn_categories": [
+    "beverages_soft_drinks",
+    "beverages_energy",
+    "beverages_water",
+    "beverages_dairy_coffee",
+    "beverages_alcohol",
+    "instant_noodles",
+    "snacks_chips",
+    "biscuits_cakes",
+    "confectionery_gum",
+    "condiments_cooking",
+    "personal_care",
+    "household_cleaning",
+    "convenience_misc"
+  ],
+  "sea_priority_countries": [
+    "vietnam",
+    "thailand",
+    "singapore",
+    "malaysia",
+    "indonesia",
+    "japan",
+    "south-korea"
+  ],
+  "global_vn_brands": [
+    {
+      "brand_slug": "coca-cola",
+      "display_name": "Coca-Cola",
+      "aliases": ["coca-cola", "coca cola", "coke"],
+      "vn_category": "beverages_soft_drinks",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "pepsi",
+      "display_name": "Pepsi",
+      "aliases": ["pepsi", "pepsico"],
+      "vn_category": "beverages_soft_drinks",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "7up",
+      "display_name": "7Up",
+      "aliases": ["7up", "7-up", "seven up"],
+      "vn_category": "beverages_soft_drinks",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "sprite",
+      "display_name": "Sprite",
+      "aliases": ["sprite"],
+      "vn_category": "beverages_soft_drinks",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "fanta",
+      "display_name": "Fanta",
+      "aliases": ["fanta"],
+      "vn_category": "beverages_soft_drinks",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "schweppes",
+      "display_name": "Schweppes",
+      "aliases": ["schweppes"],
+      "vn_category": "beverages_soft_drinks",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "mirinda",
+      "display_name": "Mirinda",
+      "aliases": ["mirinda"],
+      "vn_category": "beverages_soft_drinks",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "red-bull",
+      "display_name": "Red Bull",
+      "aliases": ["red-bull", "red bull", "redbull"],
+      "vn_category": "beverages_energy",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "monster",
+      "display_name": "Monster",
+      "aliases": ["monster", "monster-energy", "monster energy"],
+      "vn_category": "beverages_energy",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "sting",
+      "display_name": "Sting",
+      "aliases": ["sting", "sting-energy"],
+      "vn_category": "beverages_energy",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "aquafina",
+      "display_name": "Aquafina",
+      "aliases": ["aquafina"],
+      "vn_category": "beverages_water",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "dasani",
+      "display_name": "Dasani",
+      "aliases": ["dasani"],
+      "vn_category": "beverages_water",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "lavie",
+      "display_name": "La Vie / Nestle",
+      "aliases": ["lavie", "la-vie", "nestle-pure-life", "nestle"],
+      "vn_category": "beverages_water",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "milo",
+      "display_name": "Milo",
+      "aliases": ["milo", "nestle-milo"],
+      "vn_category": "beverages_dairy_coffee",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "ovaltine",
+      "display_name": "Ovaltine",
+      "aliases": ["ovaltine", "ovomaltine"],
+      "vn_category": "beverages_dairy_coffee",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "nescafe",
+      "display_name": "Nescafe",
+      "aliases": ["nescafe", "nescafé"],
+      "vn_category": "beverages_dairy_coffee",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "tiger",
+      "display_name": "Tiger Beer",
+      "aliases": ["tiger", "tiger-beer"],
+      "vn_category": "beverages_alcohol",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "heineken",
+      "display_name": "Heineken",
+      "aliases": ["heineken"],
+      "vn_category": "beverages_alcohol",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "budweiser",
+      "display_name": "Budweiser",
+      "aliases": ["budweiser"],
+      "vn_category": "beverages_alcohol",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "sapporo",
+      "display_name": "Sapporo",
+      "aliases": ["sapporo"],
+      "vn_category": "beverages_alcohol",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "strongbow",
+      "display_name": "Strongbow",
+      "aliases": ["strongbow"],
+      "vn_category": "beverages_alcohol",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "lays",
+      "display_name": "Lay's",
+      "aliases": ["lays", "lay-s", "lay's"],
+      "vn_category": "snacks_chips",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "pringles",
+      "display_name": "Pringles",
+      "aliases": ["pringles"],
+      "vn_category": "snacks_chips",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "doritos",
+      "display_name": "Doritos",
+      "aliases": ["doritos"],
+      "vn_category": "snacks_chips",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "oreo",
+      "display_name": "Oreo",
+      "aliases": ["oreo"],
+      "vn_category": "biscuits_cakes",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "pocky",
+      "display_name": "Pocky",
+      "aliases": ["pocky", "glico-pocky"],
+      "vn_category": "biscuits_cakes",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "orion",
+      "display_name": "Orion / ChocoPie",
+      "aliases": ["orion", "chocopie", "choco-pie"],
+      "vn_category": "biscuits_cakes",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "kitkat",
+      "display_name": "KitKat",
+      "aliases": ["kitkat", "kit-kat", "kit kat"],
+      "vn_category": "confectionery_gum",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "snickers",
+      "display_name": "Snickers",
+      "aliases": ["snickers"],
+      "vn_category": "confectionery_gum",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "mms",
+      "display_name": "M&M's",
+      "aliases": ["m-m-s", "m&m's", "mms"],
+      "vn_category": "confectionery_gum",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "mentos",
+      "display_name": "Mentos",
+      "aliases": ["mentos"],
+      "vn_category": "confectionery_gum",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "wrigley",
+      "display_name": "Wrigley / Doublemint / Extra",
+      "aliases": ["wrigley", "wrigley-s", "doublemint", "extra"],
+      "vn_category": "confectionery_gum",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "chupa-chups",
+      "display_name": "Chupa Chups",
+      "aliases": ["chupa-chups", "chupa chups"],
+      "vn_category": "confectionery_gum",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "maggi",
+      "display_name": "Maggi",
+      "aliases": ["maggi"],
+      "vn_category": "condiments_cooking",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "knorr",
+      "display_name": "Knorr",
+      "aliases": ["knorr"],
+      "vn_category": "condiments_cooking",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "ajinomoto",
+      "display_name": "Ajinomoto",
+      "aliases": ["ajinomoto"],
+      "vn_category": "condiments_cooking",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "heinz",
+      "display_name": "Heinz",
+      "aliases": ["heinz"],
+      "vn_category": "condiments_cooking",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "nissin",
+      "display_name": "Nissin",
+      "aliases": ["nissin", "cup-noodles"],
+      "vn_category": "instant_noodles",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "indomie",
+      "display_name": "Indomie",
+      "aliases": ["indomie"],
+      "vn_category": "instant_noodles",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "nongshim",
+      "display_name": "Nongshim",
+      "aliases": ["nongshim", "shin-ramyun"],
+      "vn_category": "instant_noodles",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "mama",
+      "display_name": "Mama Noodles",
+      "aliases": ["mama"],
+      "vn_category": "instant_noodles",
+      "off_domain": "openfoodfacts"
+    },
+    {
+      "brand_slug": "colgate",
+      "display_name": "Colgate",
+      "aliases": ["colgate"],
+      "vn_category": "personal_care",
+      "off_domain": "openbeautyfacts"
+    },
+    {
+      "brand_slug": "sensodyne",
+      "display_name": "Sensodyne",
+      "aliases": ["sensodyne"],
+      "vn_category": "personal_care",
+      "off_domain": "openbeautyfacts"
+    },
+    {
+      "brand_slug": "close-up",
+      "display_name": "Close-Up",
+      "aliases": ["close-up", "closeup"],
+      "vn_category": "personal_care",
+      "off_domain": "openbeautyfacts"
+    },
+    {
+      "brand_slug": "clear",
+      "display_name": "Clear",
+      "aliases": ["clear"],
+      "vn_category": "personal_care",
+      "off_domain": "openbeautyfacts"
+    },
+    {
+      "brand_slug": "head-and-shoulders",
+      "display_name": "Head & Shoulders",
+      "aliases": ["head-shoulders", "head-and-shoulders", "head & shoulders"],
+      "vn_category": "personal_care",
+      "off_domain": "openbeautyfacts"
+    },
+    {
+      "brand_slug": "pantene",
+      "display_name": "Pantene",
+      "aliases": ["pantene"],
+      "vn_category": "personal_care",
+      "off_domain": "openbeautyfacts"
+    },
+    {
+      "brand_slug": "sunsilk",
+      "display_name": "Sunsilk",
+      "aliases": ["sunsilk"],
+      "vn_category": "personal_care",
+      "off_domain": "openbeautyfacts"
+    },
+    {
+      "brand_slug": "dove",
+      "display_name": "Dove",
+      "aliases": ["dove"],
+      "vn_category": "personal_care",
+      "off_domain": "openbeautyfacts"
+    },
+    {
+      "brand_slug": "lifebuoy",
+      "display_name": "Lifebuoy",
+      "aliases": ["lifebuoy"],
+      "vn_category": "personal_care",
+      "off_domain": "openbeautyfacts"
+    },
+    {
+      "brand_slug": "lux",
+      "display_name": "Lux",
+      "aliases": ["lux"],
+      "vn_category": "personal_care",
+      "off_domain": "openbeautyfacts"
+    },
+    {
+      "brand_slug": "omo",
+      "display_name": "OMO",
+      "aliases": ["omo"],
+      "vn_category": "household_cleaning",
+      "off_domain": "openproductsfacts"
+    },
+    {
+      "brand_slug": "ariel",
+      "display_name": "Ariel",
+      "aliases": ["ariel"],
+      "vn_category": "household_cleaning",
+      "off_domain": "openproductsfacts"
+    },
+    {
+      "brand_slug": "comfort",
+      "display_name": "Comfort",
+      "aliases": ["comfort"],
+      "vn_category": "household_cleaning",
+      "off_domain": "openproductsfacts"
+    },
+    {
+      "brand_slug": "downy",
+      "display_name": "Downy",
+      "aliases": ["downy", "lenor"],
+      "vn_category": "household_cleaning",
+      "off_domain": "openproductsfacts"
+    },
+    {
+      "brand_slug": "sunlight",
+      "display_name": "Sunlight",
+      "aliases": ["sunlight"],
+      "vn_category": "household_cleaning",
+      "off_domain": "openproductsfacts"
+    },
+    {
+      "brand_slug": "bic",
+      "display_name": "BIC",
+      "aliases": ["bic"],
+      "vn_category": "convenience_misc",
+      "off_domain": "openproductsfacts"
+    },
+    {
+      "brand_slug": "energizer",
+      "display_name": "Energizer",
+      "aliases": ["energizer"],
+      "vn_category": "convenience_misc",
+      "off_domain": "openproductsfacts"
+    },
+    {
+      "brand_slug": "duracell",
+      "display_name": "Duracell",
+      "aliases": ["duracell"],
+      "vn_category": "convenience_misc",
+      "off_domain": "openproductsfacts"
+    }
+  ],
+  "source_mappings": {
+    "openfoodfacts_global_sea": {
+      "source_type": "api_v2",
+      "domains": [
+        "world.openfoodfacts.org",
+        "world.openbeautyfacts.org",
+        "world.openproductsfacts.org"
+      ],
+      "description": "Global VN-ubiquitous brands + SEA-country (VN/TH/SG/MY/ID/JP/KR) packaged products",
+      "category_tag_rules": {
+        "beverages_energy": ["energy-drinks", "energy"],
+        "beverages_water": [
+          "waters",
+          "mineral-waters",
+          "spring-waters",
+          "drinking-water"
+        ],
+        "beverages_alcohol": [
+          "beers",
+          "ciders",
+          "alcoholic-beverages",
+          "lagers"
+        ],
+        "beverages_dairy_coffee": [
+          "milks",
+          "coffee",
+          "chocolate-milks",
+          "cocoa",
+          "teas",
+          "soy-milks",
+          "dairy-drinks"
+        ],
+        "beverages_soft_drinks": [
+          "sodas",
+          "carbonated-drinks",
+          "soft-drinks",
+          "sweetened-beverages",
+          "iced-teas",
+          "fruit-juices",
+          "beverages"
+        ],
+        "instant_noodles": ["instant-noodles", "ramen", "noodles"],
+        "snacks_chips": [
+          "chips",
+          "crisps",
+          "potato-chips",
+          "corn-chips",
+          "puffed-snacks",
+          "salty-snacks"
+        ],
+        "biscuits_cakes": [
+          "biscuits",
+          "cookies",
+          "wafers",
+          "cakes",
+          "crackers",
+          "pastries"
+        ],
+        "confectionery_gum": [
+          "chocolates",
+          "candies",
+          "chewing-gum",
+          "confectioneries",
+          "lollipops",
+          "mints",
+          "sweets"
+        ],
+        "condiments_cooking": [
+          "sauces",
+          "condiments",
+          "seasonings",
+          "soy-sauces",
+          "fish-sauces",
+          "chili-sauces",
+          "oils",
+          "spices",
+          "ketchup"
+        ],
+        "personal_care": [
+          "toothpastes",
+          "shampoos",
+          "soaps",
+          "body-washes",
+          "oral-hygiene",
+          "hair-care",
+          "skin-care",
+          "deodorants"
+        ],
+        "household_cleaning": [
+          "detergents",
+          "laundry",
+          "dishwashing",
+          "fabric-softeners",
+          "cleaners"
+        ],
+        "convenience_misc": [
+          "batteries",
+          "lighters",
+          "stationery",
+          "playing-cards"
+        ]
+      }
+    },
+    "rpc_checkout": {
+      "hf_dataset": "finedet/rpc",
+      "description": "Retail Product Checkout (200 Asian convenience-store SKUs across 17 super-categories). Train split provides single-item turntable images (embedder crops); validation/test splits provide multi-item checkout table scenes (detector scenes).",
+      "supercategory_map": {
+        "puffed_food": {
+          "vn_category": "snacks_chips",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "dried_fruit": {
+          "vn_category": "snacks_chips",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "dried_food": {
+          "vn_category": "snacks_chips",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "instant_drink": {
+          "vn_category": "beverages_dairy_coffee",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "instant_noodles": {
+          "vn_category": "instant_noodles",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "dessert": {
+          "vn_category": "biscuits_cakes",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "drink": {
+          "vn_category": "beverages_soft_drinks",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "alcohol": {
+          "vn_category": "beverages_alcohol",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "milk": {
+          "vn_category": "beverages_dairy_coffee",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "canned_food": {
+          "vn_category": "condiments_cooking",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "chocolate": {
+          "vn_category": "confectionery_gum",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "gum": {
+          "vn_category": "confectionery_gum",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "candy": {
+          "vn_category": "confectionery_gum",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "seasoner": {
+          "vn_category": "condiments_cooking",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "personal_hygiene": {
+          "vn_category": "personal_care",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "tissue": {
+          "vn_category": "personal_care",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "stationery": {
+          "vn_category": "convenience_misc",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        }
+      }
+    },
+    "sku110k_shelves": {
+      "hf_dataset": "finedet/sku110k",
+      "description": "SKU-110K dense retail shelf object detection dataset (class-agnostic 'product' bounding boxes).",
+      "vn_category": "retail_shelf_scene",
+      "vn_tier": "detector_scene",
+      "min_bboxes": 5,
+      "max_bboxes": 250
+    },
+    "freiburg_groceries": {
+      "kaggle_dataset": "mayarmohamedswilam/freiburg-groceries",
+      "description": "Freiburg Groceries (25 retail classes). Filtered strictly to packaged convenience-store equivalents matching VN tap hoa form factors (cans, bottles, pouches, boxes).",
+      "class_map": {
+        "SODA": {
+          "vn_category": "beverages_soft_drinks",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "WATER": {
+          "vn_category": "beverages_water",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "JUICE": {
+          "vn_category": "beverages_soft_drinks",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "MILK": {
+          "vn_category": "beverages_dairy_coffee",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "COFFEE": {
+          "vn_category": "beverages_dairy_coffee",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "TEA": {
+          "vn_category": "beverages_soft_drinks",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "CHIPS": {
+          "vn_category": "snacks_chips",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "CAKE": {
+          "vn_category": "biscuits_cakes",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "CHOCOLATE": {
+          "vn_category": "confectionery_gum",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "CANDY": {
+          "vn_category": "confectionery_gum",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "OIL": {
+          "vn_category": "condiments_cooking",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "TOMATO_SAUCE": {
+          "vn_category": "condiments_cooking",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "VINEGAR": {
+          "vn_category": "condiments_cooking",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "SPICES": {
+          "vn_category": "condiments_cooking",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "FISH": {
+          "vn_category": "condiments_cooking",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "PASTA": {
+          "vn_category": "instant_noodles",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "BEANS": {
+          "vn_category": null,
+          "vn_tier": null,
+          "keep": false,
+          "reason": "Western canned beans rare in VN tap hoa"
+        },
+        "CEREAL": {
+          "vn_category": null,
+          "vn_tier": null,
+          "keep": false,
+          "reason": "Large Western breakfast cereal boxes uncommon in small VN tap hoa"
+        },
+        "CORN": {
+          "vn_category": null,
+          "vn_tier": null,
+          "keep": false,
+          "reason": "Canned sweet corn low relevance"
+        },
+        "FLOUR": {
+          "vn_category": null,
+          "vn_tier": null,
+          "keep": false,
+          "reason": "European baking flour paper bags differ from VN packaging"
+        },
+        "HONEY": {
+          "vn_category": null,
+          "vn_tier": null,
+          "keep": false,
+          "reason": "European glass honey jars low relevance"
+        },
+        "JAM": {
+          "vn_category": null,
+          "vn_tier": null,
+          "keep": false,
+          "reason": "European fruit jam jars rare in VN tap hoa"
+        },
+        "NUTS": {
+          "vn_category": null,
+          "vn_tier": null,
+          "keep": false,
+          "reason": "Western trail-mix jars/bags low match"
+        },
+        "RICE": {
+          "vn_category": null,
+          "vn_tier": null,
+          "keep": false,
+          "reason": "Small EU cardboard rice boxes differ from VN 5kg/10kg sacks"
+        },
+        "SUGAR": {
+          "vn_category": null,
+          "vn_tier": null,
+          "keep": false,
+          "reason": "EU paper sugar bricks differ from VN 1kg plastic pouches"
+        }
+      }
+    },
+    "grocery_store_packaged": {
+      "github_repo": "marcusklasson/GroceryStoreDataset",
+      "description": "GroceryStoreDataset real in-store smartphone photos. Filtered strictly to packaged cartons/bottles (Juice, Milk, Oat-Milk, Soy-Milk, Yoghurt); excludes loose fresh fruits and vegetables.",
+      "coarse_class_map": {
+        "Juice": {
+          "vn_category": "beverages_soft_drinks",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "Milk": {
+          "vn_category": "beverages_dairy_coffee",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "Oat-Milk": {
+          "vn_category": "beverages_dairy_coffee",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "Soy-Milk": {
+          "vn_category": "beverages_dairy_coffee",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        },
+        "Yoghurt": {
+          "vn_category": "beverages_dairy_coffee",
+          "vn_tier": "vn_equivalent",
+          "keep": true
+        }
+      }
+    }
+  },
+  "quality_gates": {
+    "min_width_px": 64,
+    "min_height_px": 64,
+    "max_aspect_ratio": 6.0,
+    "allowed_formats": ["JPEG", "PNG", "WEBP"],
+    "dedup_by_sha256": true,
+    "max_image_dim_saved": 1280
+  }
+}

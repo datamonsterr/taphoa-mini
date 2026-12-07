@@ -1,0 +1,1525 @@
+{
+  "schema_version": "1.0.0",
+  "catalog_name": "vn_taphoa_100_skus",
+  "description": "Canonical 100 popular Vietnamese neighborhood convenience store (tạp hóa) SKUs for detector + embedder training and hard-negative lookalike evaluation.",
+  "total_skus": 100,
+  "categories": [
+    "beverages",
+    "instant_noodles_food",
+    "snacks_confectionery",
+    "sauces_condiments",
+    "household_personal_misc"
+  ],
+  "packaging_types": [
+    "can",
+    "pet_bottle",
+    "sachet",
+    "box",
+    "pouch",
+    "tube",
+    "pack",
+    "loose"
+  ],
+  "skus": [
+    {
+      "id": "coca-cola-can-320ml",
+      "name_vi": "Nước ngọt Coca-Cola lon 320ml",
+      "name_en": "Coca-Cola Original Can 320ml",
+      "brand": "Coca-Cola",
+      "category": "beverages",
+      "packaging": "can",
+      "lookalike_group": "cocacola_cans",
+      "typical_price_vnd": 10000,
+      "search_queries": [
+        "Coca Cola lon 320ml Vietnam",
+        "Coca Cola Original can 320ml",
+        "nuoc ngot Coca Cola lon do"
+      ]
+    },
+    {
+      "id": "coca-cola-zero-can-320ml",
+      "name_vi": "Nước ngọt Coca-Cola Zero Sugar lon 320ml",
+      "name_en": "Coca-Cola Zero Sugar Can 320ml",
+      "brand": "Coca-Cola",
+      "category": "beverages",
+      "packaging": "can",
+      "lookalike_group": "cocacola_cans",
+      "typical_price_vnd": 10000,
+      "search_queries": [
+        "Coca Cola Zero Sugar lon 320ml Vietnam",
+        "Coca Cola khong duong lon 320ml",
+        "Coke Zero can Vietnam"
+      ]
+    },
+    {
+      "id": "pepsi-can-320ml",
+      "name_vi": "Nước ngọt Pepsi lon 320ml",
+      "name_en": "Pepsi Cola Can 320ml",
+      "brand": "Pepsi",
+      "category": "beverages",
+      "packaging": "can",
+      "lookalike_group": "pepsi_cans",
+      "typical_price_vnd": 10000,
+      "search_queries": [
+        "Pepsi lon 320ml Vietnam",
+        "nuoc ngot Pepsi lon xanh 320ml",
+        "Pepsi can Vietnam"
+      ]
+    },
+    {
+      "id": "pepsi-black-can-320ml",
+      "name_vi": "Nước ngọt Pepsi Không Calo lon 320ml",
+      "name_en": "Pepsi Black Zero Calorie Can 320ml",
+      "brand": "Pepsi",
+      "category": "beverages",
+      "packaging": "can",
+      "lookalike_group": "pepsi_cans",
+      "typical_price_vnd": 10000,
+      "search_queries": [
+        "Pepsi khong calo lon 320ml",
+        "Pepsi Black lon den Vietnam",
+        "Pepsi Zero Sugar can Vietnam"
+      ]
+    },
+    {
+      "id": "7up-can-320ml",
+      "name_vi": "Nước ngọt 7Up vị chanh lon 320ml",
+      "name_en": "7Up Lemon-Lime Can 320ml",
+      "brand": "7Up",
+      "category": "beverages",
+      "packaging": "can",
+      "lookalike_group": "lemon_lime_cans",
+      "typical_price_vnd": 10000,
+      "search_queries": [
+        "7Up lon 320ml Vietnam",
+        "nuoc ngot 7Up vi chanh lon",
+        "7Up can Vietnam"
+      ]
+    },
+    {
+      "id": "sprite-can-320ml",
+      "name_vi": "Nước ngọt Sprite vị chanh lon 320ml",
+      "name_en": "Sprite Lemon-Lime Can 320ml",
+      "brand": "Sprite",
+      "category": "beverages",
+      "packaging": "can",
+      "lookalike_group": "lemon_lime_cans",
+      "typical_price_vnd": 10000,
+      "search_queries": [
+        "Sprite lon 320ml Vietnam",
+        "nuoc ngot Sprite lon xanh",
+        "Sprite can Vietnam"
+      ]
+    },
+    {
+      "id": "fanta-orange-can-320ml",
+      "name_vi": "Nước ngọt Fanta hương cam lon 320ml",
+      "name_en": "Fanta Orange Soda Can 320ml",
+      "brand": "Fanta",
+      "category": "beverages",
+      "packaging": "can",
+      "lookalike_group": "orange_soda_cans",
+      "typical_price_vnd": 10000,
+      "search_queries": [
+        "Fanta cam lon 320ml Vietnam",
+        "nuoc ngot Fanta huong cam lon",
+        "Fanta orange can Vietnam"
+      ]
+    },
+    {
+      "id": "mirinda-orange-can-320ml",
+      "name_vi": "Nước ngọt Mirinda hương cam lon 320ml",
+      "name_en": "Mirinda Orange Soda Can 320ml",
+      "brand": "Mirinda",
+      "category": "beverages",
+      "packaging": "can",
+      "lookalike_group": "orange_soda_cans",
+      "typical_price_vnd": 10000,
+      "search_queries": [
+        "Mirinda cam lon 320ml Vietnam",
+        "nuoc ngot Mirinda huong cam",
+        "Mirinda orange can"
+      ]
+    },
+    {
+      "id": "sting-dau-pet-330ml",
+      "name_vi": "Nước tăng lực Sting Dâu chai 330ml",
+      "name_en": "Sting Strawberry Energy Drink PET Bottle 330ml",
+      "brand": "Sting",
+      "category": "beverages",
+      "packaging": "pet_bottle",
+      "lookalike_group": "sting_bottles",
+      "typical_price_vnd": 10000,
+      "search_queries": [
+        "Sting dau chai 330ml",
+        "nuoc tang luc Sting do chai nhua",
+        "Sting strawberry bottle Vietnam"
+      ]
+    },
+    {
+      "id": "sting-vang-pet-330ml",
+      "name_vi": "Nước tăng lực Sting Vàng nhân sâm chai 330ml",
+      "name_en": "Sting Gold Rush Energy Drink PET Bottle 330ml",
+      "brand": "Sting",
+      "category": "beverages",
+      "packaging": "pet_bottle",
+      "lookalike_group": "sting_bottles",
+      "typical_price_vnd": 10000,
+      "search_queries": [
+        "Sting vang chai 330ml",
+        "nuoc tang luc Sting vang nhan sam",
+        "Sting gold bottle Vietnam"
+      ]
+    },
+    {
+      "id": "red-bull-can-250ml",
+      "name_vi": "Nước tăng lực Red Bull (Bò Húc) lon 250ml",
+      "name_en": "Red Bull Energy Drink Can 250ml (Vietnam Gold Can)",
+      "brand": "Red Bull",
+      "category": "beverages",
+      "packaging": "can",
+      "lookalike_group": "energy_cans",
+      "typical_price_vnd": 12000,
+      "search_queries": [
+        "Red Bull lon 250ml Vietnam",
+        "nuoc tang luc Bo Huc lon vang",
+        "Red Bull gold can 250ml Vietnam"
+      ]
+    },
+    {
+      "id": "warrior-dau-can-325ml",
+      "name_vi": "Nước tăng lực Warrior hương dâu lon 325ml",
+      "name_en": "Warrior Strawberry Energy Drink Can 325ml",
+      "brand": "Warrior",
+      "category": "beverages",
+      "packaging": "can",
+      "lookalike_group": "energy_cans",
+      "typical_price_vnd": 12000,
+      "search_queries": [
+        "Warrior dau lon 325ml Vietnam",
+        "nuoc tang luc Warrior lon do",
+        "Warrior energy drink can"
+      ]
+    },
+    {
+      "id": "number-1-pet-330ml",
+      "name_vi": "Nước tăng lực Number 1 chai 330ml",
+      "name_en": "Number 1 Energy Drink PET Bottle 330ml",
+      "brand": "Number 1 (THP)",
+      "category": "beverages",
+      "packaging": "pet_bottle",
+      "lookalike_group": "yellow_energy_bottles",
+      "typical_price_vnd": 10000,
+      "search_queries": [
+        "nuoc tang luc Number 1 chai 330ml",
+        "Number 1 Tan Hiep Phat chai nhua",
+        "Number 1 energy drink Vietnam"
+      ]
+    },
+    {
+      "id": "compact-pet-330ml",
+      "name_vi": "Nước tăng lực Compact vị cherry/nguyên bản chai 330ml",
+      "name_en": "Compact Energy Drink PET Bottle 330ml",
+      "brand": "Compact (Masan)",
+      "category": "beverages",
+      "packaging": "pet_bottle",
+      "lookalike_group": "yellow_energy_bottles",
+      "typical_price_vnd": 10000,
+      "search_queries": [
+        "nuoc tang luc Compact chai 330ml",
+        "Compact energy drink Vietnam",
+        "nuoc tang luc Compact Masan"
+      ]
+    },
+    {
+      "id": "c2-tra-xanh-chanh-pet-360ml",
+      "name_vi": "Trà xanh C2 hương chanh chai 360ml",
+      "name_en": "C2 Green Tea Lemon PET Bottle 360ml",
+      "brand": "C2 (URC)",
+      "category": "beverages",
+      "packaging": "pet_bottle",
+      "lookalike_group": "bottled_green_tea",
+      "typical_price_vnd": 8000,
+      "search_queries": [
+        "tra xanh C2 huong chanh 360ml",
+        "C2 chanh chai nhua Vietnam",
+        "C2 green tea lemon bottle"
+      ]
+    },
+    {
+      "id": "c2-tra-xanh-dao-pet-360ml",
+      "name_vi": "Trà xanh C2 hương đào chai 360ml",
+      "name_en": "C2 Green Tea Peach PET Bottle 360ml",
+      "brand": "C2 (URC)",
+      "category": "beverages",
+      "packaging": "pet_bottle",
+      "lookalike_group": "bottled_green_tea",
+      "typical_price_vnd": 8000,
+      "search_queries": [
+        "tra xanh C2 huong dao 360ml",
+        "C2 dao chai nhua Vietnam",
+        "C2 green tea peach bottle"
+      ]
+    },
+    {
+      "id": "tra-xanh-khong-do-pet-455ml",
+      "name_vi": "Trà Xanh Không Độ vị chanh chai 455ml",
+      "name_en": "Tra Xanh Khong Do (Zero Degree) Green Tea PET Bottle 455ml",
+      "brand": "Trà Xanh Không Độ (THP)",
+      "category": "beverages",
+      "packaging": "pet_bottle",
+      "lookalike_group": "bottled_green_tea",
+      "typical_price_vnd": 10000,
+      "search_queries": [
+        "Tra Xanh Khong Do chai 455ml",
+        "Tra xanh 0 do Tan Hiep Phat",
+        "Zero Degree green tea Vietnam"
+      ]
+    },
+    {
+      "id": "tra-o-long-tea-plus-pet-450ml",
+      "name_vi": "Trà Ô Long TEA+ Plus chai 450ml",
+      "name_en": "Suntory TEA+ Plus Oolong Tea PET Bottle 450ml",
+      "brand": "TEA+ Plus",
+      "category": "beverages",
+      "packaging": "pet_bottle",
+      "lookalike_group": "bottled_green_tea",
+      "typical_price_vnd": 10000,
+      "search_queries": [
+        "Tra O Long TEA Plus chai 450ml",
+        "Tea Plus Oolong Vietnam",
+        "nuoc tra O Long Tea+"
+      ]
+    },
+    {
+      "id": "revive-chanh-muoi-pet-390ml",
+      "name_vi": "Nước uống isotonic Revive Chanh Muối chai 390ml",
+      "name_en": "7Up Revive Salted Lemon Isotonic Drink PET Bottle 390ml",
+      "brand": "Revive",
+      "category": "beverages",
+      "packaging": "pet_bottle",
+      "lookalike_group": "revive_bottles",
+      "typical_price_vnd": 10000,
+      "search_queries": [
+        "Revive chanh muoi chai 390ml",
+        "nuoc bu khoang Revive chanh muoi",
+        "Revive salted lemon Vietnam"
+      ]
+    },
+    {
+      "id": "revive-original-pet-500ml",
+      "name_vi": "Nước uống isotonic Revive vị nguyên bản chai 500ml",
+      "name_en": "7Up Revive Original Isotonic Drink PET Bottle 500ml",
+      "brand": "Revive",
+      "category": "beverages",
+      "packaging": "pet_bottle",
+      "lookalike_group": "revive_bottles",
+      "typical_price_vnd": 10000,
+      "search_queries": [
+        "Revive trang chai 500ml",
+        "nuoc uong Revive nguyen ban",
+        "7Up Revive bottle Vietnam"
+      ]
+    },
+    {
+      "id": "lavie-water-pet-500ml",
+      "name_vi": "Nước khoáng thiên nhiên La Vie chai 500ml",
+      "name_en": "La Vie Natural Mineral Water PET Bottle 500ml",
+      "brand": "La Vie",
+      "category": "beverages",
+      "packaging": "pet_bottle",
+      "lookalike_group": "bottled_water",
+      "typical_price_vnd": 5000,
+      "search_queries": [
+        "nuoc khoang La Vie 500ml",
+        "La Vie mineral water bottle Vietnam",
+        "chai nuoc Lavie 500ml"
+      ]
+    },
+    {
+      "id": "aquafina-water-pet-500ml",
+      "name_vi": "Nước tinh khiết Aquafina chai 500ml",
+      "name_en": "Aquafina Purified Water PET Bottle 500ml",
+      "brand": "Aquafina",
+      "category": "beverages",
+      "packaging": "pet_bottle",
+      "lookalike_group": "bottled_water",
+      "typical_price_vnd": 5000,
+      "search_queries": [
+        "nuoc tinh khiet Aquafina 500ml",
+        "Aquafina water bottle Vietnam",
+        "chai nuoc Aquafina 500ml"
+      ]
+    },
+    {
+      "id": "vinamilk-tuoi-co-duong-180ml",
+      "name_vi": "Sữa tươi tiệt trùng Vinamilk 100% có đường hộp 180ml",
+      "name_en": "Vinamilk 100% Sweetened Fresh Milk Carton 180ml",
+      "brand": "Vinamilk",
+      "category": "beverages",
+      "packaging": "box",
+      "lookalike_group": "uht_milk_boxes",
+      "typical_price_vnd": 8000,
+      "search_queries": [
+        "sua tuoi Vinamilk 100% co duong 180ml",
+        "Vinamilk milk carton 180ml",
+        "hop sua Vinamilk xanh"
+      ]
+    },
+    {
+      "id": "th-true-milk-co-duong-180ml",
+      "name_vi": "Sữa tươi tiệt trùng TH True Milk có đường hộp 180ml",
+      "name_en": "TH True Milk Sweetened Fresh Milk Carton 180ml",
+      "brand": "TH True Milk",
+      "category": "beverages",
+      "packaging": "box",
+      "lookalike_group": "uht_milk_boxes",
+      "typical_price_vnd": 9000,
+      "search_queries": [
+        "sua tuoi TH True Milk co duong 180ml",
+        "TH True Milk carton 180ml Vietnam",
+        "hop sua TH True Milk"
+      ]
+    },
+    {
+      "id": "milo-uong-lien-180ml",
+      "name_vi": "Thức uống lúa mạch Nestlé Milo hộp 180ml",
+      "name_en": "Nestle Milo Active-Go Chocolate Malt Drink Carton 180ml",
+      "brand": "Milo (Nestlé)",
+      "category": "beverages",
+      "packaging": "box",
+      "lookalike_group": "uht_milk_boxes",
+      "typical_price_vnd": 8000,
+      "search_queries": [
+        "sua Milo hop 180ml Vietnam",
+        "Nestle Milo carton 180ml",
+        "hop sua Milo xanh la"
+      ]
+    },
+    {
+      "id": "bia-saigon-special-can-330ml",
+      "name_vi": "Bia Saigon Special lon 330ml",
+      "name_en": "Saigon Special Beer Can 330ml",
+      "brand": "Sabeco (Bia Saigon)",
+      "category": "beverages",
+      "packaging": "can",
+      "lookalike_group": "vietnamese_beer_cans",
+      "typical_price_vnd": 15000,
+      "search_queries": [
+        "Bia Saigon Special lon 330ml",
+        "Saigon Special beer can green",
+        "bia Sai Gon lun lon 330ml"
+      ]
+    },
+    {
+      "id": "bia-tiger-can-330ml",
+      "name_vi": "Bia Tiger lon 330ml",
+      "name_en": "Tiger Beer Can 330ml",
+      "brand": "Tiger",
+      "category": "beverages",
+      "packaging": "can",
+      "lookalike_group": "vietnamese_beer_cans",
+      "typical_price_vnd": 16000,
+      "search_queries": [
+        "Bia Tiger lon 330ml Vietnam",
+        "Tiger beer can 330ml",
+        "bia Tiger xanh lon"
+      ]
+    },
+    {
+      "id": "bia-333-can-330ml",
+      "name_vi": "Bia 333 Export lon 330ml",
+      "name_en": "333 Export Beer Can 330ml",
+      "brand": "Sabeco (333)",
+      "category": "beverages",
+      "packaging": "can",
+      "lookalike_group": "vietnamese_beer_cans",
+      "typical_price_vnd": 13000,
+      "search_queries": [
+        "Bia 333 lon 330ml Vietnam",
+        "333 beer can Vietnam",
+        "bia Ba Ba Ba lon 330ml"
+      ]
+    },
+    {
+      "id": "hao-hao-tom-chua-cay-75g",
+      "name_vi": "Mì ăn liền Hảo Hảo Tôm Chua Cay gói 75g",
+      "name_en": "Acecook Hao Hao Hot & Sour Shrimp Instant Noodles 75g",
+      "brand": "Hảo Hảo (Acecook)",
+      "category": "instant_noodles_food",
+      "packaging": "pouch",
+      "lookalike_group": "hao_hao_noodles",
+      "typical_price_vnd": 4500,
+      "search_queries": [
+        "mi Hao Hao tom chua cay 75g",
+        "Hao Hao instant noodles pink pack",
+        "Acecook Hao Hao shrimp Vietnam"
+      ]
+    },
+    {
+      "id": "hao-hao-sa-te-hanh-tim-75g",
+      "name_vi": "Mì ăn liền Hảo Hảo Sa Tế Hành Tím gói 75g",
+      "name_en": "Acecook Hao Hao Sate Onion Instant Noodles 75g",
+      "brand": "Hảo Hảo (Acecook)",
+      "category": "instant_noodles_food",
+      "packaging": "pouch",
+      "lookalike_group": "hao_hao_noodles",
+      "typical_price_vnd": 4500,
+      "search_queries": [
+        "mi Hao Hao sa te hanh tim 75g",
+        "Hao Hao sate onion noodles purple pack",
+        "mi Hao Hao tim"
+      ]
+    },
+    {
+      "id": "hao-hao-suon-heo-toi-phi-74g",
+      "name_vi": "Mì ăn liền Hảo Hảo Sườn Heo Tỏi Phi gói 74g",
+      "name_en": "Acecook Hao Hao Pork Rib Garlic Instant Noodles 74g",
+      "brand": "Hảo Hảo (Acecook)",
+      "category": "instant_noodles_food",
+      "packaging": "pouch",
+      "lookalike_group": "hao_hao_noodles",
+      "typical_price_vnd": 4500,
+      "search_queries": [
+        "mi Hao Hao suon heo toi phi 74g",
+        "Hao Hao pork rib noodles blue pack",
+        "mi Hao Hao xanh duong"
+      ]
+    },
+    {
+      "id": "hao-hao-mi-xao-tom-hanh-75g",
+      "name_vi": "Mì xào khô Hảo Hảo Hương Vị Tôm Hành gói 75g",
+      "name_en": "Acecook Hao Hao Stir-Fried Shrimp Onion Instant Noodles 75g",
+      "brand": "Hảo Hảo (Acecook)",
+      "category": "instant_noodles_food",
+      "packaging": "pouch",
+      "lookalike_group": "hao_hao_noodles",
+      "typical_price_vnd": 5000,
+      "search_queries": [
+        "mi xao Hao Hao tom hanh 75g",
+        "Hao Hao stir fried noodles green pack",
+        "mi xao kho Hao Hao"
+      ]
+    },
+    {
+      "id": "omachi-xot-bo-ham-80g",
+      "name_vi": "Mì khoai tây Omachi Xốt Bò Hầm gói 80g",
+      "name_en": "Omachi Potato Noodles Stewed Beef Sauce 80g",
+      "brand": "Omachi (Masan)",
+      "category": "instant_noodles_food",
+      "packaging": "pouch",
+      "lookalike_group": "omachi_noodles",
+      "typical_price_vnd": 8000,
+      "search_queries": [
+        "mi Omachi xot bo ham 80g",
+        "Omachi beef stew instant noodles",
+        "mi khoai tay Omachi do"
+      ]
+    },
+    {
+      "id": "omachi-tom-chua-cay-80g",
+      "name_vi": "Mì khoai tây Omachi Tôm Chua Cay gói 80g",
+      "name_en": "Omachi Potato Noodles Hot & Sour Shrimp 80g",
+      "brand": "Omachi (Masan)",
+      "category": "instant_noodles_food",
+      "packaging": "pouch",
+      "lookalike_group": "omachi_noodles",
+      "typical_price_vnd": 8000,
+      "search_queries": [
+        "mi Omachi tom chua cay 80g",
+        "Omachi shrimp instant noodles orange",
+        "mi khoai tay Omachi cam"
+      ]
+    },
+    {
+      "id": "kokomi-tom-chua-cay-65g",
+      "name_vi": "Mì Kokomi Đại Tôm Chua Cay gói 65g",
+      "name_en": "Kokomi Hot & Sour Shrimp Instant Noodles 65g",
+      "brand": "Kokomi (Masan)",
+      "category": "instant_noodles_food",
+      "packaging": "pouch",
+      "lookalike_group": "budget_noodles",
+      "typical_price_vnd": 4000,
+      "search_queries": [
+        "mi Kokomi tom chua cay 65g",
+        "Kokomi instant noodles Vietnam",
+        "mi Kokomi Dai"
+      ]
+    },
+    {
+      "id": "gau-do-tom-chua-cay-63g",
+      "name_vi": "Mì Gấu Đỏ Tôm Chua Cay gói 63g",
+      "name_en": "Gau Do Hot & Sour Shrimp Instant Noodles 63g",
+      "brand": "Gấu Đỏ (Asia Foods)",
+      "category": "instant_noodles_food",
+      "packaging": "pouch",
+      "lookalike_group": "budget_noodles",
+      "typical_price_vnd": 4000,
+      "search_queries": [
+        "mi Gau Do tom chua cay 63g",
+        "Gau Do instant noodles Vietnam",
+        "mi tom Gau Do"
+      ]
+    },
+    {
+      "id": "cung-dinh-suon-ham-ngu-qua-80g",
+      "name_vi": "Mì khoai tây Cung Đình Sườn Hầm Ngũ Quả gói 80g",
+      "name_en": "Cung Dinh Potato Noodles Pork Rib Stew 80g",
+      "brand": "Cung Đình (Micoem)",
+      "category": "instant_noodles_food",
+      "packaging": "pouch",
+      "lookalike_group": "omachi_noodles",
+      "typical_price_vnd": 7500,
+      "search_queries": [
+        "mi Cung Dinh suon ham ngu qua 80g",
+        "Cung Dinh instant noodles Vietnam",
+        "mi khoai tay Cung Dinh"
+      ]
+    },
+    {
+      "id": "modern-lau-thai-tom-ly-65g",
+      "name_vi": "Mì ly Modern Lẩu Thái Tôm 65g",
+      "name_en": "Acecook Modern Thai Hotpot Shrimp Cup Noodles 65g",
+      "brand": "Modern (Acecook)",
+      "category": "instant_noodles_food",
+      "packaging": "pack",
+      "lookalike_group": "cup_noodles",
+      "typical_price_vnd": 9000,
+      "search_queries": [
+        "mi ly Modern lau thai tom 65g",
+        "Acecook Modern cup noodles Vietnam",
+        "mi coc Modern do"
+      ]
+    },
+    {
+      "id": "hao-hao-handy-ly-67g",
+      "name_vi": "Mì ly Handy Hảo Hảo Tôm Chua Cay 67g",
+      "name_en": "Acecook Handy Hao Hao Shrimp Cup Noodles 67g",
+      "brand": "Hảo Hảo (Acecook)",
+      "category": "instant_noodles_food",
+      "packaging": "pack",
+      "lookalike_group": "cup_noodles",
+      "typical_price_vnd": 10000,
+      "search_queries": [
+        "mi ly Handy Hao Hao 67g",
+        "Handy Hao Hao cup noodles Vietnam",
+        "mi coc Hao Hao tom chua cay"
+      ]
+    },
+    {
+      "id": "pho-de-nhat-bo-65g",
+      "name_vi": "Phở ăn liền Đệ Nhất hương vị Bò gói 65g",
+      "name_en": "Acecook De Nhat Instant Beef Pho 65g",
+      "brand": "Đệ Nhất (Acecook)",
+      "category": "instant_noodles_food",
+      "packaging": "pouch",
+      "lookalike_group": "instant_pho_hu_tieu",
+      "typical_price_vnd": 8000,
+      "search_queries": [
+        "pho De Nhat bo 65g",
+        "Acecook De Nhat instant pho Vietnam",
+        "pho goi De Nhat"
+      ]
+    },
+    {
+      "id": "hu-tieu-nhip-song-nam-vang-70g",
+      "name_vi": "Hủ tiếu ăn liền Nhịp Sống Nam Vang gói 70g",
+      "name_en": "Acecook Nhip Song Nam Vang Instant Rice Noodles 70g",
+      "brand": "Nhịp Sống (Acecook)",
+      "category": "instant_noodles_food",
+      "packaging": "pouch",
+      "lookalike_group": "instant_pho_hu_tieu",
+      "typical_price_vnd": 8000,
+      "search_queries": [
+        "hu tieu Nhip Song Nam Vang 70g",
+        "Acecook Nhip Song hu tieu",
+        "hu tieu goi Nhip Song"
+      ]
+    },
+    {
+      "id": "chao-tuoi-sg-food-thit-bam-240g",
+      "name_vi": "Cháo tươi SG Food Thịt Bằm gói 240g",
+      "name_en": "SG Food Ready-to-Eat Minced Pork Porridge Pouch 240g",
+      "brand": "SG Food",
+      "category": "instant_noodles_food",
+      "packaging": "pouch",
+      "lookalike_group": null,
+      "typical_price_vnd": 19000,
+      "search_queries": [
+        "chao tuoi SG Food thit bam 240g",
+        "SG Food fresh porridge pouch Vietnam",
+        "chao goi SG Food"
+      ]
+    },
+    {
+      "id": "xuc-xich-vissan-heo-40g",
+      "name_vi": "Xúc xích tiệt trùng Vissan Heo cây 40g",
+      "name_en": "Vissan Sterilized Pork Sausage 40g",
+      "brand": "Vissan",
+      "category": "instant_noodles_food",
+      "packaging": "pack",
+      "lookalike_group": "sausage_packs",
+      "typical_price_vnd": 6000,
+      "search_queries": [
+        "xuc xich tiet trung Vissan heo 40g",
+        "Vissan sausage Vietnam",
+        "xuc xich Vissan goi 5 cay"
+      ]
+    },
+    {
+      "id": "xuc-xich-cp-heo-40g",
+      "name_vi": "Xúc xích tiệt trùng C.P. Heo cây 40g",
+      "name_en": "C.P. Sterilized Pork Sausage 40g",
+      "brand": "C.P. Vietnam",
+      "category": "instant_noodles_food",
+      "packaging": "pack",
+      "lookalike_group": "sausage_packs",
+      "typical_price_vnd": 6000,
+      "search_queries": [
+        "xuc xich tiet trung CP heo",
+        "CP sausage Vietnam convenience store",
+        "xuc xich CP goi"
+      ]
+    },
+    {
+      "id": "ca-moi-3-co-gai-155g",
+      "name_vi": "Cá nục sốt cà 3 Cô Gái hộp 155g",
+      "name_en": "Three Lady Cooks Sardines in Tomato Sauce Can 155g",
+      "brand": "3 Cô Gái",
+      "category": "instant_noodles_food",
+      "packaging": "can",
+      "lookalike_group": null,
+      "typical_price_vnd": 22000,
+      "search_queries": [
+        "ca moi 3 Co Gai 155g",
+        "Three Lady Cooks canned fish Vietnam",
+        "ca hop 3 Co Gai"
+      ]
+    },
+    {
+      "id": "banh-mi-tuoi-kinh-do-bo-sua-80g",
+      "name_vi": "Bánh mì tươi Kinh Đô vị bơ sữa gói 80g",
+      "name_en": "Kinh Do Fresh Butter Milk Bread 80g",
+      "brand": "Kinh Đô (Mondelez)",
+      "category": "instant_noodles_food",
+      "packaging": "pouch",
+      "lookalike_group": null,
+      "typical_price_vnd": 10000,
+      "search_queries": [
+        "banh mi tuoi Kinh Do bo sua 80g",
+        "Kinh Do fresh bread Vietnam",
+        "banh mi Kinh Do goi"
+      ]
+    },
+    {
+      "id": "orion-chocopie-6-cai",
+      "name_vi": "Bánh Orion ChocoPie hộp 6 cái (198g)",
+      "name_en": "Orion ChocoPie Marshmallow Cake Box 6 Packs",
+      "brand": "Orion",
+      "category": "snacks_confectionery",
+      "packaging": "box",
+      "lookalike_group": "orion_cake_boxes",
+      "typical_price_vnd": 28000,
+      "search_queries": [
+        "banh Orion ChocoPie hop 6 cai",
+        "Orion ChocoPie box Vietnam",
+        "hop banh ChocoPie do"
+      ]
+    },
+    {
+      "id": "orion-custas-kem-trung-6-cai",
+      "name_vi": "Bánh bông lan kem trứng Orion Custas hộp 6 cái",
+      "name_en": "Orion Custas Custard Soft Cake Box 6 Packs",
+      "brand": "Orion",
+      "category": "snacks_confectionery",
+      "packaging": "box",
+      "lookalike_group": "orion_cake_boxes",
+      "typical_price_vnd": 29000,
+      "search_queries": [
+        "banh Orion Custas hop 6 cai",
+        "Orion Custas box Vietnam",
+        "hop banh Custas vang"
+      ]
+    },
+    {
+      "id": "solite-bong-lan-cuon-kem-bo",
+      "name_vi": "Bánh bông lan cuộn Kinh Đô Solite kem bơ sữa hộp 8 cái",
+      "name_en": "Kinh Do Solite Butter Cream Sponge Cake Box",
+      "brand": "Kinh Đô (Solite)",
+      "category": "snacks_confectionery",
+      "packaging": "box",
+      "lookalike_group": "orion_cake_boxes",
+      "typical_price_vnd": 26000,
+      "search_queries": [
+        "banh bong lan Solite Kinh Do hop",
+        "Solite butter cream cake Vietnam",
+        "hop banh Solite"
+      ]
+    },
+    {
+      "id": "oreo-vanilla-119g",
+      "name_vi": "Bánh quy sô-cô-la Oreo kem vani gói 119g",
+      "name_en": "Oreo Chocolate Sandwich Cookies Vanilla Cream 119g",
+      "brand": "Oreo (Mondelez)",
+      "category": "snacks_confectionery",
+      "packaging": "pack",
+      "lookalike_group": "cookie_packs",
+      "typical_price_vnd": 15000,
+      "search_queries": [
+        "banh quy Oreo vani 119g Vietnam",
+        "Oreo cookie pack blue Vietnam",
+        "Oreo kem vani goi"
+      ]
+    },
+    {
+      "id": "cosy-marie-136g",
+      "name_vi": "Bánh quy sữa Kinh Đô Cosy Marie gói 136g",
+      "name_en": "Kinh Do Cosy Marie Milk Biscuits 136g",
+      "brand": "Kinh Đô (Cosy)",
+      "category": "snacks_confectionery",
+      "packaging": "pack",
+      "lookalike_group": "cookie_packs",
+      "typical_price_vnd": 14000,
+      "search_queries": [
+        "banh quy Cosy Marie 136g",
+        "Cosy Marie biscuit Kinh Do",
+        "banh Cosy do goi"
+      ]
+    },
+    {
+      "id": "oishi-tom-cay-40g",
+      "name_vi": "Snack Oishi Tôm Cay gói 40g",
+      "name_en": "Oishi Prawn Crackers Spicy 40g",
+      "brand": "Oishi",
+      "category": "snacks_confectionery",
+      "packaging": "pouch",
+      "lookalike_group": "oishi_snacks",
+      "typical_price_vnd": 6000,
+      "search_queries": [
+        "snack Oishi tom cay 40g",
+        "Oishi prawn crackers red pack Vietnam",
+        "bim bim Oishi tom cay"
+      ]
+    },
+    {
+      "id": "oishi-bap-ngot-40g",
+      "name_vi": "Snack Oishi Bắp Ngọt gói 40g",
+      "name_en": "Oishi Sweet Corn Puffs 40g",
+      "brand": "Oishi",
+      "category": "snacks_confectionery",
+      "packaging": "pouch",
+      "lookalike_group": "oishi_snacks",
+      "typical_price_vnd": 6000,
+      "search_queries": [
+        "snack Oishi bap ngot 40g",
+        "Oishi sweet corn snack Vietnam",
+        "bim bim Oishi bap ngot"
+      ]
+    },
+    {
+      "id": "poca-khoai-tay-tu-nhien-52g",
+      "name_vi": "Snack khoai tây Poca / Lay's vị tự nhiên gói 52g",
+      "name_en": "Poca / Lay's Classic Potato Chips 52g",
+      "brand": "Lay's / Poca (PepsiCo)",
+      "category": "snacks_confectionery",
+      "packaging": "pouch",
+      "lookalike_group": "poca_lays_chips",
+      "typical_price_vnd": 12000,
+      "search_queries": [
+        "snack Poca khoai tay tu nhien",
+        "Lays Classic potato chips Vietnam",
+        "bim bim khoai tay Lays vang"
+      ]
+    },
+    {
+      "id": "swing-khoai-tay-bit-tet-63g",
+      "name_vi": "Snack khoai tây Orion Swing vị Bít Tết gói 63g",
+      "name_en": "Orion Swing Steak Flavor Potato Chips 63g",
+      "brand": "Orion (Swing)",
+      "category": "snacks_confectionery",
+      "packaging": "pouch",
+      "lookalike_group": "poca_lays_chips",
+      "typical_price_vnd": 12000,
+      "search_queries": [
+        "snack khoai tay Swing bit tet 63g",
+        "Orion Swing potato chips Vietnam",
+        "bim bim Swing do"
+      ]
+    },
+    {
+      "id": "ostar-khoai-tay-tu-nhien-56g",
+      "name_vi": "Snack khoai tây Orion O'Star vị tự nhiên gói 56g",
+      "name_en": "Orion O'Star Natural Potato Chips 56g",
+      "brand": "Orion (O'Star)",
+      "category": "snacks_confectionery",
+      "packaging": "pouch",
+      "lookalike_group": "poca_lays_chips",
+      "typical_price_vnd": 12000,
+      "search_queries": [
+        "snack khoai tay OStar tu nhien 56g",
+        "Orion OStar potato chips Vietnam",
+        "bim bim O'Star"
+      ]
+    },
+    {
+      "id": "doublemint-gum-5-thanh",
+      "name_vi": "Kẹo cao su Wrigley's Doublemint phong 5 thanh",
+      "name_en": "Wrigley's Doublemint Chewing Gum 5 Sticks",
+      "brand": "Wrigley's",
+      "category": "snacks_confectionery",
+      "packaging": "pack",
+      "lookalike_group": "chewing_gum",
+      "typical_price_vnd": 5000,
+      "search_queries": [
+        "keo cao su Doublemint 5 thanh",
+        "Wrigleys Doublemint gum Vietnam",
+        "singum Doublemint xanh"
+      ]
+    },
+    {
+      "id": "cool-air-gum-bac-ha",
+      "name_vi": "Kẹo cao su Wrigley's Cool Air bạc hà khuynh diệp vỉ",
+      "name_en": "Wrigley's Cool Air Peppermint Eucalyptus Gum Blister Pack",
+      "brand": "Wrigley's",
+      "category": "snacks_confectionery",
+      "packaging": "pack",
+      "lookalike_group": "chewing_gum",
+      "typical_price_vnd": 6000,
+      "search_queries": [
+        "keo cao su Cool Air bac ha",
+        "Wrigleys Cool Air gum Vietnam",
+        "singum Cool Air xanh"
+      ]
+    },
+    {
+      "id": "xylitol-lotte-hu-58g",
+      "name_vi": "Kẹo cao su Lotte Xylitol hương Lime Mint hũ 58g",
+      "name_en": "Lotte Xylitol Lime Mint Chewing Gum Bottle 58g",
+      "brand": "Lotte Xylitol",
+      "category": "snacks_confectionery",
+      "packaging": "pack",
+      "lookalike_group": "chewing_gum",
+      "typical_price_vnd": 28000,
+      "search_queries": [
+        "keo cao su Lotte Xylitol hu 58g",
+        "Lotte Xylitol gum bottle Vietnam",
+        "singum Xylitol xanh"
+      ]
+    },
+    {
+      "id": "keo-alpenliebe-caramel-thoi",
+      "name_vi": "Kẹo sữa hương caramel Alpenliebe thỏi 29g",
+      "name_en": "Alpenliebe Original Caramel Candy Roll 29g",
+      "brand": "Alpenliebe",
+      "category": "snacks_confectionery",
+      "packaging": "pack",
+      "lookalike_group": "hard_candies",
+      "typical_price_vnd": 6000,
+      "search_queries": [
+        "keo Alpenliebe caramel thoi",
+        "Alpenliebe candy roll Vietnam",
+        "keo sua Alpenliebe"
+      ]
+    },
+    {
+      "id": "keo-mentos-bac-ha-37g",
+      "name_vi": "Kẹo nhai Mentos hương bạc hà thỏi 37g",
+      "name_en": "Mentos Mint Chewy Dragees Roll 37g",
+      "brand": "Mentos",
+      "category": "snacks_confectionery",
+      "packaging": "pack",
+      "lookalike_group": "hard_candies",
+      "typical_price_vnd": 8000,
+      "search_queries": [
+        "keo Mentos bac ha thoi 37g",
+        "Mentos mint roll Vietnam",
+        "keo Mentos xanh"
+      ]
+    },
+    {
+      "id": "keo-mut-chupa-chups",
+      "name_vi": "Kẹo mút Chupa Chups hương trái cây",
+      "name_en": "Chupa Chups Fruit Lollipop",
+      "brand": "Chupa Chups",
+      "category": "snacks_confectionery",
+      "packaging": "loose",
+      "lookalike_group": null,
+      "typical_price_vnd": 3000,
+      "search_queries": [
+        "keo mut Chupa Chups Vietnam",
+        "Chupa Chups lollipop",
+        "keo mut Chupa Chups goi"
+      ]
+    },
+    {
+      "id": "hat-huong-duong-chacheer-130g",
+      "name_vi": "Hạt hướng dương ChaCheer vị ngũ vị hương gói 130g",
+      "name_en": "ChaCheer Spiced Sunflower Seeds 130g",
+      "brand": "ChaCheer",
+      "category": "snacks_confectionery",
+      "packaging": "pouch",
+      "lookalike_group": null,
+      "typical_price_vnd": 18000,
+      "search_queries": [
+        "hat huong duong ChaCheer 130g",
+        "ChaCheer sunflower seeds Vietnam",
+        "hat huong duong ba gia"
+      ]
+    },
+    {
+      "id": "dau-phong-tan-tan-cot-dua-90g",
+      "name_vi": "Đậu phộng da cá Tân Tân nước cốt dừa gói 90g",
+      "name_en": "Tan Tan Coconut Milk Coated Peanuts 90g",
+      "brand": "Tân Tân",
+      "category": "snacks_confectionery",
+      "packaging": "pouch",
+      "lookalike_group": null,
+      "typical_price_vnd": 15000,
+      "search_queries": [
+        "dau phong da ca Tan Tan 90g",
+        "Tan Tan coated peanuts Vietnam",
+        "dau phong Tan Tan goi"
+      ]
+    },
+    {
+      "id": "chinsu-nuoc-mam-ca-hoi-500ml",
+      "name_vi": "Nước mắm Chin-Su Hương Cá Hồi chai 500ml",
+      "name_en": "Chin-Su Salmon Flavor Fish Sauce Bottle 500ml",
+      "brand": "Chin-Su (Masan)",
+      "category": "sauces_condiments",
+      "packaging": "pet_bottle",
+      "lookalike_group": "fish_sauce_bottles",
+      "typical_price_vnd": 38000,
+      "search_queries": [
+        "nuoc mam Chin-Su huong ca hoi 500ml",
+        "Chin-Su fish sauce bottle Vietnam",
+        "nuoc mam Chinsu 500ml"
+      ]
+    },
+    {
+      "id": "nam-ngu-nuoc-mam-750ml",
+      "name_vi": "Nước mắm Nam Ngư 3 trong 1 chai 750ml",
+      "name_en": "Nam Ngu 3-in-1 Fish Sauce Bottle 750ml",
+      "brand": "Nam Ngư (Masan)",
+      "category": "sauces_condiments",
+      "packaging": "pet_bottle",
+      "lookalike_group": "fish_sauce_bottles",
+      "typical_price_vnd": 36000,
+      "search_queries": [
+        "nuoc mam Nam Ngu 750ml",
+        "Nam Ngu fish sauce bottle Vietnam",
+        "chai nuoc mam Nam Ngu"
+      ]
+    },
+    {
+      "id": "nam-ngu-de-nhi-900ml",
+      "name_vi": "Nước mắm Nam Ngư Đệ Nhị chai 900ml",
+      "name_en": "Nam Ngu De Nhi Fish Sauce Bottle 900ml",
+      "brand": "Nam Ngư (Masan)",
+      "category": "sauces_condiments",
+      "packaging": "pet_bottle",
+      "lookalike_group": "fish_sauce_bottles",
+      "typical_price_vnd": 25000,
+      "search_queries": [
+        "nuoc mam Nam Ngu De Nhi 900ml",
+        "Nam Ngu De Nhi fish sauce",
+        "chai nuoc mam De Nhi"
+      ]
+    },
+    {
+      "id": "chinsu-tuong-ot-250g",
+      "name_vi": "Tương ớt Chin-Su chai 250g",
+      "name_en": "Chin-Su Hot Chili Sauce Bottle 250g",
+      "brand": "Chin-Su (Masan)",
+      "category": "sauces_condiments",
+      "packaging": "pet_bottle",
+      "lookalike_group": "chili_sauce_bottles",
+      "typical_price_vnd": 15000,
+      "search_queries": [
+        "tuong ot Chin-Su 250g",
+        "Chin-Su chili sauce bottle Vietnam",
+        "chai tuong ot Chinsu"
+      ]
+    },
+    {
+      "id": "chinsu-tuong-ca-250g",
+      "name_vi": "Tương cà Chin-Su chai 250g",
+      "name_en": "Chin-Su Tomato Ketchup Bottle 250g",
+      "brand": "Chin-Su (Masan)",
+      "category": "sauces_condiments",
+      "packaging": "pet_bottle",
+      "lookalike_group": "chili_sauce_bottles",
+      "typical_price_vnd": 15000,
+      "search_queries": [
+        "tuong ca Chin-Su 250g",
+        "Chin-Su tomato ketchup Vietnam",
+        "chai tuong ca Chinsu"
+      ]
+    },
+    {
+      "id": "cholimex-tuong-ot-270g",
+      "name_vi": "Tương ớt Cholimex chai 270g",
+      "name_en": "Cholimex Chili Sauce Bottle 270g",
+      "brand": "Cholimex",
+      "category": "sauces_condiments",
+      "packaging": "pet_bottle",
+      "lookalike_group": "chili_sauce_bottles",
+      "typical_price_vnd": 13000,
+      "search_queries": [
+        "tuong ot Cholimex 270g",
+        "Cholimex chili sauce bottle Vietnam",
+        "chai tuong ot Cholimex"
+      ]
+    },
+    {
+      "id": "maggi-nuoc-tuong-300ml",
+      "name_vi": "Nước tương đậu nành Maggi chai 300ml",
+      "name_en": "Maggi Soy Sauce Bottle 300ml",
+      "brand": "Maggi (Nestlé)",
+      "category": "sauces_condiments",
+      "packaging": "pet_bottle",
+      "lookalike_group": "soy_sauce_bottles",
+      "typical_price_vnd": 18000,
+      "search_queries": [
+        "nuoc tuong Maggi 300ml",
+        "Maggi soy sauce Vietnam",
+        "xi dau Maggi chai"
+      ]
+    },
+    {
+      "id": "tam-thai-tu-nuoc-tuong-500ml",
+      "name_vi": "Nước tương Tam Thái Tử Nhất Ca chai 500ml",
+      "name_en": "Tam Thai Tu Nhat Ca Soy Sauce Bottle 500ml",
+      "brand": "Tam Thái Tử (Masan)",
+      "category": "sauces_condiments",
+      "packaging": "pet_bottle",
+      "lookalike_group": "soy_sauce_bottles",
+      "typical_price_vnd": 15000,
+      "search_queries": [
+        "nuoc tuong Tam Thai Tu 500ml",
+        "Tam Thai Tu soy sauce Vietnam",
+        "xi dau Tam Thai Tu"
+      ]
+    },
+    {
+      "id": "neptune-light-dau-an-1l",
+      "name_vi": "Dầu ăn thượng hạng Neptune Light chai 1L",
+      "name_en": "Neptune Light Cooking Oil Bottle 1L",
+      "brand": "Neptune",
+      "category": "sauces_condiments",
+      "packaging": "pet_bottle",
+      "lookalike_group": "cooking_oil_bottles",
+      "typical_price_vnd": 58000,
+      "search_queries": [
+        "dau an Neptune Light 1L",
+        "Neptune cooking oil bottle Vietnam",
+        "chai dau an Neptune 1 lit"
+      ]
+    },
+    {
+      "id": "simply-dau-dau-nanh-1l",
+      "name_vi": "Dầu đậu nành nguyên chất Simply chai 1L",
+      "name_en": "Simply Pure Soybean Oil Bottle 1L",
+      "brand": "Simply",
+      "category": "sauces_condiments",
+      "packaging": "pet_bottle",
+      "lookalike_group": "cooking_oil_bottles",
+      "typical_price_vnd": 62000,
+      "search_queries": [
+        "dau dau nanh Simply 1L",
+        "Simply soybean oil Vietnam",
+        "chai dau an Simply 1 lit"
+      ]
+    },
+    {
+      "id": "tuong-an-dau-cooking-1l",
+      "name_vi": "Dầu thực vật Tường An Cooking Oil chai 1L",
+      "name_en": "Tuong An Vegetable Cooking Oil Bottle 1L",
+      "brand": "Tường An",
+      "category": "sauces_condiments",
+      "packaging": "pet_bottle",
+      "lookalike_group": "cooking_oil_bottles",
+      "typical_price_vnd": 52000,
+      "search_queries": [
+        "dau an Tuong An Cooking Oil 1L",
+        "Tuong An cooking oil Vietnam",
+        "chai dau an Tuong An"
+      ]
+    },
+    {
+      "id": "ajinomoto-bot-ngot-454g",
+      "name_vi": "Bột ngọt Ajinomoto gói 454g",
+      "name_en": "Ajinomoto Umami Seasoning MSG Pouch 454g",
+      "brand": "Ajinomoto",
+      "category": "sauces_condiments",
+      "packaging": "pouch",
+      "lookalike_group": "seasoning_pouches",
+      "typical_price_vnd": 35000,
+      "search_queries": [
+        "bot ngot Ajinomoto 454g",
+        "Ajinomoto MSG pouch Vietnam",
+        "mi chinh Ajinomoto goi"
+      ]
+    },
+    {
+      "id": "knorr-hat-nem-thit-than-400g",
+      "name_vi": "Hạt nêm Knorr Thịt Thăn Xương Ống gói 400g",
+      "name_en": "Knorr Pork Tenderloin Seasoning Granules 400g",
+      "brand": "Knorr",
+      "category": "sauces_condiments",
+      "packaging": "pouch",
+      "lookalike_group": "seasoning_pouches",
+      "typical_price_vnd": 34000,
+      "search_queries": [
+        "hat nem Knorr thit than 400g",
+        "Knorr pork seasoning Vietnam",
+        "goi hat nem Knorr vang"
+      ]
+    },
+    {
+      "id": "aji-ngon-hat-nem-heo-400g",
+      "name_vi": "Hạt nêm Aji-ngon Heo gói 400g",
+      "name_en": "Aji-ngon Pork Seasoning Granules 400g",
+      "brand": "Aji-ngon (Ajinomoto)",
+      "category": "sauces_condiments",
+      "packaging": "pouch",
+      "lookalike_group": "seasoning_pouches",
+      "typical_price_vnd": 32000,
+      "search_queries": [
+        "hat nem Aji-ngon heo 400g",
+        "Aji-ngon seasoning pouch Vietnam",
+        "goi hat nem Aji ngon do"
+      ]
+    },
+    {
+      "id": "duong-tinh-luyen-bien-hoa-1kg",
+      "name_vi": "Đường tinh luyện Biên Hòa Pure gói 1kg",
+      "name_en": "Bien Hoa Pure Refined White Sugar 1kg",
+      "brand": "Biên Hòa",
+      "category": "sauces_condiments",
+      "packaging": "pouch",
+      "lookalike_group": "sugar_salt_pouches",
+      "typical_price_vnd": 28000,
+      "search_queries": [
+        "duong tinh luyen Bien Hoa Pure 1kg",
+        "Bien Hoa sugar pack Vietnam",
+        "goi duong Bien Hoa 1kg"
+      ]
+    },
+    {
+      "id": "muoi-iot-bac-lieu-500g",
+      "name_vi": "Muối tinh sấy I-ốt Bạc Liêu gói 500g",
+      "name_en": "Bac Lieu Iodized Refined Salt 500g",
+      "brand": "Bạc Liêu",
+      "category": "sauces_condiments",
+      "packaging": "pouch",
+      "lookalike_group": "sugar_salt_pouches",
+      "typical_price_vnd": 6000,
+      "search_queries": [
+        "muoi iot Bac Lieu 500g",
+        "Vietnamese iodized salt pack",
+        "goi muoi tinh iot 500g"
+      ]
+    },
+    {
+      "id": "ong-tho-sua-dac-do-380g",
+      "name_vi": "Sữa đặc có đường Ông Thọ Đỏ lon 380g",
+      "name_en": "Vinamilk Ong Tho Red Label Condensed Milk Can 380g",
+      "brand": "Ông Thọ (Vinamilk)",
+      "category": "sauces_condiments",
+      "packaging": "can",
+      "lookalike_group": "condensed_milk_cans",
+      "typical_price_vnd": 25000,
+      "search_queries": [
+        "sua dac Ong Tho do 380g",
+        "Ong Tho condensed milk can Vietnam",
+        "lon sua Ong Tho"
+      ]
+    },
+    {
+      "id": "ngoi-sao-phuong-nam-sua-dac-380g",
+      "name_vi": "Kem đặc có đường Ngôi Sao Phương Nam lon 380g",
+      "name_en": "Vinamilk Southern Star Condensed Creamer Can 380g",
+      "brand": "Ngôi Sao Phương Nam (Vinamilk)",
+      "category": "sauces_condiments",
+      "packaging": "can",
+      "lookalike_group": "condensed_milk_cans",
+      "typical_price_vnd": 21000,
+      "search_queries": [
+        "sua dac Ngoi Sao Phuong Nam 380g",
+        "Southern Star condensed milk Vietnam",
+        "lon sua Ngoi Sao Phuong Nam"
+      ]
+    },
+    {
+      "id": "ao-mua-tien-loi-dung-1-lan",
+      "name_vi": "Áo mưa tiện lợi mặc 1 lần",
+      "name_en": "Disposable Plastic Raincoat Poncho Pouch",
+      "brand": "Generic / Tạp Hóa",
+      "category": "household_personal_misc",
+      "packaging": "pouch",
+      "lookalike_group": null,
+      "typical_price_vnd": 10000,
+      "search_queries": [
+        "ao mua tien loi dung 1 lan",
+        "ao mua mac 1 lan goi nho Vietnam",
+        "disposable raincoat poncho pouch"
+      ]
+    },
+    {
+      "id": "bat-lua-gas-thong-nhat",
+      "name_vi": "Bật lửa gas dùng 1 lần (Thống Nhất / Cricket)",
+      "name_en": "Disposable Gas Lighter (Thong Nhat / Cricket)",
+      "brand": "Thống Nhất / Cricket",
+      "category": "household_personal_misc",
+      "packaging": "loose",
+      "lookalike_group": null,
+      "typical_price_vnd": 5000,
+      "search_queries": [
+        "bat lua gas Thong Nhat",
+        "hop quet gas tap hoa Vietnam",
+        "disposable plastic gas lighter"
+      ]
+    },
+    {
+      "id": "bo-bai-tay-52-la",
+      "name_vi": "Bộ bài tây 52 lá (Double K / Bicycle)",
+      "name_en": "52-Card Playing Card Deck (Double K / Classic)",
+      "brand": "Double K / Generic",
+      "category": "household_personal_misc",
+      "packaging": "box",
+      "lookalike_group": null,
+      "typical_price_vnd": 10000,
+      "search_queries": [
+        "bo bai tay 52 la Vietnam",
+        "bo bai tay Double K hop",
+        "playing cards deck box Vietnam"
+      ]
+    },
+    {
+      "id": "pin-con-o-aa-vi-4-vien",
+      "name_vi": "Pin Con Ó (Pinaco) AA R6P vỉ 4 viên",
+      "name_en": "Pinaco Con O (Eagle) AA Carbon Zinc Batteries 4-Pack",
+      "brand": "Pin Con Ó (Pinaco)",
+      "category": "household_personal_misc",
+      "packaging": "pack",
+      "lookalike_group": "batteries",
+      "typical_price_vnd": 12000,
+      "search_queries": [
+        "pin Con O AA vi 4 vien",
+        "Pinaco Con O battery Vietnam",
+        "pin Con O Pinaco"
+      ]
+    },
+    {
+      "id": "pin-energizer-aa-vi-2-vien",
+      "name_vi": "Pin kiềm Energizer Max AA vỉ 2 viên",
+      "name_en": "Energizer Max AA Alkaline Batteries 2-Pack",
+      "brand": "Energizer",
+      "category": "household_personal_misc",
+      "packaging": "pack",
+      "lookalike_group": "batteries",
+      "typical_price_vnd": 25000,
+      "search_queries": [
+        "pin Energizer Max AA vi 2 vien",
+        "Energizer AA battery blister pack",
+        "pin Energizer Vietnam"
+      ]
+    },
+    {
+      "id": "kem-danh-rang-ps-123-180g",
+      "name_vi": "Kem đánh răng P/S Bảo Vệ 123 tuýp 180g",
+      "name_en": "P/S Protect 123 Toothpaste Box 180g",
+      "brand": "P/S (Unilever)",
+      "category": "household_personal_misc",
+      "packaging": "box",
+      "lookalike_group": "toothpaste_boxes",
+      "typical_price_vnd": 28000,
+      "search_queries": [
+        "kem danh rang PS Bao Ve 123 180g",
+        "P/S toothpaste box Vietnam",
+        "hop kem danh rang PS"
+      ]
+    },
+    {
+      "id": "kem-danh-rang-colgate-maxfresh-180g",
+      "name_vi": "Kem đánh răng Colgate MaxFresh tuýp 180g",
+      "name_en": "Colgate MaxFresh Toothpaste Box 180g",
+      "brand": "Colgate",
+      "category": "household_personal_misc",
+      "packaging": "box",
+      "lookalike_group": "toothpaste_boxes",
+      "typical_price_vnd": 32000,
+      "search_queries": [
+        "kem danh rang Colgate MaxFresh 180g",
+        "Colgate MaxFresh toothpaste Vietnam",
+        "hop kem danh rang Colgate"
+      ]
+    },
+    {
+      "id": "ban-chai-danh-rang-ps-long-to",
+      "name_vi": "Bàn chải đánh răng P/S Lông Tơ Mềm Mại",
+      "name_en": "P/S Soft Bristle Toothbrush Blister Pack",
+      "brand": "P/S (Unilever)",
+      "category": "household_personal_misc",
+      "packaging": "pack",
+      "lookalike_group": null,
+      "typical_price_vnd": 18000,
+      "search_queries": [
+        "ban chai danh rang PS long to mem mai",
+        "P/S toothbrush pack Vietnam",
+        "ban chai PS"
+      ]
+    },
+    {
+      "id": "dau-goi-clear-bac-ha-goi-6g",
+      "name_vi": "Dầu gội Clear Mát Lạnh Bạc Hà gói 6g",
+      "name_en": "Clear Ice Cool Menthol Shampoo Sachet 6g",
+      "brand": "Clear (Unilever)",
+      "category": "household_personal_misc",
+      "packaging": "sachet",
+      "lookalike_group": "shampoo_sachets",
+      "typical_price_vnd": 2000,
+      "search_queries": [
+        "dau goi Clear bac ha goi 6g",
+        "Clear shampoo sachet Vietnam",
+        "day dau goi Clear"
+      ]
+    },
+    {
+      "id": "dau-goi-sunsilk-mem-muot-goi-6g",
+      "name_vi": "Dầu gội Sunsilk Mềm Mượt Diệu Kỳ gói 6g",
+      "name_en": "Sunsilk Smooth & Manageable Shampoo Sachet 6g",
+      "brand": "Sunsilk (Unilever)",
+      "category": "household_personal_misc",
+      "packaging": "sachet",
+      "lookalike_group": "shampoo_sachets",
+      "typical_price_vnd": 2000,
+      "search_queries": [
+        "dau goi Sunsilk mem muot goi 6g",
+        "Sunsilk shampoo sachet yellow Vietnam",
+        "day dau goi Sunsilk vang"
+      ]
+    },
+    {
+      "id": "dau-goi-xmen-for-boss-goi-6g",
+      "name_vi": "Dầu gội nước hoa X-Men For Boss gói 6g",
+      "name_en": "X-Men For Boss Perfumed Shampoo Sachet 6g",
+      "brand": "X-Men (Marico)",
+      "category": "household_personal_misc",
+      "packaging": "sachet",
+      "lookalike_group": "shampoo_sachets",
+      "typical_price_vnd": 2500,
+      "search_queries": [
+        "dau goi X-Men goi 6g",
+        "X-Men shampoo sachet Vietnam",
+        "day dau goi X-Men"
+      ]
+    },
+    {
+      "id": "bot-giat-omo-400g",
+      "name_vi": "Bột giặt OMO Hệ Bọt Thông Minh gói 400g",
+      "name_en": "OMO Laundry Detergent Powder Pouch 400g",
+      "brand": "OMO (Unilever)",
+      "category": "household_personal_misc",
+      "packaging": "pouch",
+      "lookalike_group": "laundry_detergent",
+      "typical_price_vnd": 22000,
+      "search_queries": [
+        "bot giat OMO 400g",
+        "OMO laundry detergent pack Vietnam",
+        "goi bot giat OMO do"
+      ]
+    },
+    {
+      "id": "bot-giat-aba-400g",
+      "name_vi": "Bột giặt Aba Sạch Tinh Tươm gói 400g",
+      "name_en": "Aba Laundry Detergent Powder Pouch 400g",
+      "brand": "Aba",
+      "category": "household_personal_misc",
+      "packaging": "pouch",
+      "lookalike_group": "laundry_detergent",
+      "typical_price_vnd": 20000,
+      "search_queries": [
+        "bot giat Aba 400g",
+        "Aba laundry detergent Vietnam",
+        "goi bot giat Aba"
+      ]
+    },
+    {
+      "id": "nuoc-rua-chen-sunlight-chanh-750g",
+      "name_vi": "Nước rửa chén Sunlight Chanh 100 chai 750g",
+      "name_en": "Sunlight Lemon Dishwashing Liquid Bottle 750g",
+      "brand": "Sunlight (Unilever)",
+      "category": "household_personal_misc",
+      "packaging": "pet_bottle",
+      "lookalike_group": null,
+      "typical_price_vnd": 29000,
+      "search_queries": [
+        "nuoc rua chen Sunlight chanh 750g",
+        "Sunlight lemon dishwashing liquid Vietnam",
+        "chai Sunlight vang"
+      ]
+    },
+    {
+      "id": "khan-giay-pulppy-hop",
+      "name_vi": "Khăn giấy lụa hộp Pulppy 180 tờ",
+      "name_en": "Pulppy Facial Tissue Box 180 Sheets",
+      "brand": "Pulppy",
+      "category": "household_personal_misc",
+      "packaging": "box",
+      "lookalike_group": null,
+      "typical_price_vnd": 22000,
+      "search_queries": [
+        "khan giay lua hop Pulppy",
+        "Pulppy facial tissue box Vietnam",
+        "hop giay an Pulppy"
+      ]
+    },
+    {
+      "id": "dau-gio-xanh-thien-thao-12ml",
+      "name_vi": "Dầu gió xanh Thiên Thảo / Con Ó chai 12ml",
+      "name_en": "Green Medicated Oil (Thien Thao / Eagle Brand) 12ml",
+      "brand": "Thiên Thảo / Eagle Brand",
+      "category": "household_personal_misc",
+      "packaging": "box",
+      "lookalike_group": null,
+      "typical_price_vnd": 25000,
+      "search_queries": [
+        "dau gio xanh Thien Thao 12ml",
+        "dau gio xanh Con O Singapore Vietnam",
+        "green medicated oil Vietnam"
+      ]
+    },
+    {
+      "id": "khau-trang-y-te-4-lop-goi-10",
+      "name_vi": "Khẩu trang y tế 4 lớp kháng khuẩn gói 10 cái",
+      "name_en": "4-Ply Medical Face Masks Pack of 10",
+      "brand": "Famapro / Generic",
+      "category": "household_personal_misc",
+      "packaging": "pouch",
+      "lookalike_group": null,
+      "typical_price_vnd": 10000,
+      "search_queries": [
+        "khau trang y te 4 lop goi 10 cai",
+        "khau trang Famapro 4 lop",
+        "medical face mask pack Vietnam"
+      ]
+    },
+    {
+      "id": "nhang-muoi-jumbo-vape-hop",
+      "name_vi": "Nhang trừ muỗi Jumbo Vape hộp 10 khoanh",
+      "name_en": "Jumbo Vape Mosquito Coils Box 10 Coils",
+      "brand": "Jumbo Vape",
+      "category": "household_personal_misc",
+      "packaging": "box",
+      "lookalike_group": null,
+      "typical_price_vnd": 15000,
+      "search_queries": [
+        "nhang muoi Jumbo Vape hop",
+        "Jumbo Vape mosquito coil Vietnam",
+        "huong muoi Jumbo Vape"
+      ]
+    }
+  ]
+}

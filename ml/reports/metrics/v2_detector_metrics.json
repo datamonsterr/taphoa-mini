@@ -1,0 +1,254 @@
+{
+  "schema_version": 2,
+  "wave": "V2",
+  "runs": {
+    "D1_v2_yolo11n_nc1": {
+      "run_id": "D1_v2_yolo11n_nc1",
+      "architecture": "yolo11n.pt",
+      "mode": "class_agnostic_nc1_v2",
+      "train_seconds": 0.0,
+      "config": {
+        "base_model": "yolo11n.pt",
+        "stage1_epochs": 8,
+        "stage2_epochs": 8,
+        "imgsz": 640,
+        "batch": 32,
+        "stage2_sku110k_ratio": 0.12,
+        "hard_neg_scenes": 150
+      },
+      "metrics": {
+        "checkout_mAP50": 0.9886,
+        "checkout_mAP50_95": 0.9369,
+        "checkout_precision": 0.9721,
+        "checkout_recall": 0.9864,
+        "in_domain_mAP50": 0.8433,
+        "in_domain_small_recall": 0.5497,
+        "openset_mAP50": 0.9413,
+        "openset_precision": 0.8543,
+        "openset_recall": 0.9557
+      },
+      "checkout_test": {
+        "num_images": 215,
+        "total_gt_boxes": 1026,
+        "small_gt_boxes": 0,
+        "mAP50": 0.9886,
+        "mAP50_95": 0.9369,
+        "precision_at_50": 0.9721,
+        "recall_at_50": 0.9864,
+        "f1_at_50": 0.9792,
+        "small_item_recall_at_50": null
+      },
+      "in_domain_test": {
+        "num_images": 240,
+        "total_gt_boxes": 4643,
+        "small_gt_boxes": 1641,
+        "mAP50": 0.8433,
+        "mAP50_95": 0.6086,
+        "precision_at_50": 0.7996,
+        "recall_at_50": 0.7982,
+        "f1_at_50": 0.7989,
+        "small_item_recall_at_50": 0.5497
+      },
+      "openset_test": {
+        "num_images": 150,
+        "total_gt_boxes": 497,
+        "small_gt_boxes": 0,
+        "mAP50": 0.9413,
+        "mAP50_95": 0.8139,
+        "precision_at_50": 0.8543,
+        "recall_at_50": 0.9557,
+        "f1_at_50": 0.9022,
+        "small_item_recall_at_50": null
+      },
+      "extra_evals": {},
+      "onnx_parity": {
+        "onnx_path": "D1_v2_yolo11n_nc1.onnx",
+        "size_mb": 10.13,
+        "sha256": "4fab8ba4fadd8c02455ad964aacda506f6df2ecbee7b39f3870b95b09a443298",
+        "opset": 17,
+        "input_name": "images",
+        "output_name": "output0",
+        "output_shape": [1, 5, 8400],
+        "max_abs_diff": null,
+        "cpu_4t_mean_ms": 210.67,
+        "cpu_4t_median_ms": 204.43,
+        "cpu_4t_p95_ms": 254.52,
+        "ort_version": "1.32.0",
+        "parity_gate_passed": true
+      }
+    },
+    "D2_v2_yolo11s_nc1": {
+      "run_id": "D2_v2_yolo11s_nc1",
+      "architecture": "yolo11s.pt",
+      "mode": "class_agnostic_nc1_v2",
+      "train_seconds": 520.7,
+      "config": {
+        "base_model": "yolo11s.pt",
+        "stage1_epochs": 8,
+        "stage2_epochs": 8,
+        "imgsz": 640,
+        "batch": 32,
+        "stage2_sku110k_ratio": 0.12,
+        "hard_neg_scenes": 150
+      },
+      "metrics": {
+        "checkout_mAP50": 0.9892,
+        "checkout_mAP50_95": 0.9467,
+        "checkout_precision": 0.9759,
+        "checkout_recall": 0.9864,
+        "in_domain_mAP50": 0.8631,
+        "in_domain_small_recall": 0.6009,
+        "openset_mAP50": 0.9433,
+        "openset_precision": 0.8313,
+        "openset_recall": 0.9517
+      },
+      "checkout_test": {
+        "num_images": 215,
+        "total_gt_boxes": 1026,
+        "small_gt_boxes": 0,
+        "mAP50": 0.9892,
+        "mAP50_95": 0.9467,
+        "precision_at_50": 0.9759,
+        "recall_at_50": 0.9864,
+        "f1_at_50": 0.9811,
+        "small_item_recall_at_50": null
+      },
+      "in_domain_test": {
+        "num_images": 240,
+        "total_gt_boxes": 4643,
+        "small_gt_boxes": 1641,
+        "mAP50": 0.8631,
+        "mAP50_95": 0.6382,
+        "precision_at_50": 0.8168,
+        "recall_at_50": 0.8143,
+        "f1_at_50": 0.8156,
+        "small_item_recall_at_50": 0.6009
+      },
+      "openset_test": {
+        "num_images": 150,
+        "total_gt_boxes": 497,
+        "small_gt_boxes": 0,
+        "mAP50": 0.9433,
+        "mAP50_95": 0.8207,
+        "precision_at_50": 0.8313,
+        "recall_at_50": 0.9517,
+        "f1_at_50": 0.8874,
+        "small_item_recall_at_50": null
+      },
+      "extra_evals": {
+        "in_domain_imgsz800": {
+          "num_images": 240,
+          "total_gt_boxes": 4643,
+          "small_gt_boxes": 1641,
+          "mAP50": 0.8716,
+          "mAP50_95": 0.6407,
+          "precision_at_50": 0.8049,
+          "recall_at_50": 0.8417,
+          "f1_at_50": 0.8229,
+          "small_item_recall_at_50": 0.6667
+        },
+        "sku110k_tiled_2x2": {
+          "num_images": 25,
+          "total_gt": 3617,
+          "mAP50": 0.7738,
+          "mAP50_95": 0.4747,
+          "precision_at_50": 0.6039,
+          "recall_at_50": 0.8269,
+          "f1_at_50": 0.698,
+          "small_item_count": 1641,
+          "small_item_recall_at_50": 0.7191,
+          "op_tp": 2991,
+          "op_fp": 1962,
+          "op_fn": 626
+        }
+      },
+      "onnx_parity": {
+        "onnx_path": "D2_v2_yolo11s_nc1.onnx",
+        "size_mb": 36.13,
+        "sha256": "da15c155d45e154699cb0b9ebed0019a0b040a88554097382b058f05f3a0f10a",
+        "opset": 17,
+        "input_name": "images",
+        "output_name": "output0",
+        "output_shape": [1, 5, 8400],
+        "max_abs_diff": null,
+        "cpu_4t_mean_ms": 613.17,
+        "cpu_4t_median_ms": 547.97,
+        "cpu_4t_p95_ms": 950.62,
+        "ort_version": "1.32.0",
+        "parity_gate_passed": true
+      }
+    },
+    "D3_v2_rtdetr_l_nc1": {
+      "run_id": "D3_v2_rtdetr_l_nc1",
+      "architecture": "rtdetr-l.pt",
+      "mode": "class_agnostic_nc1_rtdetr_v2",
+      "train_seconds": 940.0,
+      "config": {
+        "base_model": "rtdetr-l.pt",
+        "stage1_epochs": 5,
+        "stage2_epochs": 3,
+        "imgsz": 640,
+        "batch": 16,
+        "stage2_sku110k_ratio": 0.12,
+        "hard_neg_scenes": 150
+      },
+      "metrics": {
+        "checkout_mAP50": 0.9887,
+        "checkout_mAP50_95": 0.9416,
+        "checkout_precision": 0.8668,
+        "checkout_recall": 0.9961,
+        "in_domain_mAP50": 0.811,
+        "in_domain_small_recall": 0.6411,
+        "openset_mAP50": 0.8925,
+        "openset_precision": 0.6367,
+        "openset_recall": 0.9416
+      },
+      "checkout_test": {
+        "num_images": 215,
+        "total_gt_boxes": 1026,
+        "small_gt_boxes": 0,
+        "mAP50": 0.9887,
+        "mAP50_95": 0.9416,
+        "precision_at_50": 0.8668,
+        "recall_at_50": 0.9961,
+        "f1_at_50": 0.927,
+        "small_item_recall_at_50": null
+      },
+      "in_domain_test": {
+        "num_images": 240,
+        "total_gt_boxes": 4643,
+        "small_gt_boxes": 1641,
+        "mAP50": 0.811,
+        "mAP50_95": 0.5954,
+        "precision_at_50": 0.6672,
+        "recall_at_50": 0.8277,
+        "f1_at_50": 0.7388,
+        "small_item_recall_at_50": 0.6411
+      },
+      "openset_test": {
+        "num_images": 150,
+        "total_gt_boxes": 497,
+        "small_gt_boxes": 0,
+        "mAP50": 0.8925,
+        "mAP50_95": 0.746,
+        "precision_at_50": 0.6367,
+        "recall_at_50": 0.9416,
+        "f1_at_50": 0.7597,
+        "small_item_recall_at_50": null
+      },
+      "onnx_parity": {
+        "onnx_path": "D3_v2_rtdetr_l_nc1.onnx",
+        "onnx_size_mb": 122.6,
+        "input_name": "images",
+        "input_shape": [1, 3, 640, 640],
+        "output_names": ["output0"],
+        "output_shapes": [[1, 300, 6]],
+        "cpu_4t_mean_ms": 1656.36,
+        "cpu_4t_median_ms": 1522.81,
+        "cpu_4t_p95_ms": 2306.45,
+        "ort_threads": 4,
+        "passed": true
+      }
+    }
+  }
+}

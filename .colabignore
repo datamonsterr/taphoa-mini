@@ -1,0 +1,15 @@
+apps/
+packages/
+docs/
+infra/
+scripts/
+ml/.venv/
+ml/.cache/
+ml/reports/charts/
+ml/notebooks/
+*.png
+*.jpg
+*.jpeg
+*.tar.gz
+*.onnx
+*.pt
