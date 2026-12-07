@@ -18,8 +18,6 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from ml.autoresearch.synth_constants import LETTERBOX_FILL_RGB
-
 MANIFEST = Path(__file__).with_name("benchmark_manifest.json")
 BENCHMARK_ROOT = Path.home() / ".cache" / "taphoa-ml" / "autoresearch_benchmark"
 REFERENCES = BENCHMARK_ROOT.parent / "references_100_v2"
@@ -437,7 +435,7 @@ def _enroll(
             if not path.is_file():
                 continue
             with Image.open(path) as image:
-                bg = Image.new("RGBA", image.size, (*LETTERBOX_FILL_RGB, 255))
+                bg = Image.new("RGBA", image.size, (240, 240, 240, 255))
                 bg.alpha_composite(image.convert("RGBA"))
                 images.append(bg.convert("RGB"))
             count += 1

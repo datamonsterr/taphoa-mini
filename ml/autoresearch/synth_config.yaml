@@ -4,14 +4,15 @@ synthesis:
   seed: 42
   # Ground truth is generated only from composited product cutouts. Gemini is an opt-in image source.
   gemini_enabled: false
-  references_dir: /home/dat/.cache/taphoa-ml/references_100_v2
+  references_dir: ~/.cache/taphoa-ml/references_100_v2
   split_manifest: ml/autoresearch/benchmark_manifest.json
-  # Use a directory of product-free counter/shelf photos; no procedural background fallback.
-  background_dir: ml/reports/synth_qa/backgrounds
+  # Optional Phase 1 empty-counter photos. When unset, use the texture cache.
+  background_dir: null
+  background_cache_dir: ml/.cache/synth_backgrounds_v2
   # Count the mix separately for detector scenes and embedder crops.
   photoreal_fraction: 0.125
   min_items: 1
-  max_items: 5
+  max_items: 6
   img_width: 800
   img_height: 600
   max_iou: 0.25
@@ -21,6 +22,8 @@ synthesis:
   lying_prob: 0.35
   stacked_prob: 0.25
   max_occlusion: 0.40
+  distractor_prob: 0.80
+  foreground_distractor_prob: 0.55
   matting:
     library: rembg
     model: birefnet-general-lite

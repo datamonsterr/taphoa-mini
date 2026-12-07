@@ -11,6 +11,7 @@ import json
 import math
 import os
 import random
+import sys
 import time
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -20,7 +21,11 @@ import numpy as np
 from PIL import Image
 from sklearn.metrics import roc_auc_score
 
-from ml.autoresearch.synth_constants import LETTERBOX_FILL_RGB
+REPO = Path(__file__).resolve().parents[2]
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+
+from ml.autoresearch.synth_constants import LETTERBOX_FILL_RGB, composite_rgb
 
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
@@ -75,7 +80,7 @@ def fit_dimensions(width: int, height: int, longest: int) -> tuple[int, int]:
 
 def letterbox_pil(img: Image.Image, side: int, bg_rgb: tuple[int, int, int] = LETTERBOX_FILL_RGB) -> Image.Image:
     """Aspect-preserving resize centered on a square filled with `bg_rgb`."""
-    rgb = img.convert("RGB")
+    rgb = composite_rgb(img)
     nw, nh = fit_dimensions(rgb.width, rgb.height, side)
     resized = rgb.resize((nw, nh), Image.Resampling.BICUBIC)
     canvas = Image.new("RGB", (side, side), bg_rgb)
@@ -93,7 +98,7 @@ def preprocess_pil_to_nchw(
     letterbox: bool,
 ) -> np.ndarray:
     """Convert PIL RGB image to float32 NCHW tensor matching `crop.rs`."""
-    rgb = img.convert("RGB")
+    rgb = composite_rgb(img)
     if letterbox:
         bg = tuple(int(min(255, max(0, round(m * 255.0)))) for m in mean)
         processed = letterbox_pil(rgb, side, bg_rgb=bg)
@@ -111,7 +116,7 @@ def preprocess_pil_to_nchw(
 
 def index_augmentations(img: Image.Image, enabled: bool = True) -> list[tuple[str, Image.Image]]:
     """Exact 7-view enrollment augmentation matching `crop.rs::index_augmentations`."""
-    rgb = img.convert("RGB")
+    rgb = composite_rgb(img)
     views: list[tuple[str, Image.Image]] = [("original", rgb)]
     if not enabled:
         return views
@@ -158,7 +163,8 @@ def load_a1_items(
 
 
 def load_cropped_image(base_dir: Path, item: dict[str, Any], pad: float = 0.08) -> Image.Image:
-    img = Image.open(base_dir / item["image"]).convert("RGB")
+    with Image.open(base_dir / item["image"]) as source:
+        img = composite_rgb(source)
     if "bbox" in item and item["bbox"] is not None:
         return crop_with_padding(img, item["bbox"], pad=pad)
     return img

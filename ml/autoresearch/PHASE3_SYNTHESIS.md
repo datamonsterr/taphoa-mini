@@ -1,15 +1,20 @@
 # Phase 3 cut-paste synthesis
 
-`synth_scene_generator.py` builds seeded YOLO scenes from real catalog reference photos. Run from the repository root:
+Run from the repository root. For fresh matting, install `ml/autoresearch/requirements-synthesis.txt` in a worktree-local Python environment with PyYAML. The first run downloads BiRefNet General Lite weights and mattes opaque reference photos with CPU ONNX Runtime. The model and resulting soft-alpha cutouts are cached under `synthesis.matting.cache_dir`. Set `OMP_NUM_THREADS` to limit matting threads on shared hosts.
 
 ```bash
-ml/.venv/bin/python ml/autoresearch/synth_scene_generator.py --seed 42 --n_scenes 600 --out_dir ml/.cache/synth_scenes --qa-grid ml/reports/synth_qa/grid.png
+OMP_NUM_THREADS=2 ml/.venv/bin/python ml/autoresearch/synth_scene_generator.py \
+  --seed 42 --n-scenes 600 --out-dir ml/.cache/synth_scenes
 ```
 
-Configure `synthesis.references_dir`, `background_dir`, and `split_manifest` in `synth_config.yaml`. `gemini_enabled` defaults to `false`; Gemini `pilot` and `batch` modes refuse to run unless enabled. Generated labels come only from cut-paste layer masks. `matting` selects rembg's BiRefNet General Lite model, with CPU-only ONNX inference and soft alpha output. Install its CPU extra in a worktree-local venv with `pip install -r ml/autoresearch/requirements-synthesis.txt`; first use downloads model weights into the configured local cache. Existing transparent cutouts are bypassed so raw reference photos get the selected matting model. Rows marked `procedural_fallback` are excluded.
+`synthesis.references_dir` points to the indexed V2 catalog. All 85 manifest-listed seen SKUs must have references. The generator uses product photos where available and the indexed procedural artwork for the 32 seen SKUs whose V2 entries lack photos. It filters unseen and off-catalog IDs before sampling. `gemini_enabled` defaults to `false` and gates Gemini's separate `pilot` and `batch` modes.
 
-Enable or disable `effects.motion_blur`, `defocus_blur`, `jpeg`, `white_balance`, `sensor_noise`, and `glare` individually. `lying_prob`, `stacked_prob`, and `max_occlusion` control item poses and visibility. Products hidden by more than 40% are omitted; labels use the remaining visible alpha mask's tight box. The generator refuses any input reference index containing one of the manifest's 15 unseen SKUs.
+Set `synthesis.background_dir` to a directory of product-free Phase 1 counter photos. Otherwise the generator caches seeded wood, tile, cloth, and tray textures under `synthesis.background_cache_dir`. Raw scenes and cached surfaces stay outside Git.
 
-Matting choice: rembg with BiRefNet General Lite was selected over SAM 2 after checking current PyPI and Meta docs. rembg documents BiRefNet models as producing soft, well-shaped alpha masks; General Lite is its lighter general-use model, suitable for CPU inference with reusable sessions. Its current usage guide says newer BiRefNet masks usually do not need the slower closed-form alpha-matting pass. SAM 2 requires a separate checkpoint and PyTorch 2.5.1+ installation, and its recommended install compiles a CUDA extension. See [rembg PyPI](https://pypi.org/project/rembg/) and [official SAM 2 installation and inference](https://github.com/facebookresearch/sam2).
+Scenes contain one to six products. Sampling injects pairs from catalog look-alike groups and placement varies lying, tilted, and stacked poses. Placement retries keep each sampled item and cap cumulative occlusion at 40%, including by foreground clutter. YOLO labels are tight boxes around the remaining visible product masks. Bags, specimen banknotes, receipts, and hands are sized relative to the same scene scale and have no labels.
 
-Letterbox fill is shared as `(128, 128, 128)`, matching training's neutral gray padding; the gallery now composites transparent references over the same gray instead of `(240, 240, 240)`.
+Toggle `synthesis.effects.motion_blur`, `defocus_blur`, `jpeg`, `white_balance`, `sensor_noise`, and `glare` independently. Each scene records the effects it receives. Scenes are stored as PNGs, with optional JPEG compression applied before lossless storage.
+
+Real-photo evaluation and the training and synthesis galleries composite transparency over shared gray `(128, 128, 128)`. The locked legacy `eval_harness.py` intentionally keeps its `(240, 240, 240)` gallery matte. Regenerate any local placeholder real-photo manifest after changing `real_eval.py`, since the manifest locks that file's SHA.
+
+The [QA grid](../reports/synth_qa/synth_qa_grid.png) reuses indexed alpha cutouts to check layout, labels, surfaces, and camera effects without a cold CPU matting run. See the [QA reproduction command](../reports/synth_qa/README.md).
