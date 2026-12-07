@@ -5,6 +5,7 @@ import pytest
 from PIL import Image
 
 from ml.autoresearch import train_iteration as trainer
+from ml.autoresearch.hard_negative_curriculum import BACKGROUND_SKU
 
 
 @pytest.fixture
@@ -135,6 +136,26 @@ def test_phase3_hybrid_resamples_only_training_photos(inputs):
     assert mix["photoreal_crop_fraction"] == pytest.approx(0.125, abs=0.015)
     assert {row["family_id"] for row in rows if row["source"] == "photoreal"} == {"train-photo"}
     assert len(list((dataset / "images/train").glob("photoreal_*"))) == 2
+
+
+def test_phase3_curriculum_replaces_training_scenes_and_keeps_validation(inputs):
+    config = inputs[3]
+    config["synthesis"]["training_scenes"] = 8
+    config["hard_negatives"] = {"scene_fraction": .5, "empty_fraction": .5,
+                                "crop_weights": {"tight": 1, "partial": 0, "context": 0}}
+    dataset, rows = prepare(inputs)
+    mix = json.loads((dataset / "training_mix.json").read_text())
+    assert mix["generator"] == "phase3"
+    assert mix["cutpaste_scenes"] == 8
+    assert mix["hard_scenes"] == 4
+    assert mix["background_scenes"] == mix["background_crops"] == 2
+    assert len(list((dataset / "images/train").glob("cutpaste_*"))) == 4
+    assert len(list((dataset / "images/train").glob("hard_*"))) == 4
+    assert len(list((dataset / "images/val").glob("cutpaste_*"))) == 2
+    assert sorted(bool(path.read_text()) for path in (dataset / "labels/train").glob("hard_*")) == [
+        False, False, True, True,
+    ]
+    assert sum(row["sku_id"] == BACKGROUND_SKU for row in rows) == 2
 
 
 @pytest.mark.parametrize("generator", ["legacy", None])
