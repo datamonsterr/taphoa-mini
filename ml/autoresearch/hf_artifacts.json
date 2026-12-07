@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-07T10:54:59Z",
+  "benchmark": {
+    "repo_id": "datamonsterr/taphoa-vn-100sku-dataset",
+    "revision": "c2948fbfa2b50a47bb132186d9fc8ad60d710bbd",
+    "archive_path": "autoresearch/benchmark.tar.gz",
+    "manifest_path": "autoresearch/benchmark_manifest.json",
+    "manifest_sha256_path": "autoresearch/benchmark_manifest.sha256",
+    "manifest_sha256": "65bcd23abcc95d32148a05835f7214341cf68d1259b33d9364b9cf350cc8169e"
+  },
+  "models": {
+    "repo_id": "datamonsterr/taphoa-vn-recognition-models",
+    "revision": "760eb06a4fab4174aa897e31cc9ee5aa1471d05a",
+    "detector_path": "autoresearch/iter_003/D1_v3_yolo11n_photoreal.onnx",
+    "embedder_path": "autoresearch/iter_003/E10_v3_siglip2_b16_224_photoreal.onnx"
+  }
+}

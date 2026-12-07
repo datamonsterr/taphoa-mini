@@ -14,17 +14,19 @@ The benchmark combines a stratified 100-scene Gemini Lite batch with 45 pre-exis
 
 ## Set up a run
 
-Run from the repository root with a Python environment containing Pillow, NumPy, ONNX Runtime, and PyYAML. The training runtime also needs PyTorch, Ultralytics, OpenCV, and the V2 embedder dependencies used by `ml/train/`. Reuse the local benchmark cache or download the archive from Hugging Face. On Colab, use a GPU runtime and set `benchmark` to its cache or mounted archive path. The extracted `references/` directory supplies both synthesis cutouts and evaluation gallery images.
+Run from the repository root with a Python environment containing Pillow, NumPy, ONNX Runtime, and PyYAML. The training runtime also needs PyTorch, Ultralytics, OpenCV, and the V2 embedder dependencies used by `ml/train/`. Reuse the local benchmark cache or download the archive from Hugging Face. On Colab, use a GPU runtime and set `benchmark` to its cache or mounted archive path. The extracted `references_100_v2/` directory supplies evaluation galleries.
 
 ```bash
-benchmark="$HOME/.cache/taphoa-ml/autoresearch_benchmark"
-hf download datamonsterr/taphoa-vn-100sku-dataset \
-  v4_autoresearch_benchmark/autoresearch_benchmark.tar.gz \
-  --repo-type dataset --local-dir "$benchmark/download"
-tar -xzf "$benchmark/download/v4_autoresearch_benchmark/autoresearch_benchmark.tar.gz" \
-  -C "$benchmark"
-python ml/autoresearch/loop_controller.py --benchmark-root "$benchmark" verify-integrity
+cache="$HOME/.cache/taphoa-ml"
+revision=$(python -c 'import json; print(json.load(open("ml/autoresearch/hf_artifacts.json"))["benchmark"]["revision"])')
+hf download datamonsterr/taphoa-vn-100sku-dataset autoresearch/benchmark.tar.gz \
+  --repo-type dataset --revision "$revision" --local-dir "$cache/hf"
+tar -xzf "$cache/hf/autoresearch/benchmark.tar.gz" -C "$cache"
+benchmark="$cache/autoresearch_benchmark"
+python ml/autoresearch/loop_controller.py --benchmark-root "$cache/autoresearch_benchmark" verify-integrity
 ```
+
+The archive also extracts `references_100_v2/` beside `autoresearch_benchmark/`; pass that directory as `--gallery` to `eval_harness.py`. CI uses the same pinned HF dataset revision and the model revision recorded in `hf_artifacts.json`.
 
 ## Run one hypothesis
 
@@ -35,10 +37,10 @@ python ml/autoresearch/loop_controller.py --benchmark-root "$benchmark" verify-i
    python ml/autoresearch/train_iteration.py --backend colab --track both \
      --work-dir /content/autoresearch/iter_001 \
      --benchmark-root /content/autoresearch_benchmark \
-     --gallery /content/autoresearch_benchmark/references
+     --gallery /content/references_100_v2
    ```
 
-3. Back in the local worktree, append the verified result and commit the ledger by itself. Use the returned `decision`. Keep the candidate commit only when F1 strictly improves. Ties count toward the plateau. If `decision` is `discard`, preserve the ledger commit across the reset so the next iteration counts the regression.
+3. Back in the local worktree, append the result and commit the ledger by itself. Use the returned `decision` provisionally. Keep the candidate commit only when F1 strictly improves. Ties count toward the plateau. If `decision` is `discard`, preserve the ledger commit across the reset so the next iteration counts the regression.
 
    ```bash
    python ml/autoresearch/loop_controller.py --benchmark-root "$benchmark" record \
@@ -47,6 +49,19 @@ python ml/autoresearch/loop_controller.py --benchmark-root "$benchmark" verify-i
    ml/.venv/bin/python ml/autoresearch/plot_progress.py
    git add ml/autoresearch/results.tsv ml/autoresearch/progress.png ml/autoresearch/README.md
    git commit -m 'chore(ml): record autoresearch iteration 001'
+   ```
+
+   For CI reproduction, name each inference config `configs/<iteration>.json`. Add a `models` object with the immutable HF model `repo_id`, full `revision` SHA, and `detector_path` / `embedder_path`. `hf_artifacts.json` pins the dataset revision and manifest digest. The gate removes this metadata before calling the evaluator. Push the candidate and ledger commits on the PR branch; the PR workflow downloads the pinned artifacts, checks their SHA-256 values, reruns the row on `val_dev`, and checks the controller decision. Treat keep/discard as verified only after this job passes. A row whose config does not pin its model revision and paths fails the gate.
+
+   ```json
+   {
+     "models": {
+       "repo_id": "datamonsterr/taphoa-vn-recognition-models",
+       "revision": "<full HF commit SHA>",
+       "detector_path": "autoresearch/<iteration>/detector.onnx",
+       "embedder_path": "autoresearch/<iteration>/embedder.onnx"
+     }
+   }
    ```
 
    For `discard` only, after confirming the worktree is clean and the last commit contains only `results.tsv`:
@@ -64,7 +79,7 @@ Stop at **`val_end_to_end_f1 >= 0.95`** or **five consecutive non-improving iter
 ```bash
 python ml/autoresearch/eval_harness.py --benchmark-root "$benchmark" \
   --detector "$best_detector" --embedder "$best_embedder" \
-  --gallery "$benchmark/references" --config "$best_config" \
+  --gallery "$cache/references_100_v2" --config "$best_config" \
   --unlock-test --include-index-test --output "$run/final_metrics.json"
 ```
 

@@ -79,3 +79,5 @@ gh workflow run ml-accuracy-gate.yml \
   -f embedder_preset=custom \
   -f contract_override_json='{"embedder":{"dim":512,"pooling":"pooled","output_name":"output"}}'
 ```
+
+The separate [autoresearch ledger workflow](../../.github/workflows/ml-autoresearch-gate.yml) runs CPU tests for `ml/tests/` and, when a PR changes `ml/autoresearch/results.tsv`, recomputes the appended iteration against pinned private Hugging Face benchmark and model revisions. Configure repository secret `HF_TOKEN` with read access to both repositories.

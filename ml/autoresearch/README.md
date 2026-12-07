@@ -16,3 +16,5 @@
 1. Read the loop protocol and phase plan in [`program.md`](program.md).
 2. Verify benchmark integrity and check stopping status with `ml/.venv/bin/python ml/autoresearch/loop_controller.py status`.
 3. After recording a new trial in `results.tsv`, regenerate this chart and table with `ml/.venv/bin/python ml/autoresearch/plot_progress.py`.
+
+The benchmark snapshot and iter_003 ONNX files are pinned in [`hf_artifacts.json`](hf_artifacts.json). Each iteration config pins its candidate model revision and paths. A PR that changes `results.tsv` runs `.github/workflows/ml-autoresearch-gate.yml`; it downloads the pinned private HF artifacts, verifies the manifest and model digests, reruns the appended row on `val_dev`, and checks the keep/discard rule. Repository secret `HF_TOKEN` must have read access to both private repositories.
