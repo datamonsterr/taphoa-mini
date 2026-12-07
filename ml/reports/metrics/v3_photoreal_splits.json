@@ -1,0 +1,1705 @@
+{
+  "schema_version": 1,
+  "issue": 496,
+  "seed": 42,
+  "split_rule": "Strict family-disjoint stratified across all 6 backgrounds (30 train / 15 held-out test families; zero raw/aug sibling leakage).",
+  "detector_conf_for_extraction": 0.2,
+  "prompt_match_cosine_threshold": 0.35,
+  "counts": {
+    "total_families": 45,
+    "train_families": 30,
+    "train_images": 90,
+    "test_families": 15,
+    "test_images": 45,
+    "test_images_in_banana_testset_100": 32,
+    "train_prompted_items_total": 501,
+    "train_d2v2_raw_boxes_conf25": 1755,
+    "train_kept_clean_boxes": 484,
+    "train_rejected_clutter_boxes": 1271,
+    "train_clean_seen_sku_crops": 353,
+    "train_clean_openset_sku_crops_excluded_from_embedder": 46,
+    "heldout_eval_clean_crops": 195
+  },
+  "by_background": {
+    "cardboard_woven": {
+      "train_families": 5,
+      "test_families": 2
+    },
+    "ceramic_tile": {
+      "train_families": 5,
+      "test_families": 2
+    },
+    "glass_showcase": {
+      "train_families": 5,
+      "test_families": 2
+    },
+    "plastic_blue_red": {
+      "train_families": 5,
+      "test_families": 3
+    },
+    "stainless_inox": {
+      "train_families": 5,
+      "test_families": 3
+    },
+    "worn_wood": {
+      "train_families": 5,
+      "test_families": 3
+    }
+  },
+  "train_family_ids": [
+    "banana_002",
+    "banana_003",
+    "banana_004",
+    "banana_007",
+    "banana_008",
+    "banana_011",
+    "banana_012",
+    "banana_013",
+    "banana_014",
+    "banana_016",
+    "banana_017",
+    "banana_018",
+    "banana_019",
+    "banana_021",
+    "banana_022",
+    "banana_023",
+    "banana_024",
+    "banana_026",
+    "banana_027",
+    "banana_028",
+    "banana_029",
+    "banana_030",
+    "banana_031",
+    "banana_033",
+    "banana_035",
+    "banana_039",
+    "banana_040",
+    "banana_042",
+    "banana_043",
+    "banana_044"
+  ],
+  "test_family_ids": [
+    "banana_001",
+    "banana_005",
+    "banana_006",
+    "banana_009",
+    "banana_010",
+    "banana_015",
+    "banana_020",
+    "banana_025",
+    "banana_032",
+    "banana_034",
+    "banana_036",
+    "banana_037",
+    "banana_038",
+    "banana_041",
+    "banana_045"
+  ],
+  "train_scenes": [
+    {
+      "scene_id": "banana_002",
+      "skus": [
+        "kem-danh-rang-ps-123-180g",
+        "khan-giay-pulppy-hop",
+        "th-true-milk-co-duong-180ml",
+        "dau-goi-xmen-for-boss-goi-6g",
+        "ngoi-sao-phuong-nam-sua-dac-380g",
+        "chinsu-tuong-ca-250g"
+      ],
+      "background": "plastic_blue_red",
+      "angle_deg": 55,
+      "lighting": "cool_fluorescent",
+      "occlusion": "crowded_basket_edge",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_003",
+      "skus": [
+        "aquafina-water-pet-500ml",
+        "tra-xanh-khong-do-pet-455ml",
+        "dau-gio-xanh-thien-thao-12ml",
+        "hu-tieu-nhip-song-nam-vang-70g",
+        "xuc-xich-cp-heo-40g",
+        "khau-trang-y-te-4-lop-goi-10"
+      ],
+      "background": "worn_wood",
+      "angle_deg": 65,
+      "lighting": "cool_fluorescent",
+      "occlusion": "casual_clutter",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_004",
+      "skus": [
+        "pin-energizer-aa-vi-2-vien",
+        "keo-mentos-bac-ha-37g",
+        "oishi-tom-cay-40g",
+        "revive-original-pet-500ml",
+        "ao-mua-tien-loi-dung-1-lan",
+        "nhang-muoi-jumbo-vape-hop"
+      ],
+      "background": "ceramic_tile",
+      "angle_deg": 75,
+      "lighting": "cool_fluorescent",
+      "occlusion": "light_overlap",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_007",
+      "skus": [
+        "sting-dau-pet-330ml",
+        "milo-uong-lien-180ml",
+        "keo-mut-chupa-chups",
+        "ostar-khoai-tay-tu-nhien-56g",
+        "orion-custas-kem-trung-6-cai",
+        "muoi-iot-bac-lieu-500g"
+      ],
+      "background": "stainless_inox",
+      "angle_deg": 65,
+      "lighting": "warm_tungsten",
+      "occlusion": "light_overlap",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_008",
+      "skus": [
+        "bia-tiger-can-330ml",
+        "pin-con-o-aa-vi-4-vien",
+        "dau-goi-xmen-for-boss-goi-6g",
+        "compact-pet-330ml",
+        "pepsi-can-320ml",
+        "orion-chocopie-6-cai"
+      ],
+      "background": "plastic_blue_red",
+      "angle_deg": 75,
+      "lighting": "warm_tungsten",
+      "occlusion": "crowded_basket_edge",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_011",
+      "skus": [
+        "orion-chocopie-6-cai",
+        "xylitol-lotte-hu-58g",
+        "gau-do-tom-chua-cay-63g",
+        "mirinda-orange-can-320ml",
+        "chinsu-nuoc-mam-ca-hoi-500ml",
+        "coca-cola-can-320ml"
+      ],
+      "background": "glass_showcase",
+      "angle_deg": 65,
+      "lighting": "warm_tungsten",
+      "occlusion": "crowded_basket_edge",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_012",
+      "skus": [
+        "coca-cola-zero-can-320ml",
+        "oishi-tom-cay-40g",
+        "bat-lua-gas-thong-nhat",
+        "dau-goi-xmen-for-boss-goi-6g",
+        "neptune-light-dau-an-1l",
+        "hao-hao-handy-ly-67g"
+      ],
+      "background": "cardboard_woven",
+      "angle_deg": 75,
+      "lighting": "warm_tungsten",
+      "occlusion": "casual_clutter",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_013",
+      "skus": [
+        "kokomi-tom-chua-cay-65g",
+        "tra-o-long-tea-plus-pet-450ml",
+        "duong-tinh-luyen-bien-hoa-1kg",
+        "solite-bong-lan-cuon-kem-bo",
+        "cool-air-gum-bac-ha",
+        "pin-energizer-aa-vi-2-vien"
+      ],
+      "background": "stainless_inox",
+      "angle_deg": 45,
+      "lighting": "mixed_daylight_doorway",
+      "occlusion": "light_overlap",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_014",
+      "skus": [
+        "duong-tinh-luyen-bien-hoa-1kg",
+        "sprite-can-320ml",
+        "khan-giay-pulppy-hop",
+        "dau-gio-xanh-thien-thao-12ml",
+        "hao-hao-suon-heo-toi-phi-74g",
+        "tuong-an-dau-cooking-1l"
+      ],
+      "background": "plastic_blue_red",
+      "angle_deg": 55,
+      "lighting": "mixed_daylight_doorway",
+      "occlusion": "crowded_basket_edge",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_016",
+      "skus": [
+        "bot-giat-aba-400g",
+        "vinamilk-tuoi-co-duong-180ml",
+        "ong-tho-sua-dac-do-380g",
+        "kem-danh-rang-colgate-maxfresh-180g",
+        "bia-333-can-330ml",
+        "kokomi-tom-chua-cay-65g"
+      ],
+      "background": "ceramic_tile",
+      "angle_deg": 75,
+      "lighting": "mixed_daylight_doorway",
+      "occlusion": "light_overlap",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_017",
+      "skus": [
+        "sting-vang-pet-330ml",
+        "nuoc-rua-chen-sunlight-chanh-750g",
+        "chao-tuoi-sg-food-thit-bam-240g",
+        "hu-tieu-nhip-song-nam-vang-70g",
+        "ban-chai-danh-rang-ps-long-to",
+        "kem-danh-rang-ps-123-180g"
+      ],
+      "background": "glass_showcase",
+      "angle_deg": 45,
+      "lighting": "mixed_daylight_doorway",
+      "occlusion": "crowded_basket_edge",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_018",
+      "skus": [
+        "dau-goi-sunsilk-mem-muot-goi-6g",
+        "number-1-pet-330ml",
+        "simply-dau-dau-nanh-1l",
+        "compact-pet-330ml",
+        "pepsi-black-can-320ml",
+        "chinsu-tuong-ot-250g"
+      ],
+      "background": "cardboard_woven",
+      "angle_deg": 55,
+      "lighting": "mixed_daylight_doorway",
+      "occlusion": "casual_clutter",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_019",
+      "skus": [
+        "compact-pet-330ml",
+        "ban-chai-danh-rang-ps-long-to",
+        "chao-tuoi-sg-food-thit-bam-240g",
+        "hao-hao-tom-chua-cay-75g",
+        "bot-giat-aba-400g",
+        "tuong-an-dau-cooking-1l"
+      ],
+      "background": "stainless_inox",
+      "angle_deg": 65,
+      "lighting": "dim_evening_shop",
+      "occlusion": "light_overlap",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_021",
+      "skus": [
+        "dau-gio-xanh-thien-thao-12ml",
+        "milo-uong-lien-180ml",
+        "7up-can-320ml",
+        "warrior-dau-can-325ml",
+        "sting-vang-pet-330ml",
+        "lavie-water-pet-500ml"
+      ],
+      "background": "worn_wood",
+      "angle_deg": 45,
+      "lighting": "dim_evening_shop",
+      "occlusion": "casual_clutter",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_022",
+      "skus": [
+        "hao-hao-handy-ly-67g",
+        "hat-huong-duong-chacheer-130g",
+        "ong-tho-sua-dac-do-380g",
+        "milo-uong-lien-180ml",
+        "vinamilk-tuoi-co-duong-180ml",
+        "bia-333-can-330ml"
+      ],
+      "background": "ceramic_tile",
+      "angle_deg": 55,
+      "lighting": "dim_evening_shop",
+      "occlusion": "light_overlap",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_023",
+      "skus": [
+        "solite-bong-lan-cuon-kem-bo",
+        "keo-mentos-bac-ha-37g",
+        "bot-giat-omo-400g",
+        "banh-mi-tuoi-kinh-do-bo-sua-80g",
+        "cholimex-tuong-ot-270g",
+        "doublemint-gum-5-thanh"
+      ],
+      "background": "glass_showcase",
+      "angle_deg": 65,
+      "lighting": "dim_evening_shop",
+      "occlusion": "crowded_basket_edge",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_024",
+      "skus": [
+        "bo-bai-tay-52-la",
+        "bot-giat-aba-400g",
+        "sting-vang-pet-330ml",
+        "aji-ngon-hat-nem-heo-400g",
+        "chinsu-tuong-ot-250g",
+        "nam-ngu-de-nhi-900ml"
+      ],
+      "background": "cardboard_woven",
+      "angle_deg": 75,
+      "lighting": "dim_evening_shop",
+      "occlusion": "casual_clutter",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_026",
+      "skus": [
+        "tam-thai-tu-nuoc-tuong-500ml",
+        "hao-hao-tom-chua-cay-75g",
+        "kem-danh-rang-ps-123-180g",
+        "chinsu-nuoc-mam-ca-hoi-500ml",
+        "oishi-bap-ngot-40g"
+      ],
+      "background": "plastic_blue_red",
+      "angle_deg": 55,
+      "lighting": "cool_fluorescent",
+      "occlusion": "crowded_basket_edge",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_027",
+      "skus": [
+        "c2-tra-xanh-dao-pet-360ml",
+        "lavie-water-pet-500ml",
+        "c2-tra-xanh-chanh-pet-360ml",
+        "cung-dinh-suon-ham-ngu-qua-80g",
+        "maggi-nuoc-tuong-300ml"
+      ],
+      "background": "worn_wood",
+      "angle_deg": 65,
+      "lighting": "cool_fluorescent",
+      "occlusion": "casual_clutter",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_028",
+      "skus": [
+        "kem-danh-rang-colgate-maxfresh-180g",
+        "cosy-marie-136g",
+        "pho-de-nhat-bo-65g",
+        "fanta-orange-can-320ml",
+        "hao-hao-sa-te-hanh-tim-75g"
+      ],
+      "background": "ceramic_tile",
+      "angle_deg": 75,
+      "lighting": "cool_fluorescent",
+      "occlusion": "light_overlap",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_029",
+      "skus": [
+        "c2-tra-xanh-chanh-pet-360ml",
+        "keo-mut-chupa-chups",
+        "tra-xanh-khong-do-pet-455ml",
+        "swing-khoai-tay-bit-tet-63g",
+        "poca-khoai-tay-tu-nhien-52g"
+      ],
+      "background": "glass_showcase",
+      "angle_deg": 45,
+      "lighting": "cool_fluorescent",
+      "occlusion": "crowded_basket_edge",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_030",
+      "skus": [
+        "hao-hao-sa-te-hanh-tim-75g",
+        "omachi-tom-chua-cay-80g",
+        "xuc-xich-vissan-heo-40g",
+        "banh-mi-tuoi-kinh-do-bo-sua-80g",
+        "orion-chocopie-6-cai"
+      ],
+      "background": "cardboard_woven",
+      "angle_deg": 55,
+      "lighting": "cool_fluorescent",
+      "occlusion": "casual_clutter",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_031",
+      "skus": [
+        "ostar-khoai-tay-tu-nhien-56g",
+        "keo-alpenliebe-caramel-thoi",
+        "th-true-milk-co-duong-180ml",
+        "swing-khoai-tay-bit-tet-63g",
+        "bat-lua-gas-thong-nhat"
+      ],
+      "background": "stainless_inox",
+      "angle_deg": 65,
+      "lighting": "warm_tungsten",
+      "occlusion": "light_overlap",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_033",
+      "skus": [
+        "nam-ngu-de-nhi-900ml",
+        "pho-de-nhat-bo-65g",
+        "sprite-can-320ml",
+        "vinamilk-tuoi-co-duong-180ml",
+        "warrior-dau-can-325ml"
+      ],
+      "background": "worn_wood",
+      "angle_deg": 45,
+      "lighting": "warm_tungsten",
+      "occlusion": "casual_clutter",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_035",
+      "skus": [
+        "ca-moi-3-co-gai-155g",
+        "knorr-hat-nem-thit-than-400g",
+        "nam-ngu-nuoc-mam-750ml",
+        "revive-chanh-muoi-pet-390ml",
+        "duong-tinh-luyen-bien-hoa-1kg"
+      ],
+      "background": "glass_showcase",
+      "angle_deg": 65,
+      "lighting": "warm_tungsten",
+      "occlusion": "crowded_basket_edge",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_039",
+      "skus": [
+        "omachi-xot-bo-ham-80g",
+        "tuong-an-dau-cooking-1l",
+        "tra-o-long-tea-plus-pet-450ml",
+        "khau-trang-y-te-4-lop-goi-10",
+        "pin-con-o-aa-vi-4-vien"
+      ],
+      "background": "worn_wood",
+      "angle_deg": 65,
+      "lighting": "mixed_daylight_doorway",
+      "occlusion": "casual_clutter",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_040",
+      "skus": [
+        "c2-tra-xanh-dao-pet-360ml",
+        "ao-mua-tien-loi-dung-1-lan",
+        "nuoc-rua-chen-sunlight-chanh-750g",
+        "bia-saigon-special-can-330ml",
+        "modern-lau-thai-tom-ly-65g"
+      ],
+      "background": "ceramic_tile",
+      "angle_deg": 75,
+      "lighting": "mixed_daylight_doorway",
+      "occlusion": "light_overlap",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_042",
+      "skus": [
+        "chinsu-nuoc-mam-ca-hoi-500ml",
+        "nam-ngu-nuoc-mam-750ml",
+        "bot-giat-omo-400g",
+        "fanta-orange-can-320ml",
+        "orion-custas-kem-trung-6-cai"
+      ],
+      "background": "cardboard_woven",
+      "angle_deg": 55,
+      "lighting": "mixed_daylight_doorway",
+      "occlusion": "casual_clutter",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_043",
+      "skus": [
+        "hat-huong-duong-chacheer-130g",
+        "simply-dau-dau-nanh-1l",
+        "nhang-muoi-jumbo-vape-hop",
+        "omachi-xot-bo-ham-80g",
+        "oishi-bap-ngot-40g"
+      ],
+      "background": "stainless_inox",
+      "angle_deg": 65,
+      "lighting": "dim_evening_shop",
+      "occlusion": "light_overlap",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_044",
+      "skus": [
+        "gau-do-tom-chua-cay-63g",
+        "khan-giay-pulppy-hop",
+        "warrior-dau-can-325ml",
+        "dau-phong-tan-tan-cot-dua-90g",
+        "ostar-khoai-tay-tu-nhien-56g"
+      ],
+      "background": "plastic_blue_red",
+      "angle_deg": 75,
+      "lighting": "dim_evening_shop",
+      "occlusion": "crowded_basket_edge",
+      "prompt_version": "v3"
+    }
+  ],
+  "test_scenes": [
+    {
+      "scene_id": "banana_001",
+      "skus": [
+        "simply-dau-dau-nanh-1l",
+        "dau-phong-tan-tan-cot-dua-90g",
+        "number-1-pet-330ml",
+        "bia-tiger-can-330ml",
+        "hao-hao-sa-te-hanh-tim-75g",
+        "cosy-marie-136g"
+      ],
+      "background": "stainless_inox",
+      "angle_deg": 45,
+      "lighting": "cool_fluorescent",
+      "occlusion": "light_overlap",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_005",
+      "skus": [
+        "mirinda-orange-can-320ml",
+        "hao-hao-handy-ly-67g",
+        "aji-ngon-hat-nem-heo-400g",
+        "nam-ngu-nuoc-mam-750ml",
+        "ca-moi-3-co-gai-155g",
+        "swing-khoai-tay-bit-tet-63g"
+      ],
+      "background": "glass_showcase",
+      "angle_deg": 45,
+      "lighting": "cool_fluorescent",
+      "occlusion": "crowded_basket_edge",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_006",
+      "skus": [
+        "coca-cola-can-320ml",
+        "dau-goi-clear-bac-ha-goi-6g",
+        "omachi-tom-chua-cay-80g",
+        "revive-original-pet-500ml",
+        "red-bull-can-250ml",
+        "nhang-muoi-jumbo-vape-hop"
+      ],
+      "background": "cardboard_woven",
+      "angle_deg": 55,
+      "lighting": "cool_fluorescent",
+      "occlusion": "casual_clutter",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_009",
+      "skus": [
+        "ngoi-sao-phuong-nam-sua-dac-380g",
+        "modern-lau-thai-tom-ly-65g",
+        "cung-dinh-suon-ham-ngu-qua-80g",
+        "bia-tiger-can-330ml",
+        "revive-chanh-muoi-pet-390ml",
+        "red-bull-can-250ml"
+      ],
+      "background": "worn_wood",
+      "angle_deg": 45,
+      "lighting": "warm_tungsten",
+      "occlusion": "casual_clutter",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_010",
+      "skus": [
+        "oreo-vanilla-119g",
+        "maggi-nuoc-tuong-300ml",
+        "xuc-xich-cp-heo-40g",
+        "knorr-hat-nem-thit-than-400g",
+        "solite-bong-lan-cuon-kem-bo",
+        "bat-lua-gas-thong-nhat"
+      ],
+      "background": "ceramic_tile",
+      "angle_deg": 55,
+      "lighting": "warm_tungsten",
+      "occlusion": "light_overlap",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_015",
+      "skus": [
+        "doublemint-gum-5-thanh",
+        "xuc-xich-cp-heo-40g",
+        "7up-can-320ml",
+        "neptune-light-dau-an-1l",
+        "maggi-nuoc-tuong-300ml",
+        "pin-con-o-aa-vi-4-vien"
+      ],
+      "background": "worn_wood",
+      "angle_deg": 65,
+      "lighting": "mixed_daylight_doorway",
+      "occlusion": "casual_clutter",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_020",
+      "skus": [
+        "ca-moi-3-co-gai-155g",
+        "xylitol-lotte-hu-58g",
+        "cholimex-tuong-ot-270g",
+        "ngoi-sao-phuong-nam-sua-dac-380g",
+        "tra-xanh-khong-do-pet-455ml",
+        "oreo-vanilla-119g"
+      ],
+      "background": "plastic_blue_red",
+      "angle_deg": 75,
+      "lighting": "dim_evening_shop",
+      "occlusion": "crowded_basket_edge",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_025",
+      "skus": [
+        "hao-hao-suon-heo-toi-phi-74g",
+        "bot-giat-omo-400g",
+        "lavie-water-pet-500ml",
+        "coca-cola-zero-can-320ml",
+        "nuoc-rua-chen-sunlight-chanh-750g",
+        "hao-hao-mi-xao-tom-hanh-75g"
+      ],
+      "background": "stainless_inox",
+      "angle_deg": 45,
+      "lighting": "cool_fluorescent",
+      "occlusion": "light_overlap",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_032",
+      "skus": [
+        "xuc-xich-vissan-heo-40g",
+        "hao-hao-mi-xao-tom-hanh-75g",
+        "pepsi-black-can-320ml",
+        "hu-tieu-nhip-song-nam-vang-70g",
+        "revive-original-pet-500ml"
+      ],
+      "background": "plastic_blue_red",
+      "angle_deg": 75,
+      "lighting": "warm_tungsten",
+      "occlusion": "crowded_basket_edge",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_034",
+      "skus": [
+        "chinsu-tuong-ca-250g",
+        "bo-bai-tay-52-la",
+        "sting-dau-pet-330ml",
+        "gau-do-tom-chua-cay-63g",
+        "dau-goi-sunsilk-mem-muot-goi-6g"
+      ],
+      "background": "ceramic_tile",
+      "angle_deg": 55,
+      "lighting": "warm_tungsten",
+      "occlusion": "light_overlap",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_036",
+      "skus": [
+        "pepsi-can-320ml",
+        "pepsi-black-can-320ml",
+        "muoi-iot-bac-lieu-500g",
+        "aquafina-water-pet-500ml",
+        "keo-alpenliebe-caramel-thoi"
+      ],
+      "background": "cardboard_woven",
+      "angle_deg": 75,
+      "lighting": "warm_tungsten",
+      "occlusion": "casual_clutter",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_037",
+      "skus": [
+        "khau-trang-y-te-4-lop-goi-10",
+        "xuc-xich-vissan-heo-40g",
+        "tam-thai-tu-nuoc-tuong-500ml",
+        "cool-air-gum-bac-ha",
+        "bia-saigon-special-can-330ml"
+      ],
+      "background": "stainless_inox",
+      "angle_deg": 45,
+      "lighting": "mixed_daylight_doorway",
+      "occlusion": "light_overlap",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_038",
+      "skus": [
+        "dau-goi-clear-bac-ha-goi-6g",
+        "bia-333-can-330ml",
+        "c2-tra-xanh-dao-pet-360ml",
+        "ajinomoto-bot-ngot-454g",
+        "hat-huong-duong-chacheer-130g"
+      ],
+      "background": "plastic_blue_red",
+      "angle_deg": 55,
+      "lighting": "mixed_daylight_doorway",
+      "occlusion": "crowded_basket_edge",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_041",
+      "skus": [
+        "dau-goi-sunsilk-mem-muot-goi-6g",
+        "oishi-tom-cay-40g",
+        "ajinomoto-bot-ngot-454g",
+        "poca-khoai-tay-tu-nhien-52g",
+        "kokomi-tom-chua-cay-65g"
+      ],
+      "background": "glass_showcase",
+      "angle_deg": 45,
+      "lighting": "mixed_daylight_doorway",
+      "occlusion": "crowded_basket_edge",
+      "prompt_version": "v3"
+    },
+    {
+      "scene_id": "banana_045",
+      "skus": [
+        "th-true-milk-co-duong-180ml",
+        "chinsu-tuong-ca-250g",
+        "nam-ngu-de-nhi-900ml",
+        "bia-saigon-special-can-330ml",
+        "ao-mua-tien-loi-dung-1-lan"
+      ],
+      "background": "worn_wood",
+      "angle_deg": 45,
+      "lighting": "dim_evening_shop",
+      "occlusion": "casual_clutter",
+      "prompt_version": "v3"
+    }
+  ],
+  "per_image_train_cleaning": [
+    {
+      "image_id": "banana_002",
+      "family_id": "banana_002",
+      "augmentation": "raw",
+      "background": "plastic_blue_red",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 22,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 16
+    },
+    {
+      "image_id": "banana_002_phone_v1",
+      "family_id": "banana_002",
+      "augmentation": "phone_v1",
+      "background": "plastic_blue_red",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 19,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 13
+    },
+    {
+      "image_id": "banana_002_phone_v2",
+      "family_id": "banana_002",
+      "augmentation": "phone_v2",
+      "background": "plastic_blue_red",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 29,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 23
+    },
+    {
+      "image_id": "banana_003",
+      "family_id": "banana_003",
+      "augmentation": "raw",
+      "background": "worn_wood",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 12,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 7
+    },
+    {
+      "image_id": "banana_003_phone_v1",
+      "family_id": "banana_003",
+      "augmentation": "phone_v1",
+      "background": "worn_wood",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 12,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 6
+    },
+    {
+      "image_id": "banana_003_phone_v2",
+      "family_id": "banana_003",
+      "augmentation": "phone_v2",
+      "background": "worn_wood",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 13,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 7
+    },
+    {
+      "image_id": "banana_004",
+      "family_id": "banana_004",
+      "augmentation": "raw",
+      "background": "ceramic_tile",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 14,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 8
+    },
+    {
+      "image_id": "banana_004_phone_v1",
+      "family_id": "banana_004",
+      "augmentation": "phone_v1",
+      "background": "ceramic_tile",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 12,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 6
+    },
+    {
+      "image_id": "banana_004_phone_v2",
+      "family_id": "banana_004",
+      "augmentation": "phone_v2",
+      "background": "ceramic_tile",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 11,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 5
+    },
+    {
+      "image_id": "banana_007",
+      "family_id": "banana_007",
+      "augmentation": "raw",
+      "background": "stainless_inox",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 18,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 12
+    },
+    {
+      "image_id": "banana_007_phone_v1",
+      "family_id": "banana_007",
+      "augmentation": "phone_v1",
+      "background": "stainless_inox",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 19,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 13
+    },
+    {
+      "image_id": "banana_007_phone_v2",
+      "family_id": "banana_007",
+      "augmentation": "phone_v2",
+      "background": "stainless_inox",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 15,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 9
+    },
+    {
+      "image_id": "banana_008",
+      "family_id": "banana_008",
+      "augmentation": "raw",
+      "background": "plastic_blue_red",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 15,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 9
+    },
+    {
+      "image_id": "banana_008_phone_v1",
+      "family_id": "banana_008",
+      "augmentation": "phone_v1",
+      "background": "plastic_blue_red",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 14,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 8
+    },
+    {
+      "image_id": "banana_008_phone_v2",
+      "family_id": "banana_008",
+      "augmentation": "phone_v2",
+      "background": "plastic_blue_red",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 14,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 8
+    },
+    {
+      "image_id": "banana_011",
+      "family_id": "banana_011",
+      "augmentation": "raw",
+      "background": "glass_showcase",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 21,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 15
+    },
+    {
+      "image_id": "banana_011_phone_v1",
+      "family_id": "banana_011",
+      "augmentation": "phone_v1",
+      "background": "glass_showcase",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 25,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 19
+    },
+    {
+      "image_id": "banana_011_phone_v2",
+      "family_id": "banana_011",
+      "augmentation": "phone_v2",
+      "background": "glass_showcase",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 26,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 21
+    },
+    {
+      "image_id": "banana_012",
+      "family_id": "banana_012",
+      "augmentation": "raw",
+      "background": "cardboard_woven",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 43,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 37
+    },
+    {
+      "image_id": "banana_012_phone_v1",
+      "family_id": "banana_012",
+      "augmentation": "phone_v1",
+      "background": "cardboard_woven",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 41,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 35
+    },
+    {
+      "image_id": "banana_012_phone_v2",
+      "family_id": "banana_012",
+      "augmentation": "phone_v2",
+      "background": "cardboard_woven",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 42,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 36
+    },
+    {
+      "image_id": "banana_013",
+      "family_id": "banana_013",
+      "augmentation": "raw",
+      "background": "stainless_inox",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 12,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 6
+    },
+    {
+      "image_id": "banana_013_phone_v1",
+      "family_id": "banana_013",
+      "augmentation": "phone_v1",
+      "background": "stainless_inox",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 15,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 9
+    },
+    {
+      "image_id": "banana_013_phone_v2",
+      "family_id": "banana_013",
+      "augmentation": "phone_v2",
+      "background": "stainless_inox",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 16,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 10
+    },
+    {
+      "image_id": "banana_014",
+      "family_id": "banana_014",
+      "augmentation": "raw",
+      "background": "plastic_blue_red",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 26,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 21
+    },
+    {
+      "image_id": "banana_014_phone_v1",
+      "family_id": "banana_014",
+      "augmentation": "phone_v1",
+      "background": "plastic_blue_red",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 25,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 19
+    },
+    {
+      "image_id": "banana_014_phone_v2",
+      "family_id": "banana_014",
+      "augmentation": "phone_v2",
+      "background": "plastic_blue_red",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 23,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 18
+    },
+    {
+      "image_id": "banana_016",
+      "family_id": "banana_016",
+      "augmentation": "raw",
+      "background": "ceramic_tile",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 20,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 14
+    },
+    {
+      "image_id": "banana_016_phone_v1",
+      "family_id": "banana_016",
+      "augmentation": "phone_v1",
+      "background": "ceramic_tile",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 20,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 15
+    },
+    {
+      "image_id": "banana_016_phone_v2",
+      "family_id": "banana_016",
+      "augmentation": "phone_v2",
+      "background": "ceramic_tile",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 20,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 14
+    },
+    {
+      "image_id": "banana_017",
+      "family_id": "banana_017",
+      "augmentation": "raw",
+      "background": "glass_showcase",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 23,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 17
+    },
+    {
+      "image_id": "banana_017_phone_v1",
+      "family_id": "banana_017",
+      "augmentation": "phone_v1",
+      "background": "glass_showcase",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 22,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 17
+    },
+    {
+      "image_id": "banana_017_phone_v2",
+      "family_id": "banana_017",
+      "augmentation": "phone_v2",
+      "background": "glass_showcase",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 23,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 18
+    },
+    {
+      "image_id": "banana_018",
+      "family_id": "banana_018",
+      "augmentation": "raw",
+      "background": "cardboard_woven",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 20,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 14
+    },
+    {
+      "image_id": "banana_018_phone_v1",
+      "family_id": "banana_018",
+      "augmentation": "phone_v1",
+      "background": "cardboard_woven",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 15,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 9
+    },
+    {
+      "image_id": "banana_018_phone_v2",
+      "family_id": "banana_018",
+      "augmentation": "phone_v2",
+      "background": "cardboard_woven",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 16,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 10
+    },
+    {
+      "image_id": "banana_019",
+      "family_id": "banana_019",
+      "augmentation": "raw",
+      "background": "stainless_inox",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 12,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 6
+    },
+    {
+      "image_id": "banana_019_phone_v1",
+      "family_id": "banana_019",
+      "augmentation": "phone_v1",
+      "background": "stainless_inox",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 11,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 5
+    },
+    {
+      "image_id": "banana_019_phone_v2",
+      "family_id": "banana_019",
+      "augmentation": "phone_v2",
+      "background": "stainless_inox",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 17,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 11
+    },
+    {
+      "image_id": "banana_021",
+      "family_id": "banana_021",
+      "augmentation": "raw",
+      "background": "worn_wood",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 8,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 2
+    },
+    {
+      "image_id": "banana_021_phone_v1",
+      "family_id": "banana_021",
+      "augmentation": "phone_v1",
+      "background": "worn_wood",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 15,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 9
+    },
+    {
+      "image_id": "banana_021_phone_v2",
+      "family_id": "banana_021",
+      "augmentation": "phone_v2",
+      "background": "worn_wood",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 15,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 9
+    },
+    {
+      "image_id": "banana_022",
+      "family_id": "banana_022",
+      "augmentation": "raw",
+      "background": "ceramic_tile",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 17,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 11
+    },
+    {
+      "image_id": "banana_022_phone_v1",
+      "family_id": "banana_022",
+      "augmentation": "phone_v1",
+      "background": "ceramic_tile",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 17,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 11
+    },
+    {
+      "image_id": "banana_022_phone_v2",
+      "family_id": "banana_022",
+      "augmentation": "phone_v2",
+      "background": "ceramic_tile",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 16,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 10
+    },
+    {
+      "image_id": "banana_023",
+      "family_id": "banana_023",
+      "augmentation": "raw",
+      "background": "glass_showcase",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 15,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 10
+    },
+    {
+      "image_id": "banana_023_phone_v1",
+      "family_id": "banana_023",
+      "augmentation": "phone_v1",
+      "background": "glass_showcase",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 15,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 10
+    },
+    {
+      "image_id": "banana_023_phone_v2",
+      "family_id": "banana_023",
+      "augmentation": "phone_v2",
+      "background": "glass_showcase",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 16,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 11
+    },
+    {
+      "image_id": "banana_024",
+      "family_id": "banana_024",
+      "augmentation": "raw",
+      "background": "cardboard_woven",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 14,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 8
+    },
+    {
+      "image_id": "banana_024_phone_v1",
+      "family_id": "banana_024",
+      "augmentation": "phone_v1",
+      "background": "cardboard_woven",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 14,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 9
+    },
+    {
+      "image_id": "banana_024_phone_v2",
+      "family_id": "banana_024",
+      "augmentation": "phone_v2",
+      "background": "cardboard_woven",
+      "prompted_count": 6,
+      "d2_v2_conf25_boxes": 13,
+      "kept_clean_boxes": 6,
+      "rejected_clutter_boxes": 7
+    },
+    {
+      "image_id": "banana_026",
+      "family_id": "banana_026",
+      "augmentation": "raw",
+      "background": "plastic_blue_red",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 22,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 17
+    },
+    {
+      "image_id": "banana_026_phone_v1",
+      "family_id": "banana_026",
+      "augmentation": "phone_v1",
+      "background": "plastic_blue_red",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 17,
+      "kept_clean_boxes": 4,
+      "rejected_clutter_boxes": 13
+    },
+    {
+      "image_id": "banana_026_phone_v2",
+      "family_id": "banana_026",
+      "augmentation": "phone_v2",
+      "background": "plastic_blue_red",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 28,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 23
+    },
+    {
+      "image_id": "banana_027",
+      "family_id": "banana_027",
+      "augmentation": "raw",
+      "background": "worn_wood",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 18,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 13
+    },
+    {
+      "image_id": "banana_027_phone_v1",
+      "family_id": "banana_027",
+      "augmentation": "phone_v1",
+      "background": "worn_wood",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 20,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 15
+    },
+    {
+      "image_id": "banana_027_phone_v2",
+      "family_id": "banana_027",
+      "augmentation": "phone_v2",
+      "background": "worn_wood",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 20,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 15
+    },
+    {
+      "image_id": "banana_028",
+      "family_id": "banana_028",
+      "augmentation": "raw",
+      "background": "ceramic_tile",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 19,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 14
+    },
+    {
+      "image_id": "banana_028_phone_v1",
+      "family_id": "banana_028",
+      "augmentation": "phone_v1",
+      "background": "ceramic_tile",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 21,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 16
+    },
+    {
+      "image_id": "banana_028_phone_v2",
+      "family_id": "banana_028",
+      "augmentation": "phone_v2",
+      "background": "ceramic_tile",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 18,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 13
+    },
+    {
+      "image_id": "banana_029",
+      "family_id": "banana_029",
+      "augmentation": "raw",
+      "background": "glass_showcase",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 19,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 14
+    },
+    {
+      "image_id": "banana_029_phone_v1",
+      "family_id": "banana_029",
+      "augmentation": "phone_v1",
+      "background": "glass_showcase",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 21,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 16
+    },
+    {
+      "image_id": "banana_029_phone_v2",
+      "family_id": "banana_029",
+      "augmentation": "phone_v2",
+      "background": "glass_showcase",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 20,
+      "kept_clean_boxes": 4,
+      "rejected_clutter_boxes": 16
+    },
+    {
+      "image_id": "banana_030",
+      "family_id": "banana_030",
+      "augmentation": "raw",
+      "background": "cardboard_woven",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 17,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 12
+    },
+    {
+      "image_id": "banana_030_phone_v1",
+      "family_id": "banana_030",
+      "augmentation": "phone_v1",
+      "background": "cardboard_woven",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 20,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 15
+    },
+    {
+      "image_id": "banana_030_phone_v2",
+      "family_id": "banana_030",
+      "augmentation": "phone_v2",
+      "background": "cardboard_woven",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 20,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 15
+    },
+    {
+      "image_id": "banana_031",
+      "family_id": "banana_031",
+      "augmentation": "raw",
+      "background": "stainless_inox",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 11,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 6
+    },
+    {
+      "image_id": "banana_031_phone_v1",
+      "family_id": "banana_031",
+      "augmentation": "phone_v1",
+      "background": "stainless_inox",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 12,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 7
+    },
+    {
+      "image_id": "banana_031_phone_v2",
+      "family_id": "banana_031",
+      "augmentation": "phone_v2",
+      "background": "stainless_inox",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 10,
+      "kept_clean_boxes": 4,
+      "rejected_clutter_boxes": 6
+    },
+    {
+      "image_id": "banana_033",
+      "family_id": "banana_033",
+      "augmentation": "raw",
+      "background": "worn_wood",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 15,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 10
+    },
+    {
+      "image_id": "banana_033_phone_v1",
+      "family_id": "banana_033",
+      "augmentation": "phone_v1",
+      "background": "worn_wood",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 12,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 7
+    },
+    {
+      "image_id": "banana_033_phone_v2",
+      "family_id": "banana_033",
+      "augmentation": "phone_v2",
+      "background": "worn_wood",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 19,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 14
+    },
+    {
+      "image_id": "banana_035",
+      "family_id": "banana_035",
+      "augmentation": "raw",
+      "background": "glass_showcase",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 42,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 37
+    },
+    {
+      "image_id": "banana_035_phone_v1",
+      "family_id": "banana_035",
+      "augmentation": "phone_v1",
+      "background": "glass_showcase",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 45,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 40
+    },
+    {
+      "image_id": "banana_035_phone_v2",
+      "family_id": "banana_035",
+      "augmentation": "phone_v2",
+      "background": "glass_showcase",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 41,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 36
+    },
+    {
+      "image_id": "banana_039",
+      "family_id": "banana_039",
+      "augmentation": "raw",
+      "background": "worn_wood",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 16,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 11
+    },
+    {
+      "image_id": "banana_039_phone_v1",
+      "family_id": "banana_039",
+      "augmentation": "phone_v1",
+      "background": "worn_wood",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 15,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 10
+    },
+    {
+      "image_id": "banana_039_phone_v2",
+      "family_id": "banana_039",
+      "augmentation": "phone_v2",
+      "background": "worn_wood",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 14,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 9
+    },
+    {
+      "image_id": "banana_040",
+      "family_id": "banana_040",
+      "augmentation": "raw",
+      "background": "ceramic_tile",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 25,
+      "kept_clean_boxes": 4,
+      "rejected_clutter_boxes": 21
+    },
+    {
+      "image_id": "banana_040_phone_v1",
+      "family_id": "banana_040",
+      "augmentation": "phone_v1",
+      "background": "ceramic_tile",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 28,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 23
+    },
+    {
+      "image_id": "banana_040_phone_v2",
+      "family_id": "banana_040",
+      "augmentation": "phone_v2",
+      "background": "ceramic_tile",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 18,
+      "kept_clean_boxes": 4,
+      "rejected_clutter_boxes": 14
+    },
+    {
+      "image_id": "banana_042",
+      "family_id": "banana_042",
+      "augmentation": "raw",
+      "background": "cardboard_woven",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 32,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 27
+    },
+    {
+      "image_id": "banana_042_phone_v1",
+      "family_id": "banana_042",
+      "augmentation": "phone_v1",
+      "background": "cardboard_woven",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 28,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 23
+    },
+    {
+      "image_id": "banana_042_phone_v2",
+      "family_id": "banana_042",
+      "augmentation": "phone_v2",
+      "background": "cardboard_woven",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 33,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 28
+    },
+    {
+      "image_id": "banana_043",
+      "family_id": "banana_043",
+      "augmentation": "raw",
+      "background": "stainless_inox",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 15,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 10
+    },
+    {
+      "image_id": "banana_043_phone_v1",
+      "family_id": "banana_043",
+      "augmentation": "phone_v1",
+      "background": "stainless_inox",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 18,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 13
+    },
+    {
+      "image_id": "banana_043_phone_v2",
+      "family_id": "banana_043",
+      "augmentation": "phone_v2",
+      "background": "stainless_inox",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 17,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 12
+    },
+    {
+      "image_id": "banana_044",
+      "family_id": "banana_044",
+      "augmentation": "raw",
+      "background": "plastic_blue_red",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 14,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 9
+    },
+    {
+      "image_id": "banana_044_phone_v1",
+      "family_id": "banana_044",
+      "augmentation": "phone_v1",
+      "background": "plastic_blue_red",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 14,
+      "kept_clean_boxes": 4,
+      "rejected_clutter_boxes": 10
+    },
+    {
+      "image_id": "banana_044_phone_v2",
+      "family_id": "banana_044",
+      "augmentation": "phone_v2",
+      "background": "plastic_blue_red",
+      "prompted_count": 5,
+      "d2_v2_conf25_boxes": 13,
+      "kept_clean_boxes": 5,
+      "rejected_clutter_boxes": 8
+    }
+  ],
+  "elapsed_sec": 47.6
+}
