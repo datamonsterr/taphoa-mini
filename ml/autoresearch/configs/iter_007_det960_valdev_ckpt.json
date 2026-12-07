@@ -1,0 +1,7 @@
+{
+  "detector_conf": 0.25,
+  "crop_pads": [0.0],
+  "rerank_top_k": 5,
+  "rerank_weight": 0.5,
+  "background_threshold": 0.5
+}
