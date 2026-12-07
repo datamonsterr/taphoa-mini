@@ -17,7 +17,7 @@ from PIL import Image
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from ml.autoresearch.eval_harness import sha256_file, verify_integrity
+from ml.autoresearch.eval_harness import load_split, sha256_file, verify_integrity
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -110,6 +110,16 @@ def source_sample(
         rows[index]
         for index in (first + [i for i in indices if i not in first_set])[:size]
     ]
+
+
+def write_yolo_label(items: list[dict], size: tuple[int, int], path: Path) -> None:
+    width, height = size
+    lines = []
+    for item in items:
+        x1, y1, x2, y2 = item["bbox"]
+        box = ((x1 + x2) / (2 * width), (y1 + y2) / (2 * height), (x2 - x1) / width, (y2 - y1) / height)
+        lines.append("0 " + " ".join(f"{v:.8f}" for v in box))
+    path.write_text("\n".join(lines) + "\n")
 
 
 def link_scene(root: Path, split: str, name: str, image: Path, label: Path) -> None:
@@ -332,19 +342,23 @@ def prepare_hybrid_dataset(
                     crop_pad,
                 )
             )
-            width, height = image.size
-        lines = []
-        for item in scene["items"]:
-            x1, y1, x2, y2 = item["bbox"]
-            box = (
-                (x1 + x2) / (2 * width),
-                (y1 + y2) / (2 * height),
-                (x2 - x1) / width,
-                (y2 - y1) / height,
-            )
-            lines.append("0 " + " ".join(f"{v:.8f}" for v in box))
-        label_path.write_text("\n".join(lines) + "\n")
+            size = image.size
+        write_yolo_label(scene["items"], size, label_path)
         link_scene(dataset, "train", name, image_path, label_path)
+
+    if config["detector"].get("select_on_val_dev"):
+        # val_dev boxes only pick the detector checkpoint; no gradient sees them.
+        for kind in ("images", "labels"):
+            shutil.rmtree(dataset / kind / "val")
+            (dataset / kind / "val").mkdir()
+        for number, scene in enumerate(load_split(root, manifest, "val_dev")):
+            name = f"valdev_{number:05d}"
+            image_path = path_under(root, scene["image_path"])
+            label_path = dataset / "photo_labels" / f"{name}.txt"
+            with Image.open(image_path) as image:
+                size = image.size
+            write_yolo_label(scene["items"], size, label_path)
+            link_scene(dataset, "val", name, image_path, label_path)
 
     reference_crops = (
         add_reference_crops(gallery, skus, dataset) if synth.get("reference_crops") else []

@@ -66,7 +66,7 @@ def remote(params: dict) -> None:
     command = [
         sys.executable, "ml/autoresearch/train_iteration.py", "--backend", "colab",
         "--track", params["track"], "--work-dir", str(run), "--benchmark-root", str(bench),
-        "--skip-eval",
+        "--skip-eval", "--synth-config", params["synth_config"],
     ]
     if params["smoke"]:
         command.append("--smoke")
@@ -100,6 +100,8 @@ def main() -> int:
     parser.add_argument("--gpu", default="T4")
     parser.add_argument("--revision", default="HEAD", help="Committed code to train")
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--synth-config", default="ml/autoresearch/synth_config.yaml",
+                        help="Training config, relative to the repository root")
     parser.add_argument("--timeout", type=float, default=3600.0)
     args = parser.parse_args()
 
@@ -118,7 +120,9 @@ def main() -> int:
     colab("new", "-s", args.session, "--gpu", args.gpu)
     try:
         colab("upload", "-s", args.session, str(code), "/content/code.tar.gz")
-        params = json.dumps({"track": args.track, "smoke": args.smoke})
+        params = json.dumps(
+            {"track": args.track, "smoke": args.smoke, "synth_config": args.synth_config}
+        )
         with (args.out / "train.log").open("w") as log:
             process = subprocess.Popen(
                 [COLAB, "exec", "-s", args.session, "-f", __file__,
