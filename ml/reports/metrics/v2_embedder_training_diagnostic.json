@@ -1,0 +1,13 @@
+{
+  "schema_version": 2,
+  "wave": "V2",
+  "device": "Tesla T4",
+  "loss_diagnostic": {
+    "v1_pml_subcenter_arcface_init_loss": 590.542,
+    "v2_balanced_subcenter_arcface_init_loss": 17.353,
+    "v2_ms_loss_init": 0.775,
+    "ratio_v1_arcface_to_0p3ms": 2539.0,
+    "ratio_v2_arcface_to_0p5ms": 44.76
+  },
+  "measured_during": "E9_v2_distilled_student"
+}

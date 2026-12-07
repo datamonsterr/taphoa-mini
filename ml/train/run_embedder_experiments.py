@@ -233,7 +233,7 @@ def make_embed_fn(
             [preprocess_pil_to_nchw(im, side, mean, std, letterbox) for im in images], axis=0
         )
         t = torch.from_numpy(arr).to(device)
-        with torch.amp.autocast("cuda", dtype=torch.bfloat16 if device.type == "cuda" and torch.cuda.is_bf16_supported() else torch.float16, enabled=device.type == "cuda"):
+        with torch.amp.autocast("cuda", dtype=torch.bfloat16 if (device.type == "cuda" and torch.cuda.get_device_capability(0)[0] >= 8) else torch.float16, enabled=device.type == "cuda"):
             emb = model(t)
         return emb.float().cpu().numpy()
 

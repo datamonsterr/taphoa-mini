@@ -230,9 +230,9 @@ def _render_synthetic_scenes(
                 cand_box = (px, py, px + cw, py + ch)
                 if all(
                     synth.compute_iou(cand_box, prev) <= max_iou
-                    and synth.overlap_min_ratio(cand_box, prev) <= 0.45
+                    and synth.overlap_min_ratio(cand_box, prev) <= 0.25
                     for prev in placed_boxes
-                ):
+                ) and not synth.would_exceed_cumulative_occlusion(cand_box, placed_boxes, max_cum_ratio=0.35):
                     synth.paste_with_shadow(canvas, warped, px, py, rng)
                     placed_boxes.append(cand_box)
                     placed_items.append(
@@ -539,6 +539,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--vn-val-scenes", type=int, default=180)
     p.add_argument("--vn-test-scenes", type=int, default=180)
     p.add_argument("--vn-openset-scenes", type=int, default=150)
+    p.add_argument("--hard-neg-train", type=int, default=150, help="Pure-background cluttered hard-negative train scenes.")
+    p.add_argument(
+        "--stage2-sku110k-ratio",
+        type=float,
+        default=0.12,
+        help="Fraction of Stage 2 detector training scenes retained from SKU-110K dense shelves (0.10-0.15 prevents small-item forgetting).",
+    )
+    p.add_argument("--max-iou", type=float, default=0.25, help="Max pairwise IoU cap (<= 0.35 prevents heavy occlusion).")
     p.add_argument("--rpc-train", type=int, default=280)
     p.add_argument("--rpc-val", type=int, default=35)
     p.add_argument("--rpc-test", type=int, default=35)
@@ -662,7 +670,7 @@ def main(argv: list[str] | None = None) -> int:
         max_items=args.max_items,
         img_w=args.img_width,
         img_h=args.img_height,
-        max_iou=0.30,
+        max_iou=min(0.35, args.max_iou),
         lookalike_prob=0.35,
         rng=rng_tr,
         py_rng=random.Random(args.seed + 1),
@@ -684,7 +692,7 @@ def main(argv: list[str] | None = None) -> int:
         max_items=args.max_items,
         img_w=args.img_width,
         img_h=args.img_height,
-        max_iou=0.30,
+        max_iou=min(0.35, args.max_iou),
         lookalike_prob=0.40,
         rng=rng_va,
         py_rng=random.Random(args.seed + 2),
@@ -706,7 +714,7 @@ def main(argv: list[str] | None = None) -> int:
         max_items=args.max_items,
         img_w=args.img_width,
         img_h=args.img_height,
-        max_iou=0.30,
+        max_iou=min(0.35, args.max_iou),
         lookalike_prob=0.40,
         rng=rng_te,
         py_rng=random.Random(args.seed + 3),
@@ -728,11 +736,28 @@ def main(argv: list[str] | None = None) -> int:
         max_items=min(6, args.max_items),
         img_w=args.img_width,
         img_h=args.img_height,
-        max_iou=0.30,
+        max_iou=min(0.35, args.max_iou),
         lookalike_prob=0.30,
         rng=rng_os,
         py_rng=random.Random(args.seed + 4),
     )
+
+    # 2b. Generate Pure-Background / Cluttered-Counter Hard-Negative Scenes (empty YOLO labels)
+    hard_neg_paths: list[str] = []
+    if args.hard_neg_train > 0:
+        rng_hn = np.random.default_rng(args.seed + 505)
+        hn_img_dir = detector_dir / "images" / "train"
+        hn_lbl_dir = detector_dir / "labels" / "train"
+        hn_img_dir.mkdir(parents=True, exist_ok=True)
+        hn_lbl_dir.mkdir(parents=True, exist_ok=True)
+        for hn_i in range(args.hard_neg_train):
+            hn_rgb, _ = synth.generate_hard_negative_background(args.img_width, args.img_height, rng_hn)
+            stem = f"vn_hardneg_{hn_i:04d}"
+            img_p = hn_img_dir / f"{stem}.jpg"
+            lbl_p = hn_lbl_dir / f"{stem}.txt"
+            Image.fromarray(hn_rgb, mode="RGB").save(img_p, format="JPEG", quality=85)
+            lbl_p.write_text("", encoding="utf-8")
+            hard_neg_paths.append(f"./images/train/{stem}.jpg")
 
     # 3. Symlink Real RPC & SKU-110K Detector Scenes
     linked_world = _symlink_world_detector_scenes(
@@ -743,9 +768,18 @@ def main(argv: list[str] | None = None) -> int:
         seed=args.seed,
     )
 
-    # Write Stage 2 split lists (VN synth + RPC only, dropping dense SKU-110K)
+    # Write Stage 2 split lists: VN synth + RPC + Hard-Negatives + 10-15% SKU-110K dense shelves
+    s2_sku110k_train: list[str] = []
+    if args.stage2_sku110k_ratio > 0 and linked_world["sku110k"]["train"]:
+        non_sku_n = len(vn_train_scenes) + len(linked_world["rpc"]["train"]) + len(hard_neg_paths)
+        r = min(0.5, max(0.0, args.stage2_sku110k_ratio))
+        want_sku = max(1, int(round(non_sku_n * r / max(1e-6, 1.0 - r))))
+        s2_sku110k_train = linked_world["sku110k"]["train"][: min(len(linked_world["sku110k"]["train"]), want_sku)]
+
     for split, vn_scenes in (("train", vn_train_scenes), ("val", vn_val_scenes), ("test", vn_test_scenes)):
         stage2_lines = [f"./images/{split}/{s['stem']}.jpg" for s in vn_scenes] + linked_world["rpc"][split]
+        if split == "train":
+            stage2_lines = stage2_lines + hard_neg_paths + s2_sku110k_train
         (detector_dir / f"stage2_{split}.txt").write_text("\n".join(stage2_lines) + "\n", encoding="utf-8")
 
     # Write relative-path YOLO YAML configs (portable across local & Colab!)
@@ -976,9 +1010,11 @@ def main(argv: list[str] | None = None) -> int:
         "detector": {
             "train": {
                 "vn_synth": len(vn_train_scenes),
+                "hard_neg": len(hard_neg_paths),
                 "rpc": len(linked_world["rpc"]["train"]),
                 "sku110k": len(linked_world["sku110k"]["train"]),
                 "total": len(vn_train_scenes)
+                + len(hard_neg_paths)
                 + len(linked_world["rpc"]["train"])
                 + len(linked_world["sku110k"]["train"]),
             },
@@ -1002,7 +1038,12 @@ def main(argv: list[str] | None = None) -> int:
                 "vn_synth_unseen_15": len(vn_openset_scenes),
                 "total": len(vn_openset_scenes),
             },
-            "stage2_train_total": len(vn_train_scenes) + len(linked_world["rpc"]["train"]),
+            "stage2_train_total": len(vn_train_scenes)
+            + len(linked_world["rpc"]["train"])
+            + len(hard_neg_paths)
+            + len(s2_sku110k_train),
+            "stage2_hard_neg": len(hard_neg_paths),
+            "stage2_sku110k": len(s2_sku110k_train),
             "multiclass_nc": len(seen_skus),
         },
         "embedder": {

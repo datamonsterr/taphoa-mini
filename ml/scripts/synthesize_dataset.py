@@ -253,6 +253,91 @@ def overlap_min_ratio(a: tuple[int, int, int, int], b: tuple[int, int, int, int]
     return inter / float(min_area)
 
 
+def would_exceed_cumulative_occlusion(
+    cand: tuple[int, int, int, int],
+    placed_boxes: list[tuple[int, int, int, int]],
+    max_cum_ratio: float = 0.35,
+) -> bool:
+    """Ensure pasting `cand` on top of `placed_boxes` never hides > max_cum_ratio of any earlier box."""
+    for i, prev in enumerate(placed_boxes):
+        px0, py0, px1, py1 = prev
+        p_area = max(1, (px1 - px0) * (py1 - py0))
+        # Sum intersections from all boxes pasted AFTER prev, plus cand
+        covered = 0
+        for later in placed_boxes[i + 1 :] + [cand]:
+            ix0, iy0 = max(px0, later[0]), max(py0, later[1])
+            ix1, iy1 = min(px1, later[2]), min(py1, later[3])
+            if ix1 > ix0 and iy1 > iy0:
+                covered += (ix1 - ix0) * (iy1 - iy0)
+        if (covered / float(p_area)) > max_cum_ratio:
+            return True
+    return False
+
+
+def generate_hard_negative_background(
+    width: int,
+    height: int,
+    rng: np.random.Generator,
+) -> tuple[np.ndarray, str]:
+    """Generate a pure-background / cluttered-counter hard-negative scene (0 products).
+
+    Includes textured Vietnamese tap hoa counters plus realistic non-product distractors:
+    white receipt slips, barcode tags, Vietnamese banknotes, price stickers, and empty basket edges.
+    """
+    bg_type = BG_TYPES[int(rng.integers(0, len(BG_TYPES)))]
+    bg_np, bg_used = generate_background(bg_type, width, height, rng, [])
+    pil_bg = Image.fromarray(bg_np, mode="RGB")
+    draw = ImageDraw.Draw(pil_bg)
+
+    # 1. White thermal receipt slips & barcode tags (top V1 open-set FP distractor!)
+    for _ in range(int(rng.integers(1, 5))):
+        rx = int(rng.integers(20, max(25, width - 150)))
+        ry = int(rng.integers(20, max(25, height - 180)))
+        rw = int(rng.integers(55, 135))
+        rh = int(rng.integers(75, 195))
+        paper_c = tuple(int(v) for v in rng.integers(222, 250, size=3))
+        draw.rectangle([rx, ry, rx + rw, ry + rh], fill=paper_c, outline=(165, 165, 170), width=1)
+        # Simulated receipt text lines
+        for ly in range(ry + 10, ry + rh - 26, int(rng.integers(7, 11))):
+            lw = int(rng.uniform(0.45, 0.88) * (rw - 12))
+            draw.line([rx + 6, ly, rx + 6 + lw, ly], fill=(95, 95, 102), width=1)
+        # Simulated barcode stripes at bottom of receipt
+        bx = rx + 8
+        while bx < rx + rw - 10:
+            bw = int(rng.integers(1, 4))
+            draw.rectangle([bx, ry + rh - 22, bx + bw, ry + rh - 6], fill=(35, 35, 40))
+            bx += bw + int(rng.integers(2, 4))
+
+    # 2. Price stickers & Vietnamese polymer banknotes (non-product rectangular clutter)
+    banknote_palettes = [
+        (172, 206, 224),  # 20k blue
+        (216, 178, 196),  # 50k pink
+        (178, 212, 166),  # 100k green
+        (224, 186, 152),  # 200k terracotta
+    ]
+    for _ in range(int(rng.integers(0, 3))):
+        nx = int(rng.integers(15, max(20, width - 170)))
+        ny = int(rng.integers(15, max(20, height - 90)))
+        nw = int(rng.integers(110, 165))
+        nh = int(rng.integers(50, 74))
+        bc = banknote_palettes[int(rng.integers(0, len(banknote_palettes)))]
+        draw.rectangle([nx, ny, nx + nw, ny + nh], fill=bc, outline=(110, 115, 120), width=2)
+        draw.ellipse([nx + nw // 3, ny + 8, nx + 2 * nw // 3, ny + nh - 8], outline=(90, 95, 100), width=1)
+
+    # 3. Occasional empty basket rim or notebook edge
+    if rng.random() < 0.45:
+        bx0 = int(rng.integers(10, width // 4))
+        by0 = int(rng.integers(10, height // 4))
+        bx1 = int(rng.integers(3 * width // 4, width - 10))
+        by1 = int(rng.integers(3 * height // 4, height - 10))
+        rim_c = tuple(int(v) for v in rng.integers(45, 185, size=3))
+        draw.rounded_rectangle([bx0, by0, bx1, by1], radius=22, outline=rim_c, width=int(rng.integers(8, 16)))
+
+    lighting = LIGHTING_PRESETS[int(rng.integers(0, len(LIGHTING_PRESETS)))]
+    final_rgb, _ = apply_camera_conditions(np.asarray(pil_bg, dtype=np.uint8), lighting, rng)
+    return final_rgb, f"hard_neg_{bg_used}"
+
+
 def apply_camera_conditions(
     rgb: np.ndarray,
     lighting: str,

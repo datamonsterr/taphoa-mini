@@ -603,10 +603,26 @@ def match_world_filtered_images(
         if 0.3 <= ar <= 2.2:
             score += 0.3
         if score > 0.5:
-            scored.append((score, rec["_abs_path"], f"world_vn_filtered:{rec.get('id', '')}"))
+            src_tag = f"world_vn_filtered:{rec.get('id', '')}"
+            if not _is_mislabeled_source(sku.id, src_tag, label):
+                scored.append((score, rec["_abs_path"], src_tag))
 
     scored.sort(key=lambda x: (-x[0], str(x[1])))
     return [(p, src) for _, p, src in scored[:limit]]
+
+
+def _is_mislabeled_source(sku_id: str, source_url: str, meta_text: str = "") -> bool:
+    """Reject known mislabeled third-party OpenFoodFacts/OpenBeautyFacts entries (V1 error analysis #489)."""
+    s = f"{source_url} {meta_text}".lower()
+    if sku_id == "lavie-water-pet-500ml":
+        # French "La Vie" plant-based ham/bacon (EAN 3770018078xxx)
+        if any(bad in s for bad in ("377/001/807", "377001807", "jambon", "lardons", "bacon", "vegetal", "végétal")):
+            return True
+    if sku_id == "nuoc-rua-chen-sunlight-chanh-750g":
+        # South African / EU Sunlight handwash laundry powder instead of VN green liquid bottle
+        if any(bad in s for bad in ("600/108/7", "6001087", "007/261/373", "871/256/152", "hand wash", "handwash", "powder", "laundry")):
+            return True
+    return False
 
 
 def load_reuse_refs_index(reuse_dir: Path | None) -> dict[str, list[tuple[Path, str, str]]]:
@@ -623,13 +639,17 @@ def load_reuse_refs_index(reuse_dir: Path | None) -> dict[str, list[tuple[Path, 
     by_norm_sku: dict[str, list[tuple[Path, str, str]]] = {}
     for rec in data.get("references", []):
         src = str(rec.get("source", ""))
-        if src in ("procedural_fallback", "wikimedia_commons"):
+        if src == "procedural_fallback":
+            continue
+        sku_id = str(rec.get("sku_id", ""))
+        src_url = str(rec.get("source_url", ""))
+        if _is_mislabeled_source(sku_id, src_url):
             continue
         raw_p = reuse_dir / str(rec.get("raw_path", ""))
         if not raw_p.exists():
             continue
-        norm_id = re.sub(r"[^a-z0-9]+", "", str(rec.get("sku_id", "")).lower())
-        by_norm_sku.setdefault(norm_id, []).append((raw_p, src, str(rec.get("source_url", ""))))
+        norm_id = re.sub(r"[^a-z0-9]+", "", sku_id.lower())
+        by_norm_sku.setdefault(norm_id, []).append((raw_p, src, src_url))
     return by_norm_sku
 
 
@@ -959,8 +979,10 @@ def fetch_openfoodfacts_urls(
                     if img_url in seen_urls:
                         continue
                     # Brand relevance check across ALL distinctive brand/id tokens
+                    meta_txt = _norm_ascii(f"{prod.get('brands', '')} {prod.get('product_name', '')}")
+                    if sku is not None and _is_mislabeled_source(sku.id, img_url, meta_txt):
+                        continue
                     if brand_toks:
-                        meta_txt = _norm_ascii(f"{prod.get('brands', '')} {prod.get('product_name', '')}")
                         if not any(bt in meta_txt for bt in brand_toks):
                             continue
                     seen_urls.add(img_url)
@@ -1086,111 +1108,316 @@ def find_local_images(extra_dirs: list[Path], sku_id: str) -> list[Path]:
     return found
 
 
+_FONT_CACHE: dict[tuple[str, int], ImageFont.FreeTypeFont | ImageFont.ImageFont] = {}
+
+
+def _load_bold_font(size: int, regular: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    key = ("reg" if regular else "bold", size)
+    if key in _FONT_CACHE:
+        return _FONT_CACHE[key]
+    candidates = (
+        [
+            "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ]
+        if regular
+        else [
+            "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        ]
+    )
+    for fp in candidates:
+        if Path(fp).exists():
+            try:
+                f = ImageFont.truetype(fp, size=size)
+                _FONT_CACHE[key] = f
+                return f
+            except Exception:
+                pass
+    f = ImageFont.load_default()
+    _FONT_CACHE[key] = f
+    return f
+
+
+# Bespoke visual specs for VN tap hoa fallback SKUs + 2 replaced mislabeled SKUs (V2 #490):
+# (primary_rgb, label_rgb, cap_or_accent_rgb, text_rgb, emblem_style, brand_line, sub_line, size_line, shape_hint)
+VN_SKU_VISUAL_SPECS: dict[str, tuple[tuple[int, int, int], tuple[int, int, int], tuple[int, int, int], tuple[int, int, int], str, str, str, str, str]] = {
+    # Replaced mislabeled real refs (now clean distinct Vietnamese bottle visuals)
+    "lavie-water-pet-500ml": ((195, 228, 248), (250, 252, 255), (210, 28, 36), (12, 72, 138), "oval_crest", "La Vie", "Nước Khoáng", "500ml", "water_bottle"),
+    "nuoc-rua-chen-sunlight-chanh-750g": ((34, 178, 76), (255, 232, 42), (242, 200, 18), (18, 92, 34), "lemon_badge", "SUNLIGHT", "CHANH 100", "750g", "waisted_bottle"),
+    # Beverages
+    "compact-pet-330ml": ((165, 16, 48), (28, 26, 32), (24, 24, 28), (248, 220, 90), "lightning", "COMPACT", "CHERRY", "330ml", "slim_bottle"),
+    "c2-tra-xanh-dao-pet-360ml": ((244, 146, 54), (255, 248, 235), (230, 98, 20), (24, 128, 46), "leaf_circle", "C2", "TRÀ ĐÀO", "360ml", "short_bottle"),
+    "tra-xanh-khong-do-pet-455ml": ((110, 198, 48), (252, 246, 92), (16, 118, 42), (12, 86, 30), "diag_sash", "KHÔNG ĐỘ", "TRÀ XANH 0°", "455ml", "tall_bottle"),
+    "vinamilk-tuoi-co-duong-180ml": ((38, 136, 218), (252, 254, 255), (14, 72, 148), (18, 78, 156), "cow_spots", "VINAMILK", "SỮA TƯƠI 100%", "180ml", "milk_carton"),
+    "bia-333-can-330ml": ((236, 238, 242), (212, 174, 62), (196, 24, 34), (180, 18, 26), "oval_crest", "333", "BIA EXPORT", "330ml", "can"),
+    # Instant noodles & food
+    "kokomi-tom-chua-cay-65g": ((236, 98, 24), (255, 236, 72), (34, 148, 56), (172, 22, 18), "wave_band", "KOKOMI", "ĐẠI TÔM", "65g", "pouch"),
+    "gau-do-tom-chua-cay-63g": ((204, 24, 30), (252, 214, 48), (140, 14, 20), (142, 16, 18), "circle_badge", "GẤU ĐỎ", "TÔM CHUA CAY", "63g", "pouch"),
+    "hao-hao-handy-ly-67g": ((224, 48, 92), (255, 245, 240), (248, 196, 40), (186, 20, 52), "stripe_cup", "HẢO HẢO", "HANDY LY", "67g", "cup"),
+    "hu-tieu-nhip-song-nam-vang-70g": ((96, 42, 138), (246, 210, 86), (62, 20, 96), (52, 18, 78), "diamond", "NHỊP SỐNG", "HỦ TIẾU", "70g", "pouch"),
+    "xuc-xich-vissan-heo-40g": ((214, 34, 42), (255, 250, 245), (244, 182, 44), (178, 22, 28), "sausage_pack", "VISSAN", "XÚC XÍCH HEO", "40g", "pack"),
+    "xuc-xich-cp-heo-40g": ((248, 204, 32), (28, 78, 168), (218, 38, 38), (255, 255, 255), "sausage_pack", "C.P.", "XÚC XÍCH", "40g", "pack"),
+    "ca-moi-3-co-gai-155g": ((196, 24, 28), (255, 228, 64), (20, 98, 56), (168, 16, 20), "sunburst", "3 CÔ GÁI", "CÁ NỤC SỐT CÀ", "155g", "wide_can"),
+    # Snacks
+    "swing-khoai-tay-bit-tet-63g": ((34, 28, 36), (162, 28, 38), (238, 190, 52), (255, 232, 120), "diag_sash", "SWING", "BÍT TẾT", "63g", "tall_pouch"),
+    "hat-huong-duong-chacheer-130g": ((118, 74, 42), (244, 198, 54), (186, 42, 28), (58, 32, 14), "sunburst", "CHACHEER", "HƯỚNG DƯƠNG", "130g", "tall_pouch"),
+    # Sauces & condiments
+    "nam-ngu-nuoc-mam-750ml": ((84, 34, 14), (218, 34, 28), (236, 186, 46), (255, 238, 140), "diamond", "NAM NGƯ", "NƯỚC MẮM 3in1", "750ml", "tall_bottle"),
+    "nam-ngu-de-nhi-900ml": ((112, 48, 18), (26, 134, 162), (248, 208, 32), (255, 255, 255), "wave_band", "ĐỆ NHỊ", "NAM NGƯ", "900ml", "wide_bottle"),
+    "chinsu-tuong-ca-250g": ((214, 32, 28), (252, 250, 244), (156, 16, 18), (192, 20, 20), "diag_sash", "CHIN-SU", "TƯƠNG CÀ", "250g", "squeeze_bottle"),
+    "maggi-nuoc-tuong-300ml": ((52, 28, 16), (248, 210, 24), (244, 202, 18), (198, 22, 26), "shield", "MAGGI", "NƯỚC TƯƠNG", "300ml", "square_bottle"),
+    "tuong-an-dau-cooking-1l": ((236, 194, 48), (255, 252, 240), (212, 32, 30), (196, 24, 24), "sunburst", "TƯỜNG AN", "DẦU COOKING", "1 LÍT", "oil_bottle"),
+    "duong-tinh-luyen-bien-hoa-1kg": ((244, 248, 252), (34, 138, 208), (38, 158, 68), (255, 255, 255), "leaf_circle", "BIÊN HÒA", "ĐƯỜNG PURE", "1 KG", "tall_pouch"),
+    "ngoi-sao-phuong-nam-sua-dac-380g": ((22, 68, 148), (252, 246, 224), (242, 196, 36), (18, 56, 132), "star_crest", "PHƯƠNG NAM", "SỮA ĐẶC", "380g", "wide_can"),
+    # Household & personal misc
+    "ao-mua-tien-loi-dung-1-lan": ((42, 174, 216), (224, 246, 255), (126, 62, 186), (18, 72, 118), "wave_band", "ÁO MƯA", "TIỆN LỢI", "1 LẦN", "tall_pouch"),
+    "bat-lua-gas-thong-nhat": ((244, 96, 22), (248, 248, 250), (190, 196, 206), (24, 24, 28), "stripe_vert", "THỐNG NHẤT", "GAS", "", "lighter"),
+    "kem-danh-rang-ps-123-180g": ((246, 248, 252), (24, 88, 186), (218, 28, 38), (255, 255, 255), "diag_sash", "P/S 123", "KEM ĐÁNH RĂNG", "180g", "wide_box"),
+    "dau-goi-xmen-for-boss-goi-6g": ((24, 26, 32), (208, 168, 56), (182, 32, 36), (20, 20, 24), "shield", "X-MEN", "FOR BOSS", "6g", "sachet"),
+    "bot-giat-aba-400g": ((28, 64, 196), (232, 42, 128), (250, 216, 44), (255, 255, 255), "sunburst", "ABA", "BỘT GIẶT", "400g", "tall_pouch"),
+    "khan-giay-pulppy-hop": ((156, 214, 242), (252, 254, 255), (36, 118, 188), (22, 84, 146), "tissue_oval", "PULPPY", "KHĂN GIẤY LỤA", "180 TỜ", "wide_box"),
+    "dau-gio-xanh-thien-thao-12ml": ((16, 126, 62), (242, 204, 58), (12, 82, 38), (12, 74, 34), "star_crest", "THIÊN THẢO", "DẦU GIÓ XANH", "12ml", "tall_box"),
+    "khau-trang-y-te-4-lop-goi-10": ((26, 168, 164), (246, 254, 252), (20, 108, 134), (16, 98, 104), "cross_badge", "FAMAPRO", "KHẨU TRANG 4L", "10 CÁI", "pouch"),
+    "nhang-muoi-jumbo-vape-hop": ((22, 38, 86), (244, 114, 24), (224, 38, 34), (255, 255, 255), "circle_badge", "JUMBO VAPE", "NHANG MUỖI", "10 KHOANH", "square_box"),
+}
+
+
+def _hsv_to_rgb_u8(h: float, s: float, v: float) -> tuple[int, int, int]:
+    import colorsys
+
+    r, g, b = colorsys.hsv_to_rgb(h % 1.0, max(0.0, min(1.0, s)), max(0.0, min(1.0, v)))
+    return (int(round(r * 255)), int(round(g * 255)), int(round(b * 255)))
+
+
 def generate_procedural_packaging(
     sku: SkuCatalogEntry,
     variant_idx: int,
     rng: random.Random,
 ) -> tuple[Image.Image, Image.Image]:
-    """Generate a realistic procedural packaging template (raw RGB + RGBA cutout).
+    """Generate a high-contrast, brand-distinct procedural packaging template (V2 #490).
 
-    Used ONLY when zero real photos can be fetched for a SKU.
+    Used ONLY when zero verified real photos can be fetched for a SKU.
+    Every SKU gets a unique brand color palette, distinctive silhouette, geometric emblem,
+    and large high-contrast bold Vietnamese TrueType typography.
     """
-    pkg_raw = sku.packaging.lower()
-    pkg_aliases = {
-        "pet_bottle": "bottle",
-        "sachet": "pouch",
-        "loose": "box",
-    }
-    pkg = pkg_aliases.get(pkg_raw, pkg_raw)
-    # Aspect ratio by packaging type
-    dims_map = {
-        "can": (220, 380),
-        "bottle": (210, 440),
-        "pouch": (320, 260),
-        "box": (340, 260),
-        "pack": (300, 200),
-        "tube": (360, 140),
-        "bar": (300, 200),
-        "card_box": (230, 320),
-        "lighter": (130, 340),
-        "raincoat_pack": (260, 340),
-    }
-    w, h = dims_map.get(pkg, (280, 320))
-    # Slight deterministic color variation per SKU + variant
-    base_p, base_a, text_c = FALLBACK_PALETTES.get(
-        sku.category, ((90, 110, 160), (235, 205, 80), (255, 255, 255))
-    )
     sku_hash = int(hashlib.md5(sku.id.encode("utf-8")).hexdigest()[:8], 16)
-    shift = ((sku_hash % 61) - 30) + variant_idx * 12
-    primary = tuple(max(20, min(235, c + shift)) for c in base_p)
-    accent = tuple(max(20, min(245, c - shift // 2)) for c in base_a)
+    spec = VN_SKU_VISUAL_SPECS.get(sku.id)
+
+    if spec is not None:
+        primary, label_c, accent, text_c, emblem, brand_txt, sub_txt, size_txt, shape = spec
+        # Subtle lighting shift across variants (never changing brand identity)
+        v_shift = (variant_idx - 0.5) * 10
+        primary = tuple(max(12, min(248, int(c + v_shift))) for c in primary)
+    else:
+        pkg_raw = sku.packaging.lower()
+        pkg_aliases = {"pet_bottle": "tall_bottle", "bottle": "tall_bottle", "sachet": "sachet", "loose": "tall_box"}
+        shape = pkg_aliases.get(pkg_raw, pkg_raw)
+        hue = ((sku_hash * 0.61803398875) % 1.0)
+        primary = _hsv_to_rgb_u8(hue, 0.72, 0.80)
+        label_c = _hsv_to_rgb_u8((hue + 0.42) % 1.0, 0.18, 0.97)
+        accent = _hsv_to_rgb_u8((hue + 0.55) % 1.0, 0.82, 0.88)
+        text_c = (20, 24, 34)
+        emblems = ["oval_crest", "diag_sash", "diamond", "shield", "sunburst", "wave_band", "star_crest"]
+        emblem = emblems[sku_hash % len(emblems)]
+        brand_txt = (sku.brand or sku.id.split("-")[0]).split("(")[0].strip().upper()[:14]
+        sub_txt = (sku.name_vi or sku.name_en)[:16].upper()
+        size_txt = sku.id.split("-")[-1].upper()[:8]
+
+    dims_map = {
+        "water_bottle": (190, 440),
+        "waisted_bottle": (225, 430),
+        "slim_bottle": (175, 430),
+        "short_bottle": (215, 390),
+        "tall_bottle": (195, 450),
+        "wide_bottle": (225, 440),
+        "squeeze_bottle": (205, 405),
+        "square_bottle": (210, 420),
+        "oil_bottle": (245, 450),
+        "can": (210, 375),
+        "wide_can": (255, 310),
+        "cup": (250, 320),
+        "milk_carton": (210, 355),
+        "pouch": (330, 260),
+        "tall_pouch": (275, 375),
+        "sachet": (220, 290),
+        "pack": (320, 210),
+        "wide_box": (370, 215),
+        "tall_box": (225, 330),
+        "square_box": (300, 295),
+        "box": (330, 255),
+        "lighter": (125, 355),
+        "tube": (360, 145),
+    }
+    w, h = dims_map.get(shape, (280, 320))
 
     canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(canvas)
 
-    if pkg == "bottle":
-        # Cap + neck + shoulder + body
-        cap_w = int(w * 0.28)
-        draw.rounded_rectangle([(w - cap_w) // 2, 6, (w + cap_w) // 2, 42], radius=6, fill=accent + (255,))
+    # 1. Distinctive Packaging Silhouettes
+    if shape in ("water_bottle", "slim_bottle", "short_bottle", "tall_bottle", "wide_bottle", "squeeze_bottle", "square_bottle", "waisted_bottle", "oil_bottle"):
+        cap_w = int(w * (0.34 if shape == "squeeze_bottle" else 0.28))
+        cap_h = 34 if shape != "squeeze_bottle" else 44
+        # Cap
+        draw.rounded_rectangle([(w - cap_w) // 2, 6, (w + cap_w) // 2, 6 + cap_h], radius=7, fill=accent + (255,))
+        # Neck collar ring
+        draw.rectangle([(w - cap_w) // 2 - 4, 6 + cap_h - 4, (w + cap_w) // 2 + 4, 6 + cap_h + 6], fill=tuple(max(0, c - 25) for c in accent) + (255,))
+        shoulder_y = int(h * (0.24 if shape != "square_bottle" else 0.21))
+        if shape == "oil_bottle":
+            # Side handle silhouette
+            draw.rounded_rectangle([w - 46, shoulder_y + 20, w - 8, int(h * 0.62)], radius=14, fill=primary + (255,))
+            draw.rounded_rectangle([w - 34, shoulder_y + 38, w - 20, int(h * 0.56)], radius=6, fill=(0, 0, 0, 0))
+            body_r = w - 32
+        else:
+            body_r = w - 14
+        # Shoulder
         draw.polygon(
             [
-                ((w - cap_w) // 2, 42),
-                ((w + cap_w) // 2, 42),
-                (w - 18, 118),
-                (18, 118),
+                ((w - cap_w) // 2, 6 + cap_h + 4),
+                ((w + cap_w) // 2, 6 + cap_h + 4),
+                (body_r - 4, shoulder_y),
+                (18, shoulder_y),
             ],
-            fill=tuple(min(255, c + 35) for c in primary) + (245,),
+            fill=tuple(min(255, c + 28) for c in primary) + (248,),
         )
-        draw.rounded_rectangle([14, 110, w - 14, h - 10], radius=24, fill=primary + (255,))
+        if shape == "waisted_bottle":
+            # Waisted dish-soap silhouette
+            draw.rounded_rectangle([14, shoulder_y - 8, body_r, int(h * 0.52)], radius=26, fill=primary + (255,))
+            draw.rounded_rectangle([26, int(h * 0.44), body_r - 12, int(h * 0.66)], radius=18, fill=primary + (255,))
+            draw.rounded_rectangle([12, int(h * 0.56), body_r + 2, h - 10], radius=28, fill=primary + (255,))
+        elif shape == "square_bottle":
+            draw.rounded_rectangle([16, shoulder_y - 4, body_r, h - 10], radius=10, fill=primary + (255,))
+        else:
+            draw.rounded_rectangle([14, shoulder_y - 8, body_r, h - 10], radius=24, fill=primary + (255,))
         # Label band
-        draw.rectangle([16, int(h * 0.36), w - 16, int(h * 0.76)], fill=accent + (255,))
-    elif pkg == "can":
-        draw.rounded_rectangle([18, 10, w - 18, 30], radius=8, fill=(205, 210, 215, 255))
-        draw.rounded_rectangle([12, 22, w - 12, h - 14], radius=18, fill=primary + (255,))
-        draw.rectangle([12, int(h * 0.32), w - 12, int(h * 0.72)], fill=accent + (255,))
-        draw.rounded_rectangle([18, h - 22, w - 18, h - 8], radius=6, fill=(195, 200, 205, 255))
-    elif pkg == "lighter":
-        draw.rounded_rectangle([24, 10, w - 24, 68], radius=8, fill=(195, 200, 208, 255))
-        draw.rounded_rectangle([16, 60, w - 16, h - 12], radius=16, fill=primary + (255,))
-        draw.rectangle([18, int(h * 0.45), w - 18, int(h * 0.75)], fill=accent + (255,))
-    elif pkg in ("pouch", "raincoat_pack"):
+        lbl_y0, lbl_y1 = int(h * 0.34), int(h * 0.77)
+        draw.rectangle([16, lbl_y0, body_r - 2, lbl_y1], fill=label_c + (255,))
+        draw.rectangle([16, lbl_y0, body_r - 2, lbl_y0 + 10], fill=accent + (255,))
+        draw.rectangle([16, lbl_y1 - 10, body_r - 2, lbl_y1], fill=accent + (255,))
+    elif shape in ("can", "wide_can"):
+        # Metallic rims
+        draw.rounded_rectangle([18, 8, w - 18, 28], radius=8, fill=(215, 220, 226, 255))
+        draw.rounded_rectangle([10, 20, w - 10, h - 14], radius=18, fill=primary + (255,))
+        draw.rectangle([10, int(h * 0.25), w - 10, int(h * 0.78)], fill=label_c + (255,))
+        draw.rectangle([10, int(h * 0.25), w - 10, int(h * 0.25) + 12], fill=accent + (255,))
+        draw.rectangle([10, int(h * 0.78) - 12, w - 10, int(h * 0.78)], fill=accent + (255,))
+        draw.rounded_rectangle([18, h - 22, w - 18, h - 8], radius=6, fill=(200, 206, 212, 255))
+    elif shape == "cup":
+        # Tapered instant-noodle cup with rim lid
+        draw.rounded_rectangle([10, 12, w - 10, 44], radius=10, fill=accent + (255,))
+        draw.polygon([(20, 42), (w - 20, 42), (w - 44, h - 12), (44, h - 12)], fill=primary + (255,))
+        draw.polygon([(27, int(h * 0.28)), (w - 27, int(h * 0.28)), (w - 39, int(h * 0.78)), (39, int(h * 0.78))], fill=label_c + (255,))
+    elif shape == "milk_carton":
+        # Gable-top / Tetra Pak box with top fold seam
+        draw.rounded_rectangle([12, 16, w - 12, h - 10], radius=10, fill=primary + (255,))
+        draw.rectangle([12, 16, w - 12, 46], fill=accent + (255,))
+        draw.rounded_rectangle([18, int(h * 0.24), w - 18, int(h * 0.82)], radius=14, fill=label_c + (255,))
+    elif shape == "lighter":
+        # Metallic wind hood + slim translucent body
+        draw.rounded_rectangle([22, 8, w - 22, 82], radius=8, fill=(205, 212, 220, 255))
+        draw.rectangle([22, 66, w - 22, 86], fill=(40, 44, 52, 255))
+        draw.rounded_rectangle([16, 82, w - 16, h - 12], radius=14, fill=primary + (255,))
+        draw.rectangle([20, int(h * 0.36), w - 20, int(h * 0.76)], fill=label_c + (255,))
+    elif shape in ("pouch", "tall_pouch", "sachet"):
         draw.rounded_rectangle([10, 10, w - 10, h - 10], radius=14, fill=primary + (255,))
-        # Crimped seal edges
-        draw.rectangle([10, 10, w - 10, 26], fill=accent + (255,))
-        draw.rectangle([10, h - 26, w - 10, h - 10], fill=accent + (255,))
-        draw.rounded_rectangle([26, int(h * 0.28), w - 26, int(h * 0.74)], radius=12, fill=accent + (255,))
+        # Crimped serrated top & bottom seals
+        draw.rectangle([10, 10, w - 10, 28], fill=accent + (255,))
+        draw.rectangle([10, h - 28, w - 10, h - 10], fill=accent + (255,))
+        for sx in range(16, w - 16, 12):
+            draw.line([sx, 10, sx, 28], fill=(255, 255, 255, 110), width=2)
+            draw.line([sx, h - 28, sx, h - 10], fill=(255, 255, 255, 110), width=2)
+        draw.rounded_rectangle([22, int(h * 0.22), w - 22, int(h * 0.80)], radius=16, fill=label_c + (255,))
     else:
+        # Box / pack / wide_box / tall_box / square_box
         draw.rounded_rectangle([10, 10, w - 10, h - 10], radius=12, fill=primary + (255,))
-        draw.rectangle([10, int(h * 0.30), w - 10, int(h * 0.72)], fill=accent + (255,))
+        draw.rounded_rectangle([20, int(h * 0.18), w - 20, int(h * 0.84)], radius=10, fill=label_c + (255,))
+        draw.rectangle([10, 10, w - 10, int(h * 0.16)], fill=accent + (255,))
 
-    # Add cylindrical specular highlight strip
+    # 2. Distinctive Brand Emblem / Geometric Motif
+    cx, cy = w // 2, h // 2
+    if emblem == "oval_crest":
+        draw.ellipse([26, int(h * 0.35), w - 26, int(h * 0.73)], fill=label_c + (255,), outline=accent + (255,), width=7)
+    elif emblem == "lemon_badge":
+        draw.ellipse([w - 86, int(h * 0.36), w - 22, int(h * 0.36) + 64], fill=(255, 232, 34, 255), outline=(22, 132, 46, 255), width=5)
+    elif emblem == "diag_sash":
+        draw.polygon([(14, int(h * 0.62)), (w - 14, int(h * 0.34)), (w - 14, int(h * 0.56)), (14, int(h * 0.82))], fill=accent + (220,))
+    elif emblem == "diamond":
+        draw.polygon([(cx, int(h * 0.34)), (w - 22, cy + 10), (cx, int(h * 0.76)), (22, cy + 10)], fill=accent + (230,), outline=label_c + (255,))
+    elif emblem == "shield":
+        draw.polygon([(26, int(h * 0.36)), (w - 26, int(h * 0.36)), (w - 30, int(h * 0.64)), (cx, int(h * 0.77)), (30, int(h * 0.64))], fill=accent + (245,))
+    elif emblem == "sunburst":
+        r = min(w, h) // 4
+        draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=accent + (235,), outline=(255, 255, 255, 255), width=4)
+    elif emblem == "star_crest":
+        pts = []
+        for k in range(10):
+            ang = math.radians(-90 + k * 36)
+            rad = min(w, h) * (0.24 if k % 2 == 0 else 0.11)
+            pts.append((cx + rad * math.cos(ang), int(h * 0.35) + rad * math.sin(ang)))
+        draw.polygon(pts, fill=accent + (255,))
+    elif emblem == "cow_spots":
+        for sx, sy, sr in [(42, int(h * 0.30), 18), (w - 46, int(h * 0.34), 22), (50, int(h * 0.74), 16), (w - 52, int(h * 0.72), 18)]:
+            draw.ellipse([sx - sr, sy - sr, sx + sr, sy + sr], fill=(32, 34, 42, 230))
+    elif emblem == "tissue_oval":
+        draw.ellipse([w // 4, 22, 3 * w // 4, 72], fill=(248, 250, 252, 255), outline=accent + (255,), width=4)
+    elif emblem == "cross_badge":
+        draw.rectangle([w - 64, int(h * 0.26), w - 48, int(h * 0.26) + 48], fill=(224, 34, 42, 255))
+        draw.rectangle([w - 80, int(h * 0.26) + 16, w - 32, int(h * 0.26) + 32], fill=(224, 34, 42, 255))
+    elif emblem == "circle_badge":
+        r = min(w, h) // 5
+        draw.ellipse([cx - r, int(h * 0.27), cx + r, int(h * 0.27) + 2 * r], fill=accent + (255,))
+    elif emblem == "wave_band":
+        draw.pieslice([14, int(h * 0.56), w - 14, int(h * 0.88)], 180, 360, fill=accent + (220,))
+    elif emblem == "sausage_pack":
+        for sx in range(36, w - 36, 42):
+            draw.rounded_rectangle([sx, int(h * 0.24), sx + 28, int(h * 0.78)], radius=12, fill=(222, 118, 92, 255), outline=(170, 62, 46, 255), width=2)
+
+    # 3. Realistic Specular Highlight & Fine Grain
     arr = np.asarray(canvas).astype(np.float32)
     xs = np.linspace(0, 1, w)[None, :]
-    highlight = np.exp(-((xs - (0.32 + 0.08 * variant_idx)) ** 2) / 0.012) * 38.0
+    highlight = np.exp(-((xs - (0.28 + 0.10 * variant_idx)) ** 2) / 0.015) * 34.0
     mask = arr[:, :, 3] > 200
     for c in range(3):
         arr[:, :, c] = np.where(mask, np.clip(arr[:, :, c] + highlight, 0, 255), arr[:, :, c])
-    # Subtle grain so variants have unique pixel hashes
-    noise = np.random.default_rng(sku_hash + variant_idx * 997).normal(0, 2.5, (h, w, 3))
+    noise = np.random.default_rng(sku_hash + variant_idx * 997).normal(0, 2.2, (h, w, 3))
     arr[:, :, :3] = np.where(mask[:, :, None], np.clip(arr[:, :, :3] + noise, 0, 255), arr[:, :, :3])
     canvas = Image.fromarray(arr.astype(np.uint8), mode="RGBA")
 
+    # 4. Large High-Contrast Bold Vietnamese Typography
     draw = ImageDraw.Draw(canvas)
-    font = ImageFont.load_default()
-    brand_txt = (sku.brand or sku.id.split("-")[0]).upper()[:16]
-    name_txt = (sku.name_en or sku.name_vi)[:22]
-    draw.text((24, int(h * 0.38)), brand_txt, fill=(25, 25, 30, 255), font=font)
-    draw.text((24, int(h * 0.50)), name_txt, fill=(20, 20, 25, 255), font=font)
-    draw.text((24, int(h * 0.62)), sku.id[:20], fill=(40, 40, 45, 255), font=font)
+    max_txt_w = max(80, w - 36)
 
-    # Mini barcode stripes at bottom
-    bx = 24
-    by0, by1 = int(h * 0.80), int(h * 0.90)
-    for i in range(18):
-        bw = 2 if (sku_hash >> (i % 16)) & 1 else 4
-        if bx + bw < w - 24:
-            draw.rectangle([bx, by0, bx + bw, by1], fill=(20, 20, 20, 230))
-        bx += bw + 3
+    def _fit_font(text: str, start_sz: int, min_sz: int = 13, regular: bool = False):
+        for sz in range(start_sz, min_sz - 1, -2):
+            f = _load_bold_font(sz, regular=regular)
+            bb = draw.textbbox((0, 0), text, font=f)
+            if (bb[2] - bb[0]) <= max_txt_w:
+                return f, bb[2] - bb[0], bb[3] - bb[1]
+        f = _load_bold_font(min_sz, regular=regular)
+        bb = draw.textbbox((0, 0), text, font=f)
+        return f, bb[2] - bb[0], bb[3] - bb[1]
+
+    def _draw_centered(text: str, y_pos: int, start_sz: int, fill_rgb: tuple[int, int, int], outline_rgb: tuple[int, int, int], regular: bool = False) -> int:
+        if not text:
+            return y_pos
+        f, tw, th = _fit_font(text, start_sz, regular=regular)
+        tx = max(16, (w - tw) // 2)
+        for ox, oy in ((-2, 0), (2, 0), (0, -2), (0, 2)):
+            draw.text((tx + ox, y_pos + oy), text, fill=outline_rgb + (235,), font=f)
+        draw.text((tx, y_pos), text, fill=fill_rgb + (255,), font=f)
+        return y_pos + th + 8
+
+    # Pick high-contrast outline opposite to text luminance
+    lum = 0.299 * text_c[0] + 0.587 * text_c[1] + 0.114 * text_c[2]
+    outline_c = (252, 252, 252) if lum < 140 else (18, 20, 26)
+
+    y_cursor = int(h * 0.40)
+    y_cursor = _draw_centered(brand_txt, y_cursor, start_sz=34 if w >= 200 else 24, fill_rgb=text_c, outline_rgb=outline_c)
+    y_cursor = _draw_centered(sub_txt, y_cursor, start_sz=20 if w >= 200 else 15, fill_rgb=text_c, outline_rgb=outline_c)
+    if size_txt:
+        _draw_centered(size_txt, min(int(h * 0.70), y_cursor + 2), start_sz=18, fill_rgb=outline_c, outline_rgb=text_c)
 
     # Slight rotation for variant > 0
     if variant_idx > 0:
@@ -1198,7 +1425,6 @@ def generate_procedural_packaging(
         canvas = canvas.rotate(angle, resample=Image.Resampling.BICUBIC, expand=True)
 
     cutout = _crop_to_alpha(canvas)
-    # Create clean studio raw RGB photo
     pad = 24
     bg_val = 238 - variant_idx * 8
     raw = Image.new("RGB", (cutout.width + pad * 2, cutout.height + pad * 2), (bg_val, bg_val, bg_val))

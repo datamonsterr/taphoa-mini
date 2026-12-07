@@ -1,0 +1,60 @@
+{
+  "seed": 42,
+  "elapsed_seconds": 200.48,
+  "sku_splits": {
+    "total": 100,
+    "seen": 85,
+    "openset": 15
+  },
+  "detector": {
+    "train": {
+      "vn_synth": 1000,
+      "hard_neg": 150,
+      "rpc": 280,
+      "sku110k": 200,
+      "total": 1630
+    },
+    "val": {
+      "vn_synth": 180,
+      "rpc": 35,
+      "sku110k": 25,
+      "total": 240
+    },
+    "test": {
+      "vn_synth": 180,
+      "rpc": 35,
+      "sku110k": 25,
+      "total": 240
+    },
+    "openset_test": {
+      "vn_synth_unseen_15": 150,
+      "total": 150
+    },
+    "stage2_train_total": 1625,
+    "stage2_hard_neg": 150,
+    "stage2_sku110k": 195,
+    "multiclass_nc": 85
+  },
+  "embedder": {
+    "train_manifest_total": 3748,
+    "train_by_tier": {
+      "vn_seen_ref": 230,
+      "vn_seen_synth": 1360,
+      "exact_vn_brand": 625,
+      "vn_equivalent": 1533
+    },
+    "excluded_openset_brand_crops": 28,
+    "a1_seen": {
+      "num_skus": 85,
+      "num_references": 230,
+      "num_queries": 680,
+      "num_unknown_queries": 0
+    },
+    "a1_openset": {
+      "num_skus": 15,
+      "num_references": 50,
+      "num_queries": 120,
+      "num_unknown_queries": 150
+    }
+  }
+}
