@@ -17,11 +17,48 @@ from PIL import Image
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from ml.autoresearch.eval_harness import sha256_file, verify_integrity
+from ml.autoresearch.eval_harness import load_split, sha256_file, verify_integrity
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 CACHE = Path.home() / ".cache" / "taphoa-ml"
+MODEL_REPO = "datamonsterr/taphoa-vn-recognition-models"
+HELD_OUT_SPLITS = ("val_dev", "locked_test", "unseen_index_test")
+# V3 checkpoints were fit on Banana families that belong to val_dev, locked_test
+# and unseen_index_test, so they must never seed an autoresearch model.
+LEAKY_CHECKPOINTS = (
+    "D1_v3_yolo11n_photoreal",
+    "D2_v3_yolo11s_photoreal",
+    "E10_v3_siglip2_b16_224_photoreal",
+    "E11_v3_siglip2_b16_384_photoreal",
+)
+# eval_harness._enroll composites reference cutouts on this colour before it
+# letterboxes them with the embedder mean (128 for SigLIP2), as it does for
+# scene crops. Training reference crops use the same two steps.
+GALLERY_BACKGROUND = (240, 240, 240, 255)
+
+
+def assert_no_eval_leakage(manifest: dict, family_ids) -> None:
+    """Fail when any training family belongs to an evaluation split."""
+    held_out = {
+        family
+        for split in HELD_OUT_SPLITS
+        for family in manifest["splits"][split]["family_ids"]
+    }
+    leaked = sorted(set(family_ids) & held_out)
+    if leaked:
+        raise AssertionError(f"Evaluation families in training data: {leaked}")
+
+
+def resolve_weights(spec: str) -> str:
+    """Return a local checkpoint for `hf:<path in MODEL_REPO>`, a path, or a hub name."""
+    if any(name in spec for name in LEAKY_CHECKPOINTS):
+        raise AssertionError(f"Checkpoint was trained on evaluation families: {spec}")
+    if spec.startswith("hf:"):
+        from huggingface_hub import hf_hub_download
+
+        return hf_hub_download(MODEL_REPO, spec[3:], repo_type="model")
+    return spec
 
 
 def path_under(root: Path, relative: str) -> Path:
@@ -75,6 +112,16 @@ def source_sample(
     ]
 
 
+def write_yolo_label(items: list[dict], size: tuple[int, int], path: Path) -> None:
+    width, height = size
+    lines = []
+    for item in items:
+        x1, y1, x2, y2 = item["bbox"]
+        box = ((x1 + x2) / (2 * width), (y1 + y2) / (2 * height), (x2 - x1) / width, (y2 - y1) / height)
+        lines.append("0 " + " ".join(f"{v:.8f}" for v in box))
+    path.write_text("\n".join(lines) + "\n")
+
+
 def link_scene(root: Path, split: str, name: str, image: Path, label: Path) -> None:
     (root / "images" / split / f"{name}{image.suffix}").symlink_to(image.resolve())
     (root / "labels" / split / f"{name}.txt").symlink_to(label.resolve())
@@ -121,6 +168,44 @@ def add_scene_crops(
     return rows
 
 
+def add_reference_crops(refs: Path, skus: dict, dataset: Path) -> list[dict]:
+    """Add each seen SKU's gallery views, composited exactly like eval enrollment."""
+    index = json.loads((refs / "references_index.json").read_text())
+    by_sku: dict[str, list[dict]] = {sku: [] for sku in sorted(skus)}
+    for ref in index["references"]:
+        if ref["sku_id"] in by_sku:
+            by_sku[ref["sku_id"]].append(ref)
+    rows = []
+    for sku, references in by_sku.items():
+        references.sort(key=lambda ref: ref["source"] == "procedural_fallback")
+        count = 0
+        for ref in references:
+            path = path_under(refs, ref["cutout_path"])
+            if not path.is_file():
+                path = path_under(refs, ref["raw_path"])
+            if not path.is_file():
+                continue
+            with Image.open(path) as image:
+                canvas = Image.new("RGBA", image.size, GALLERY_BACKGROUND)
+                canvas.alpha_composite(image.convert("RGBA"))
+            rel = f"crops/reference_{len(rows):05d}.png"
+            canvas.convert("RGB").save(dataset / rel)
+            rows.append(
+                {
+                    "sku_id": sku,
+                    "lookalike_group": skus[sku].get("lookalike_group", ""),
+                    "family_id": f"reference:{sku}",
+                    "source": "reference",
+                    "weight": 1.0,
+                    "rel_path": rel,
+                }
+            )
+            count += 1
+            if count == 4:
+                break
+    return rows
+
+
 def prepare_hybrid_dataset(
     root: Path, gallery: Path, manifest: dict, config: dict, work_dir: Path
 ) -> tuple[Path, list[dict]]:
@@ -141,6 +226,7 @@ def prepare_hybrid_dataset(
         photo_split["family_ids"]
     ):
         raise ValueError("Missing or inconsistent photoreal_train families")
+    assert_no_eval_leakage(manifest, photo_split["family_ids"])
     seen = set(manifest["seen_skus"])
     if seen.intersection(manifest["unseen_skus"]):
         raise ValueError("Seen and unseen SKU sets overlap")
@@ -256,29 +342,41 @@ def prepare_hybrid_dataset(
                     crop_pad,
                 )
             )
-            width, height = image.size
-        lines = []
-        for item in scene["items"]:
-            x1, y1, x2, y2 = item["bbox"]
-            box = (
-                (x1 + x2) / (2 * width),
-                (y1 + y2) / (2 * height),
-                (x2 - x1) / width,
-                (y2 - y1) / height,
-            )
-            lines.append("0 " + " ".join(f"{v:.8f}" for v in box))
-        label_path.write_text("\n".join(lines) + "\n")
+            size = image.size
+        write_yolo_label(scene["items"], size, label_path)
         link_scene(dataset, "train", name, image_path, label_path)
 
+    if config["detector"].get("select_on_val_dev"):
+        # val_dev boxes only pick the detector checkpoint; no gradient sees them.
+        for kind in ("images", "labels"):
+            shutil.rmtree(dataset / kind / "val")
+            (dataset / kind / "val").mkdir()
+        for number, scene in enumerate(load_split(root, manifest, "val_dev")):
+            name = f"valdev_{number:05d}"
+            image_path = path_under(root, scene["image_path"])
+            label_path = dataset / "photo_labels" / f"{name}.txt"
+            with Image.open(image_path) as image:
+                size = image.size
+            write_yolo_label(scene["items"], size, label_path)
+            link_scene(dataset, "val", name, image_path, label_path)
+
+    reference_crops = (
+        add_reference_crops(gallery, skus, dataset) if synth.get("reference_crops") else []
+    )
     num_synth_crops = min(
-        len(synth_crops), round(len(photo_crops) / fraction) - len(photo_crops)
+        len(synth_crops),
+        round(len(photo_crops) / fraction) - len(photo_crops) - len(reference_crops),
     )
     num_photo_crops = min(
-        len(photo_crops), round(num_synth_crops * fraction / (1 - fraction))
+        len(photo_crops),
+        round((num_synth_crops + len(reference_crops)) * fraction / (1 - fraction)),
     )
     rng = random.Random(seed)
-    embed_rows = source_sample(synth_crops, num_synth_crops, "sku_id", rng)
+    embed_rows = reference_crops + source_sample(
+        synth_crops, num_synth_crops, "sku_id", rng
+    )
     embed_rows += source_sample(photo_crops, num_photo_crops, "family_id", rng)
+    assert_no_eval_leakage(manifest, {row["family_id"] for row in embed_rows})
     scene_fraction = len(photos) / (num_cutpaste + len(photos))
     crop_fraction = num_photo_crops / len(embed_rows)
     if not (0.10 <= scene_fraction <= 0.15 and 0.10 <= crop_fraction <= 0.15):
@@ -305,6 +403,7 @@ def prepare_hybrid_dataset(
         "photoreal_scenes": len(photos),
         "synthetic_validation_scenes": num_val,
         "photoreal_scene_fraction": scene_fraction,
+        "reference_crops": len(reference_crops),
         "cutpaste_crops": num_synth_crops,
         "photoreal_crops": num_photo_crops,
         "photoreal_crop_fraction": crop_fraction,
@@ -317,21 +416,25 @@ def prepare_hybrid_dataset(
 def train_detector(
     dataset: Path, work_dir: Path, config: dict, cuda: bool, seed: int
 ) -> Path:
+    """Fine-tune a clean warm start with the V3 recipe and export raw ONNX."""
     from ultralytics import YOLO
 
-    model = YOLO(config["model"])
+    model = YOLO(resolve_weights(config["model"]))
     result = model.train(
         data=str(dataset / "detector.yaml"),
         epochs=config["epochs"],
         imgsz=config["imgsz"],
         batch=config["batch"],
         seed=seed,
+        deterministic=False,
         device=0 if cuda else "cpu",
         project=str(work_dir),
         name="detector_training",
+        exist_ok=True,
         workers=config["workers"],
         verbose=False,
         plots=False,
+        **config.get("train_args", {}),
     )
     checkpoint = Path(result.save_dir) / "weights" / "best.pt"
     exported = YOLO(str(checkpoint)).export(
@@ -340,6 +443,7 @@ def train_detector(
         opset=17,
         dynamic=False,
         nms=False,
+        simplify=False,
         device="cpu",
     )
     detector = work_dir / "detector.onnx"
@@ -350,39 +454,43 @@ def train_detector(
 def train_embedder(
     dataset: Path, rows: list[dict], work_dir: Path, config: dict, cuda: bool, seed: int
 ) -> Path:
+    """E10 recipe: SigLIP2 + DoRA, last two blocks, EMA, cosine LR, photoreal augmentation."""
+    import math
+
     import torch
     import torch.nn.functional as F
-    from peft import LoraConfig, get_peft_model
     from pytorch_metric_learning import losses, miners
     from torch.utils.data import DataLoader
-    from transformers import AutoModel
 
-    from ml.train.common import SIGLIP2_MEAN, SIGLIP2_STD, set_seed
-    from ml.train.run_v2_embedder import (
-        BalancedSubCenterArcFaceLoss,
+    # run_v3_embedder puts ml/train on sys.path and re-exports its helpers.
+    from ml.train.run_v3_embedder import (
+        SIGLIP2_MEAN,
+        SIGLIP2_STD,
         BrandFamilyPKSampler,
+        LabelSmoothedSubCenterArcFaceLoss,
+        ModelEMA,
         Siglip2VisionWrapper,
-        V2EmbedderTrainDataset,
+        V3PhotorealBridgeDataset,
+        build_siglip2_v3_model,
         export_embedder_onnx_and_verify,
+        set_seed,
     )
 
+    if any(name in config["backbone"] for name in LEAKY_CHECKPOINTS):
+        raise AssertionError(f"Backbone was trained on evaluation families: {config['backbone']}")
     set_seed(seed)
     device = torch.device("cuda" if cuda else "cpu")
-    backbone = AutoModel.from_pretrained(config["backbone"])
-    dim = backbone.config.vision_config.hidden_size
-    lora = get_peft_model(
-        backbone.vision_model,
-        LoraConfig(
-            r=config["lora_rank"],
-            lora_alpha=config["lora_alpha"],
-            lora_dropout=0.05,
-            use_dora=config["use_dora"],
-            target_modules=["q_proj", "k_proj", "v_proj", "out_proj"],
-            modules_to_save=["head"],
-            bias="none",
-        ),
+    model, param_groups, _ = build_siglip2_v3_model(
+        model_name=config["backbone"],
+        lora_r=config["lora_rank"],
+        lora_alpha=config["lora_alpha"],
+        unfreeze_last2=config["unfreeze_last2"],
+        lora_lr=config["lora_lr"],
+        head_lr=config["head_lr"],
+        block_lr=config["block_lr"],
+        device=device,
     )
-    model = Siglip2VisionWrapper(lora).to(device)
+    ema = ModelEMA(model, decay=config["ema_decay"])
 
     sku_to_label = {
         sku: label for label, sku in enumerate(sorted({row["sku_id"] for row in rows}))
@@ -391,10 +499,9 @@ def train_embedder(
         raise ValueError(
             "Metric learning requires crop samples for at least two seen SKUs"
         )
+    rows = [row | {"_abs_path": str(dataset / row["rel_path"])} for row in rows]
     side = config["side"]
-    dataset_v2 = V2EmbedderTrainDataset(
-        dataset, rows, sku_to_label, side, SIGLIP2_MEAN, SIGLIP2_STD, True
-    )
+    images = V3PhotorealBridgeDataset(rows, sku_to_label, side, SIGLIP2_MEAN, SIGLIP2_STD)
     sampler = BrandFamilyPKSampler(
         rows,
         p_classes=min(config["classes_per_batch"], len(sku_to_label)),
@@ -403,29 +510,33 @@ def train_embedder(
         seed=seed,
     )
     batches = DataLoader(
-        dataset_v2,
+        images,
         batch_sampler=sampler,
         num_workers=config["workers"],
         pin_memory=cuda,
+        persistent_workers=config["workers"] > 0,
     )
 
-    arcface = BalancedSubCenterArcFaceLoss(
-        len(sku_to_label), dim, sub_centers=3, margin_deg=20.0, scale=32.0
+    dim = 768
+    arcface = LabelSmoothedSubCenterArcFaceLoss(
+        len(sku_to_label), dim, sub_centers=3, margin_deg=20.0, scale=32.0,
+        label_smoothing=config["label_smoothing"],
     ).to(device)
     ms_loss = losses.MultiSimilarityLoss(alpha=2.0, beta=50.0, base=0.5).to(device)
     ms_miner = miners.MultiSimilarityMiner(epsilon=0.15)
     optimizer = torch.optim.AdamW(
-        [
-            {
-                "params": [
-                    param for param in model.parameters() if param.requires_grad
-                ],
-                "lr": config["learning_rate"],
-            },
-            {"params": arcface.parameters(), "lr": 1e-3},
-        ],
-        weight_decay=1e-2,
+        [*param_groups, {"params": arcface.parameters(), "lr": 1e-3}], weight_decay=1e-2
     )
+    total_steps = config["epochs"] * config["batches_per_epoch"]
+    warmup_steps = max(1, int(0.10 * total_steps))
+
+    def lr_lambda(step: int) -> float:
+        if step < warmup_steps:
+            return (step + 1) / warmup_steps
+        progress = (step - warmup_steps) / max(1, total_steps - warmup_steps)
+        return 0.05 + 0.95 * 0.5 * (1.0 + math.cos(math.pi * progress))
+
+    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
     amp_type = (
         torch.bfloat16 if cuda and torch.cuda.is_bf16_supported() else torch.float16
     )
@@ -434,16 +545,14 @@ def train_embedder(
     for epoch in range(config["epochs"]):
         model.train()
         total_loss = 0.0
-        for images, labels in batches:
-            images, labels = (
-                images.to(device, non_blocking=cuda),
-                labels.to(device, non_blocking=cuda),
-            )
+        for pixels, labels in batches:
+            pixels = pixels.to(device, non_blocking=cuda)
+            labels = labels.to(device, non_blocking=cuda)
             optimizer.zero_grad(set_to_none=True)
             with torch.amp.autocast("cuda", enabled=cuda, dtype=amp_type):
-                embeddings = F.normalize(model(images).float(), dim=-1)
+                embeddings = F.normalize(model(pixels).float(), dim=-1)
                 loss = arcface(embeddings, labels)
-                loss += config["multi_similarity_weight"] * ms_loss(
+                loss = loss + config["multi_similarity_weight"] * ms_loss(
                     embeddings, labels, ms_miner(embeddings, labels)
                 )
             scaler.scale(loss).backward()
@@ -451,32 +560,38 @@ def train_embedder(
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             scaler.step(optimizer)
             scaler.update()
+            scheduler.step()
+            ema.update(model)
             total_loss += loss.item()
         print(
             f"Embedder epoch {epoch + 1} mean loss {total_loss / len(batches):.4f}",
             flush=True,
         )
 
-    output = work_dir / "embedder.onnx"
+    ema.copy_to(model)
+    model.eval()
+    merged = Siglip2VisionWrapper(model.vision_model.merge_and_unload()).eval()
     parity_images = []
     for row in rows[:16]:
-        with Image.open(dataset / row["rel_path"]) as image:
+        with Image.open(row["_abs_path"]) as image:
             parity_images.append(image.convert("RGB"))
-    model.eval()
-    merged = Siglip2VisionWrapper(lora.merge_and_unload()).eval()
+    output = work_dir / "embedder.onnx"
     parity = export_embedder_onnx_and_verify(
-        merged,
-        output,
-        parity_images,
-        side,
-        SIGLIP2_MEAN,
-        SIGLIP2_STD,
-        True,
+        merged, output, parity_images, side, SIGLIP2_MEAN, SIGLIP2_STD, True,
         expected_dim=dim,
     )
     if not parity["parity_gate_passed"]:
         raise RuntimeError(f"Embedder ONNX parity failed: {parity}")
     return output
+
+
+def shrink_for_smoke(config: dict) -> None:
+    """Cut training to a few steps so the pipeline can be checked end to end."""
+    config["detector"]["epochs"] = 1
+    config["detector"].setdefault("train_args", {})["close_mosaic"] = 0
+    config["embedder"]["epochs"] = 1
+    config["embedder"]["batches_per_epoch"] = 3
+    config["embedder"]["classes_per_batch"] = 4  # Fits a 6 GB GPU.
 
 
 def main() -> int:
@@ -516,6 +631,14 @@ def main() -> int:
         action="store_true",
         help="Build the hybrid data and stop before training",
     )
+    parser.add_argument(
+        "--skip-eval",
+        action="store_true",
+        help="Stop after exporting ONNX; evaluate later with the postprocess track",
+    )
+    parser.add_argument(
+        "--smoke", action="store_true", help="Train for a few steps to check the pipeline"
+    )
     args = parser.parse_args()
 
     manifest = verify_integrity(
@@ -533,7 +656,9 @@ def main() -> int:
 
     if args.prepare_only and args.track == "postprocess":
         parser.error("--prepare-only requires a training track")
-    if not args.prepare_only:
+    if args.skip_eval and args.track == "postprocess":
+        parser.error("--skip-eval requires a training track")
+    if not (args.prepare_only or args.skip_eval):
         for flag, train, artifact in (
             ("--detector", train_det, detector),
             ("--embedder", train_emb, embedder),
@@ -556,7 +681,9 @@ def main() -> int:
     work_dir.mkdir(parents=True, exist_ok=False)
     if args.track != "postprocess":
         config = yaml.safe_load(args.synth_config.read_text())
-        shutil.copyfile(args.synth_config, work_dir / "synth_config.yaml")
+        if args.smoke:
+            shrink_for_smoke(config)
+        (work_dir / "synth_config.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
         dataset, rows = prepare_hybrid_dataset(
             args.benchmark_root, gallery, manifest, config, work_dir
         )
@@ -570,6 +697,8 @@ def main() -> int:
             embedder = train_embedder(
                 dataset, rows, work_dir, config["embedder"], cuda, config["seed"]
             )
+        if args.skip_eval:
+            return 0
 
     command = [
         sys.executable,

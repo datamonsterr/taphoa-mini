@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Recompute a newly appended autoresearch ledger row from pinned HF artifacts."""
+"""Verify autoresearch ledger appends and recompute the latest from pinned HF artifacts."""
 
 from __future__ import annotations
 
 import argparse
 import csv
 import hashlib
+import io
 import json
 import math
 import os
@@ -19,18 +20,16 @@ from pathlib import Path
 
 from huggingface_hub import get_token, hf_hub_download
 
+if __package__ in (None, ""):
+    from loop_controller import GALLERY_DIGESTS, metric_number, read_rows, status_for
+else:
+    from .loop_controller import GALLERY_DIGESTS, metric_number, read_rows, status_for
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 ARTIFACTS = HERE / "hf_artifacts.json"
 RESULTS = HERE / "results.tsv"
 TOLERANCE = 1e-4
-
-
-def _rows(path: Path) -> list[dict[str, str]]:
-    from loop_controller import read_rows
-
-    with path.open(encoding="utf-8", newline="") as f:
-        return read_rows(f)
 
 
 def _sha256(path: Path) -> str:
@@ -68,22 +67,41 @@ def _load_config(iteration: str) -> tuple[dict, dict, Path]:
     return config, pinned, path
 
 
+def _appended_rows(base_results: Path, results: Path) -> list[dict[str, str]]:
+    base_bytes, results_bytes = base_results.read_bytes(), results.read_bytes()
+    if not results_bytes.startswith(base_bytes):
+        raise ValueError("PR must preserve the base results.tsv byte for byte")
+    before = read_rows(io.StringIO(base_bytes.decode("utf-8"), newline=""))
+    after = read_rows(io.StringIO(results_bytes.decode("utf-8"), newline=""))
+    base_count = len(before)
+    appended = after[base_count:]
+    if not appended or after[:base_count] != before:
+        raise ValueError("PR must append at least one row to results.tsv")
+    for index, row in enumerate(appended, start=base_count):
+        status = status_for(after[:index])
+        iteration, decision = row["iteration"], row["decision"]
+        score = metric_number(float(row["val_end_to_end_f1"]), "val_end_to_end_f1", 1)
+        if status["stop"]:
+            raise ValueError(f"{iteration}: validation stopping rule reached before this row")
+        if any(row[key] != after[0][key] for key in GALLERY_DIGESTS):
+            raise ValueError(f"{iteration}: evaluation reference SHA-256 differs from the baseline")
+        if index == 0 or decision == "baseline":
+            expected = "baseline"
+        else:
+            expected = "keep" if score > status["best_f1"] else "discard"
+        if decision != expected:
+            raise ValueError(f"{iteration}: loop_controller decision mismatch: expected {expected}, got {decision}")
+    return appended
+
+
 def verify(base_results: Path, results: Path = RESULTS) -> dict:
-    before, after = _rows(base_results), _rows(results)
-    if len(after) != len(before) + 1 or after[:-1] != before:
-        raise ValueError("PR must append exactly one immutable row to results.tsv")
-    candidate = after[-1]
-    from loop_controller import metric_number, status_for
-
-    metric_number(float(candidate["val_end_to_end_f1"]), "val_end_to_end_f1", 1)
-    previous_status = status_for(before)
-    status_for(after)
-    expected_decision = "keep" if float(candidate["val_end_to_end_f1"]) > previous_status["best_f1"] else "discard"
-    if candidate["decision"] != expected_decision:
-        raise ValueError(f"loop_controller decision mismatch: expected {expected_decision}, got {candidate['decision']}")
-
+    appended = _appended_rows(base_results, results)
+    candidate = appended[-1]
     artifacts = json.loads(ARTIFACTS.read_text(encoding="utf-8"))
     benchmark = artifacts["benchmark"]
+    for row in appended:
+        if row["benchmark_manifest_sha256"] != benchmark["manifest_sha256"]:
+            raise ValueError(f"{row['iteration']}: ledger row references a different benchmark manifest")
     config, models, _ = _load_config(candidate["iteration"])
     hf_token = os.environ.get("HF_TOKEN") or get_token()
     if not hf_token:
@@ -98,8 +116,6 @@ def verify(base_results: Path, results: Path = RESULTS) -> dict:
         manifest_sha = _sha256(manifest)
         if manifest_sha != expected_sha or manifest_sha != benchmark["manifest_sha256"]:
             raise ValueError("Downloaded benchmark manifest SHA-256 differs from lock/artifact registry")
-        if candidate["benchmark_manifest_sha256"] != manifest_sha:
-            raise ValueError("Candidate ledger row references a different benchmark manifest")
         with tarfile.open(archive, "r:gz") as bundle:
             bundle.extractall(work, filter="data")
         benchmark_root = work / "autoresearch_benchmark"
@@ -132,6 +148,7 @@ def verify(base_results: Path, results: Path = RESULTS) -> dict:
                 "--output", str(report_path),
             ],
             check=True,
+            stdout=subprocess.DEVNULL,
         )
         report = json.loads(report_path.read_text(encoding="utf-8"))
         if report["seen_gallery_sha256"] != candidate["seen_gallery_sha256"]:
@@ -142,7 +159,8 @@ def verify(base_results: Path, results: Path = RESULTS) -> dict:
             raise ValueError(f"val_end_to_end_f1 differs: ledger={recorded:.10f}, recomputed={recomputed:.10f}")
         return {
             "iteration": candidate["iteration"],
-            "decision": expected_decision,
+            "decision": candidate["decision"],
+            "appended_rows": len(appended),
             "recorded_val_end_to_end_f1": recorded,
             "recomputed_val_end_to_end_f1": recomputed,
             "tolerance": TOLERANCE,
