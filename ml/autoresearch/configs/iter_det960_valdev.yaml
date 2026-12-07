@@ -1,0 +1,59 @@
+seed: 42
+
+synthesis:
+  # Count the mix separately for detector scenes and embedder crops.
+  photoreal_fraction: 0.125
+  min_items: 1
+  max_items: 5
+  img_width: 800
+  img_height: 600
+  max_iou: 0.25
+  lookalike_prob: 0.35
+  # Tight crops match the incumbent inference config (crop_pads=[0.0]); the
+  # E10 box-jitter augmentation adds loose and clipped variants.
+  crop_padding: 0.0
+  # Add up to four gallery views per seen SKU, composited like eval enrollment.
+  reference_crops: true
+  synthetic_validation_scenes: 24
+  # Optional product-free tabletop photos. Defaults to procedural backgrounds.
+  background_dir: null
+
+detector:
+  # V3 recipe on a clean warm start. V3 D1/D2 saw eval families, so start from
+  # their V2 parent (synthetic, RPC, SKU-110K; no benchmark scenes).
+  model: hf:experiments/D1_v2_yolo11n_nc1/best.pt
+  # V3 ran 8 epochs on ~1.5k images; this mix has ~280, so run more epochs.
+  epochs: 30
+  imgsz: 960
+  batch: 16
+  workers: 2
+  select_on_val_dev: true
+  train_args:
+    optimizer: AdamW
+    lr0: 0.0006
+    lrf: 0.05
+    cos_lr: true
+    warmup_epochs: 1.5
+    mosaic: 0.3
+    close_mosaic: 5
+    mixup: 0.0
+    copy_paste: 0.0
+
+embedder:
+  # E10_v3 recipe trained from the public SigLIP2 checkpoint.
+  backbone: google/siglip2-base-patch16-224
+  side: 224
+  epochs: 8
+  batches_per_epoch: 75
+  classes_per_batch: 16
+  instances_per_class: 4
+  workers: 2
+  lora_rank: 24
+  lora_alpha: 48
+  unfreeze_last2: true
+  lora_lr: 0.00015
+  head_lr: 0.0001
+  block_lr: 0.00003
+  ema_decay: 0.995
+  label_smoothing: 0.05
+  multi_similarity_weight: 0.5

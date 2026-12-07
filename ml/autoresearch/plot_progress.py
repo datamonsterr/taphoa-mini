@@ -49,7 +49,9 @@ def plot_progress(rows: list[dict[str, str]], output_path: Path) -> None:
     running_best: list[float] = []
     prev_best_at: list[float | None] = []
     best = -1.0
-    for score in val_f1s:
+    for score, decision in zip(val_f1s, decisions):
+        if decision == "baseline":  # A rebaseline restarts the staircase.
+            best = -1.0
         prev_best_at.append(best if best >= 0.0 else None)
         if score > best:
             best = score
@@ -112,6 +114,11 @@ def plot_progress(rows: list[dict[str, str]], output_path: Path) -> None:
         alpha=0.08,
         zorder=1,
     )
+
+    for index in [i for i, d in enumerate(decisions) if d == "baseline"][1:]:
+        ax.axvline(index - 0.5, color="#475569", linestyle="-.", linewidth=1.0, zorder=2)
+        ax.text(index - 0.45, 0.02, "leakage-free rebaseline", rotation=90, fontsize=7,
+                color="#475569", transform=ax.get_xaxis_transform(), va="bottom")
 
     # Scatter markers for keep/baseline vs discard
     keep_x = [i for i, d in enumerate(decisions) if d in {"baseline", "keep"}]
@@ -231,6 +238,18 @@ def render_readme(rows: list[dict[str, str]], readme_path: Path, image_name: str
             f"{seen_top} | {unseen_top_f1} | {latency} | {hypothesis} |"
         )
 
+    notes = []
+    if sum(row["decision"] == "baseline" for row in rows) > 1:
+        notes = [
+            "## Rebaselines",
+            "",
+            "Each later `baseline` row restarts best-F1 and plateau tracking (`record --rebaseline`). "
+            "Rows `iter_001`–`iter_003` used V3 checkpoints that were trained on Banana families from "
+            "`val_dev`, `locked_test` and `unseen_index_test`; they stay for history only. "
+            "`train_iteration.py` now fails if any evaluation family reaches training or a V3 checkpoint "
+            "seeds a model. Model files stay outside Git; `results.tsv` records their SHA-256.",
+            "",
+        ]
     content = "\n".join(
         [
             "# Vision Autoresearch Progress",
@@ -241,6 +260,7 @@ def render_readme(rows: list[dict[str, str]], readme_path: Path, image_name: str
             "",
             *table_lines,
             "",
+            *notes,
             "## Quickstart",
             "",
             "1. Read the loop protocol and phase plan in [`program.md`](program.md).",
