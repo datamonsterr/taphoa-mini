@@ -104,6 +104,8 @@ def main() -> int:
     parser.add_argument("--synth-config", default="ml/autoresearch/synth_config.yaml",
                         help="Training config, relative to the repository root")
     parser.add_argument("--timeout", type=float, default=3600.0)
+    parser.add_argument("--new-retries", type=int, default=0,
+                        help="Retry allocation every two minutes this many times")
     args = parser.parse_args()
 
     repo = Path(__file__).resolve().parents[2]
@@ -118,7 +120,14 @@ def main() -> int:
     token = (Path.home() / ".cache/huggingface/token").read_text().strip()
     start_balance = balance()
     started = time.time()
-    colab("new", "-s", args.session, "--gpu", args.gpu)
+    # Capacity errors (503, one GPU per account) clear when another run ends.
+    for attempt in range(args.new_retries + 1):
+        if not colab("new", "-s", args.session, "--gpu", args.gpu, check=False).returncode:
+            break
+        if attempt == args.new_retries:
+            raise SystemExit(f"Could not allocate a {args.gpu} runtime")
+        time.sleep(120)
+    started = time.time()
     try:
         colab("upload", "-s", args.session, str(code), "/content/code.tar.gz")
         params = json.dumps(
