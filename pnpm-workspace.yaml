@@ -10,6 +10,8 @@ allowBuilds:
   '@scarf/scarf': false
   browser-tabs-lock: false
   core-js: false
+  esbuild: true
+  workerd: true
 
 # Security advisories (issue #162). Each pins only the vulnerable range to its patched release.
 # Left open on purpose, no usable fix:

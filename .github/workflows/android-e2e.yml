@@ -194,6 +194,7 @@ jobs:
   #      + expense (new, ~100 s) ≈ 996 s
   #   b: quick-enroll 225 s + inventory 201 s + debts 173 s + checkout 149 s = 748 s
   #      + close-day (new, ~100 s) + void-sale (new, ~170 s) ≈ 1018 s
+  #      + checkout-fix (new, ~200 s: enroll + scan + fixes) ≈ 1218 s; measure after the first CI run
   # Rebalance by moving a flow between the `flows` lists. Paths are relative to apps/mobile and must
   # not contain spaces: the list is word-split by the shell in the emulator step.
   maestro:
@@ -219,7 +220,7 @@ jobs:
       RUN_TAG: ${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
       MAESTRO_FLOWS: >-
         ${{ matrix.shard == 'a' && '.maestro/multi-session.yaml .maestro/onboarding.yaml .maestro/assistant.yaml .maestro/voice.yaml .maestro/smoke.yaml .maestro/receipts.yaml .maestro/grid-sale.yaml .maestro/expense.yaml' ||
-            matrix.shard == 'b' && '.maestro/quick-enroll.yaml .maestro/inventory.yaml .maestro/debts.yaml .maestro/checkout.yaml .maestro/barcode.yaml .maestro/voice-bubble.yaml .maestro/assistant-mic-denied.yaml .maestro/close-day.yaml .maestro/void-sale.yaml' ||
+            matrix.shard == 'b' && '.maestro/quick-enroll.yaml .maestro/inventory.yaml .maestro/debts.yaml .maestro/checkout.yaml .maestro/checkout-fix.yaml .maestro/barcode.yaml .maestro/voice-bubble.yaml .maestro/assistant-mic-denied.yaml .maestro/close-day.yaml .maestro/void-sale.yaml' ||
             '.maestro/video/enroll.yaml' }}
     steps:
       - uses: actions/checkout@v7

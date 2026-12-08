@@ -48,6 +48,8 @@ export type CameraSegmentationOverlayProps = {
   getLabel?: (detection: Detection) => string;
   onTap: (tap: CameraSegmentationTap) => void;
   onDoubleTap?: (detection: Detection) => void;
+  /** One-tap × on the highlighted box. */
+  onDismiss?: (detection: Detection) => void;
 };
 
 const position = ({ x, y, width, height }: Rect) => ({
@@ -92,6 +94,7 @@ export function CameraSegmentationOverlay({
   getLabel,
   onTap,
   onDoubleTap,
+  onDismiss,
 }: CameraSegmentationOverlayProps) {
   const detectionColors = colorsForDetections(scan.detections);
   const pendingTap = useRef<{
@@ -310,6 +313,34 @@ export function CameraSegmentationOverlay({
           </Pressable>
         );
       })}
+      {onDismiss && !disabled && selected
+        ? (() => {
+            const rect = geometry.boxAt(selected.bbox);
+            if (!rect) return null;
+            const label = labelFor(selected);
+            return (
+              <Pressable
+                testID={`camera-segmentation-dismiss-${selected.id}`}
+                accessibilityRole="button"
+                accessibilityLabel={`Bỏ ${label}`}
+                hitSlop={space[1]}
+                style={[
+                  styles.dismiss,
+                  {
+                    left: Math.max(
+                      0,
+                      Math.min(rect.x + rect.width - 44, viewSize.width - 44),
+                    ),
+                    top: Math.max(0, rect.y),
+                  },
+                ]}
+                onPress={() => onDismiss(selected)}
+              >
+                <Text style={styles.dismissGlyph}>×</Text>
+              </Pressable>
+            );
+          })()
+        : null}
     </View>
   );
 }
@@ -332,6 +363,25 @@ const styles = StyleSheet.create({
     borderBottomRightRadius: space[1],
     paddingHorizontal: space[2],
     paddingVertical: space[1],
+  },
+  dismiss: {
+    position: 'absolute',
+    zIndex: 2,
+    width: 44,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dismissGlyph: {
+    ...typography.label,
+    width: 28,
+    height: 28,
+    lineHeight: 28,
+    textAlign: 'center',
+    overflow: 'hidden',
+    borderRadius: 14,
+    backgroundColor: colors.danger,
+    color: colors.onAccent,
   },
   mask: { position: 'absolute', opacity: 0.35 },
   fallbackMask: { position: 'absolute', opacity: 0.35 },
