@@ -334,7 +334,9 @@ jobs:
           python - <<'PY' >> "$GITHUB_ENV"
           from pathlib import Path
           import onnxruntime
-          runtime, = (Path(onnxruntime.__file__).parent / "capi").glob("libonnxruntime.so.*")
+          runtime = Path(onnxruntime.__file__).parent / "capi" / "libonnxruntime.so.1.23.2"
+          if not runtime.is_file():
+              raise SystemExit(f"::error::Pinned ONNX Runtime library not found: {runtime}")
           print(f"ORT_DYLIB_PATH={runtime}")
           PY
 
@@ -350,10 +352,14 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
-          if [[ -f ml/edge/models.json && -n "$HF_TOKEN" ]]; then
+          if [[ ! -f ml/edge/models.json ]]; then
+            echo "::error::Production model card ml/edge/models.json is required for the edge accuracy gate."
+            exit 1
+          fi
+          if [[ -n "$HF_TOKEN" ]]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
-            echo "Production edge accuracy, latency and parity require ml/edge/models.json and HF_TOKEN. Synthetic parity passed." >> "$GITHUB_STEP_SUMMARY"
+            echo "Production edge accuracy, latency and parity were skipped because HF_TOKEN is unavailable." >> "$GITHUB_STEP_SUMMARY"
             if [[ "$EVENT_NAME" == workflow_dispatch ]]; then
               exit 1
             fi

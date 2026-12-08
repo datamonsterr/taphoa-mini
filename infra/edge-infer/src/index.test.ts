@@ -99,34 +99,32 @@ describe('edge inference Worker', () => {
     expect(getByName).not.toHaveBeenCalled();
   });
 
-  it.each([undefined, auth])(
-    'returns only state and never warms the container, even with authorization (%s)',
-    async (credentials) => {
-      const { env, fetch, getState } = setup();
+  it('returns only state for an authorized caller without warming the container', async () => {
+    const { env, fetch, getState } = setup();
+    const response = await worker.fetch(request('/healthz?deep=1', auth), env);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(await response.json()).toEqual({ state: 'stopped' });
+    expect(getState).toHaveBeenCalledOnce();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('rejects missing or invalid credentials and disallowed methods on /healthz', async () => {
+    const { env, getByName } = setup();
+    for (const method of ['GET', 'HEAD', 'POST']) {
       const response = await worker.fetch(
-        request('/healthz?deep=1', credentials),
+        request('/healthz', undefined, { method }),
         env,
       );
-      expect(response.status).toBe(200);
-      expect(response.headers.get('Cache-Control')).toBe('no-store');
-      expect(await response.json()).toEqual({ state: 'stopped' });
-      expect(getState).toHaveBeenCalledOnce();
-      expect(fetch).not.toHaveBeenCalled();
-    },
-  );
-
-  it('rejects invalid credentials or methods on /healthz', async () => {
-    const { env, getByName } = setup();
+      expect(response.status).toBe(401);
+      expect(response.headers.get('WWW-Authenticate')).toBe('Bearer');
+    }
     expect(
       (await worker.fetch(request('/healthz', 'Bearer wrong'), env)).status,
     ).toBe(401);
     expect(
-      (
-        await worker.fetch(
-          request('/healthz', undefined, { method: 'POST' }),
-          env,
-        )
-      ).status,
+      (await worker.fetch(request('/healthz', auth, { method: 'POST' }), env))
+        .status,
     ).toBe(405);
     expect(getByName).not.toHaveBeenCalled();
   });

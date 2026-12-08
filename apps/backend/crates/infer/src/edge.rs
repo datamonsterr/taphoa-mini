@@ -66,6 +66,10 @@ impl Segmenter for LazyDetector {
         &self.0.model.id
     }
 
+    fn supports_box_proposals(&self) -> bool {
+        true
+    }
+
     fn segment(&self, image: &[u8]) -> Result<Vec<Segment>, SegmentError> {
         self.1.with(
             || XyxyDetector::load(&self.0, self.2),

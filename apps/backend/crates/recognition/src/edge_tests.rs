@@ -60,3 +60,43 @@ fn decode_validates_shape_confidence_and_class_agnostic_nms() {
         40.
     );
 }
+
+#[test]
+fn decode_rejects_out_of_range_scores() {
+    let geometry = Letterbox::new(&RgbImage::new(8, 8), 8);
+    let params = Postprocess {
+        layout: OutputLayout::XyxyScore,
+        conf: 0.5,
+        nms_iou: 0.3,
+        max_detections: 2,
+    };
+    for score in [-0.01, 1.01, f32::NAN] {
+        let error = decode(&[1, 1, 5], &[0., 0., 4., 4., score], &params, geometry).unwrap_err();
+        assert!(error.to_string().contains("score"), "{error}");
+    }
+}
+
+#[test]
+fn verification_caches_digest_until_file_metadata_changes() {
+    let path =
+        std::env::temp_dir().join(format!("taphoa-edge-verification-{}", std::process::id()));
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let mut artifact = ModelCard::load(&fixture.join("edge-models.json"), &fixture)
+        .unwrap()
+        .detector
+        .model;
+    artifact.path = path.clone();
+    std::fs::write(&path, b"good").unwrap();
+    artifact.sha256 = artifact_sha256(&path).unwrap();
+    artifact.verify().unwrap();
+    let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    let modified = file.metadata().unwrap().modified().unwrap();
+    std::fs::write(&path, b"bad!").unwrap();
+    file.set_modified(modified).unwrap();
+    let cached = artifact.verify();
+    std::fs::write(&path, b"invalid").unwrap();
+    let invalidated = artifact.verify();
+    std::fs::remove_file(path).unwrap();
+    assert!(cached.is_ok());
+    assert!(invalidated.unwrap_err().to_string().contains("SHA-256"));
+}

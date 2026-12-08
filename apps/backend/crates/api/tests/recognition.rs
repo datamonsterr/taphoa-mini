@@ -2124,7 +2124,13 @@ async fn scan_system1_applies_choice_and_falls_back_on_timeout_or_http_500() {
     let pool = state.postgres.clone().unwrap();
     let (store_id, member_id, token) = create_store(&app).await;
     let (red, blue) = seed_products(&pool, store_id, member_id, &index).await;
-    let photo = draw_photo();
+    let mut scene = image::load_from_memory(&draw_photo()).unwrap().into_rgb8();
+    for y in 0..40 {
+        for x in 115..147 {
+            scene.put_pixel(x, y, image::Rgb([0, 255, 0]));
+        }
+    }
+    let photo = encode_png(scene);
     let (status, baseline, _) = post_scan(&app, &token, Some(&photo), &[]).await;
     assert_eq!(status, StatusCode::CREATED);
 
@@ -2148,11 +2154,12 @@ async fn scan_system1_applies_choice_and_falls_back_on_timeout_or_http_500() {
                     let items = body["state"]["items"].as_object().unwrap();
                     assert!(items.len() > 1, "one call includes the basket");
                     let mut answers = serde_json::Map::new();
-                    for item in items.keys() {
+                    for (item, proposal) in items {
+                        let veto = proposal["norm_bbox"][0].as_f64().unwrap() >= 0.4;
                         let index = item.strip_prefix("item_").unwrap();
                         answers.insert(
                             format!("fg_{index}"),
-                            json!({"noul": if index == "1" { 0.0 } else { 1.0 }}),
+                            json!({"noul": if veto { 0.0 } else { 1.0 }}),
                         );
                         let question = format!("sku_{index}");
                         if let Some(criteria) = body["questions"][&question]["criteria"].as_object()
@@ -2198,7 +2205,7 @@ async fn scan_system1_applies_choice_and_falls_back_on_timeout_or_http_500() {
             ),
             0.72,
             Duration::from_secs(3),
-            10,
+            100_000,
             0.001,
         );
         let app = router(state.clone());
@@ -2213,9 +2220,18 @@ async fn scan_system1_applies_choice_and_falls_back_on_timeout_or_http_500() {
             assert_eq!(detection["match"], "matched");
             assert_eq!(detection["candidates"][0]["product_id"], blue.to_string());
             assert_eq!(detection["candidates"][1]["product_id"], red.to_string());
+            let detections = body["detections"].as_array().unwrap();
             assert!(
-                body["detections"].as_array().unwrap().len()
-                    < baseline["detections"].as_array().unwrap().len()
+                detections.iter().any(|detection| {
+                    detection["bbox"][0].as_f64() == Some(75.0) && detection["match"] == "ambiguous"
+                }),
+                "{body}"
+            );
+            assert!(
+                !detections
+                    .iter()
+                    .any(|detection| detection["bbox"][0].as_f64() == Some(120.0)),
+                "{body}"
             );
         } else {
             assert_eq!(fingerprint(&body), fingerprint(&baseline), "{route}");
@@ -2297,6 +2313,79 @@ async fn scan_persist_waits_for_the_store_lock_and_allocates_its_outbox_id_after
 }
 
 #[tokio::test]
+#[ignore = "real services required; DATABASE_URL, REDIS_URL and all AWS_* storage variables"]
+async fn model_backfill_preserves_current_curated_prototype() {
+    use taphoa_api::catalog::index_jobs::enqueue_model_backfill;
+
+    let (app, state, index) = build_state(vec![]).await.expect("local scan services");
+    let pool = state.postgres.as_ref().unwrap();
+    let (store, member, _) = create_store(&app).await;
+    let (product, _) = seed_products(pool, store, member, &index).await;
+    let model = "curated-backfill-regression";
+    let mut images = Vec::new();
+    for position in 0_i16..3 {
+        let image = Uuid::new_v4();
+        images.push(image);
+        sqlx::query("INSERT INTO images (id,store_id,object_key,content_type,byte_size,purpose) VALUES ($1,$2,$3,'image/png',1,'enrollment')")
+            .bind(image).bind(store).bind(format!("tests/{image}.png")).execute(pool).await.unwrap();
+        if position < 2 {
+            sqlx::query(
+                "INSERT INTO product_images (product_id,image_id,position) VALUES ($1,$2,$3)",
+            )
+            .bind(product)
+            .bind(image)
+            .bind(position)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+    }
+    sqlx::query("INSERT INTO product_prototypes (store_id,product_id,model,reference_count) VALUES ($1,$2,$3,1)")
+        .bind(store).bind(product).bind(model).execute(pool).await.unwrap();
+    assert_eq!(
+        enqueue_model_backfill(pool, model, Some(store))
+            .await
+            .unwrap(),
+        0,
+        "a curated profile can use a subset of the gallery"
+    );
+    sqlx::query(
+        "UPDATE product_prototypes pp SET reference_image_ids=ARRAY(
+             SELECT image_id FROM product_images WHERE product_id=$1 ORDER BY image_id
+         ) WHERE pp.product_id=$1 AND pp.model=$2",
+    )
+    .bind(product)
+    .bind(model)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE product_images SET image_id=$3 WHERE product_id=$1 AND image_id=$2")
+        .bind(product)
+        .bind(images[1])
+        .bind(images[2])
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        enqueue_model_backfill(pool, model, Some(store))
+            .await
+            .unwrap(),
+        1,
+        "a same-size replacement invalidates the image set"
+    );
+    sqlx::query("DELETE FROM products WHERE store_id=$1")
+        .bind(store)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM stores WHERE id=$1")
+        .bind(store)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 #[ignore = "requires CI Postgres, Redis, S3 and ONNX Runtime"]
 async fn edge_scan_reindexes_references_and_excludes_same_dim_legacy_vectors() {
     use taphoa_api::{
@@ -2351,6 +2440,11 @@ async fn edge_scan_reindexes_references_and_excludes_same_dim_legacy_vectors() {
         .execute(pool)
         .await
         .unwrap();
+    sqlx::query(
+        "INSERT INTO recognition_imports (store_id,id,actor_id,product_id,request_hash,capture_ms,frame_count,state,published_model_key,expires_at)
+         VALUES ($1,$2,$3,$4,'\\x00'::bytea,1000,3,'published','same-dimension-legacy',now()+interval '1 hour')",
+    )
+    .bind(store).bind(Uuid::new_v4()).bind(member).bind(product).execute(pool).await.unwrap();
     let embedder = state.model_embedder().await.unwrap().unwrap();
     let vector = embedder.embed(&photo).unwrap();
     index
@@ -2421,4 +2515,51 @@ async fn edge_scan_reindexes_references_and_excludes_same_dim_legacy_vectors() {
         !body.to_string().contains(&legacy_product.to_string()),
         "{body}"
     );
+    sqlx::query("DELETE FROM products WHERE store_id=$1")
+        .bind(store)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM stores WHERE id=$1")
+        .bind(store)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+#[test]
+fn startup_rejects_invalid_system1_configuration() {
+    let cases: &[(&[(&str, &str)], &str)] = &[
+        (&[("SYSTEM1_PROVIDER", "typesafe")], "requires an API key"),
+        (
+            &[
+                ("SYSTEM1_PROVIDER", "typesafe"),
+                ("TYPESAFE_API_KEY", "fixture-key"),
+                ("SYSTEM1_HIGH_THRESHOLD", "invalid"),
+            ],
+            "SYSTEM1_HIGH_THRESHOLD",
+        ),
+        (
+            &[
+                ("SYSTEM1_PROVIDER", "off"),
+                (
+                    "EDGE_MODELS_CARD",
+                    "/nonexistent/taphoa-test-edge-card.json",
+                ),
+            ],
+            "EDGE_MODELS_CARD",
+        ),
+    ];
+    for (config, expected) in cases {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_taphoa-api"))
+            .env_clear()
+            .env("CLERK_ISSUER", "https://test.clerk.accounts.dev")
+            .env("DATABASE_URL", "invalid-url")
+            .envs(config.iter().copied())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        assert!(stderr.contains(expected), "{stderr}");
+    }
 }

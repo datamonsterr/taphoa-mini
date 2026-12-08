@@ -54,24 +54,21 @@ export default {
     if (!health && !path.startsWith('/v1/') && !path.startsWith('/v2/')) {
       return new Response(null, { status: 404 });
     }
+    const secret = env.EDGE_INFER_TOKEN;
+    if (!secret || [...secret].length < 32)
+      return new Response(null, { status: 503 });
+    if (!authorized(request.headers.get('Authorization'), secret)) {
+      return new Response(null, {
+        status: 401,
+        headers: { 'WWW-Authenticate': 'Bearer' },
+      });
+    }
+
     if (health && request.method !== 'GET' && request.method !== 'HEAD') {
       return new Response(null, {
         status: 405,
         headers: { Allow: 'GET, HEAD' },
       });
-    }
-
-    const authorization = request.headers.get('Authorization');
-    if (!health || authorization !== null) {
-      const secret = env.EDGE_INFER_TOKEN;
-      if (!secret || [...secret].length < 32)
-        return new Response(null, { status: 503 });
-      if (!authorized(authorization, secret)) {
-        return new Response(null, {
-          status: 401,
-          headers: { 'WWW-Authenticate': 'Bearer' },
-        });
-      }
     }
 
     const controller = new AbortController();

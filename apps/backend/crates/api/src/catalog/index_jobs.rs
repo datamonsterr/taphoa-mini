@@ -75,10 +75,14 @@ pub async fn enqueue_model_backfill(
            AND EXISTS (SELECT 1 FROM product_images pi WHERE pi.product_id=p.id)
            AND NOT EXISTS (
                 SELECT 1 FROM product_prototypes pp
-                JOIN product_images pi ON pi.product_id=pp.product_id
                 WHERE pp.product_id=p.id AND pp.model=$1
-                GROUP BY pp.product_id, pp.model, pp.reference_count, pp.updated_at
-                HAVING count(*)=pp.reference_count AND max(pi.created_at)<=pp.updated_at
+                  AND COALESCE(pp.reference_image_ids, ARRAY(
+                      SELECT pi.image_id FROM product_images pi WHERE pi.product_id=p.id
+                        AND pi.created_at<=pp.updated_at ORDER BY pi.image_id
+                  )) = ARRAY(
+                      SELECT pi.image_id FROM product_images pi WHERE pi.product_id=p.id
+                      ORDER BY pi.image_id
+                  )
            )
          ON CONFLICT (product_id, target_model)
          WHERE target_model IS NOT NULL AND status IN ('queued', 'running')
@@ -308,7 +312,8 @@ async fn process_next_inner(
              AND (j.target_model IS NULL OR j.target_model=$2)
              AND NOT EXISTS (SELECT 1 FROM recognition_imports i
                  WHERE i.store_id=j.store_id AND i.product_id=j.product_id
-                   AND i.state IN ('queued','running','published'))
+                   AND (i.state IN ('queued','running')
+                     OR (i.state='published' AND j.target_model IS NULL)))
              ORDER BY j.run_after, j.created_at, j.id FOR UPDATE SKIP LOCKED LIMIT 1)
          RETURNING id, store_id, product_id, attempts, failure_attempts, profile_image_ids, target_model",
     )
@@ -631,6 +636,25 @@ async fn run_job(
         references(&mut tx, job).await? == images,
         "references changed during indexing"
     );
+    if job.target_model.is_some() {
+        // A profile job may have published after the startup sweep queued this backfill.
+        let is_current: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM product_prototypes pp
+             WHERE pp.product_id=$1 AND pp.model=$2
+               AND pp.reference_image_ids = ARRAY(
+                   SELECT pi.image_id FROM product_images pi WHERE pi.product_id=$1 ORDER BY pi.image_id
+               ))",
+        )
+        .bind(job.product_id)
+        .bind(&model)
+        .fetch_one(&mut *tx)
+        .await?;
+        if is_current {
+            finish_job(&mut tx, job.id).await?;
+            tx.commit().await?;
+            return Ok(());
+        }
+    }
     if !curated.is_empty() {
         persist_curated_images(&mut tx, job, &images, &curated).await?;
     }
@@ -688,14 +712,19 @@ async fn run_job(
     .bind(job.store_id)
     .execute(&mut *tx)
     .await?;
+    finish_job(&mut tx, job.id).await?;
+    emit_indexed(&mut tx, job, "ready", reference_count).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn finish_job(conn: &mut PgConnection, job_id: Uuid) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE index_jobs SET status='done', last_error=NULL, updated_at=now() WHERE id=$1",
     )
-    .bind(job.id)
-    .execute(&mut *tx)
+    .bind(job_id)
+    .execute(conn)
     .await?;
-    emit_indexed(&mut tx, job, "ready", reference_count).await?;
-    tx.commit().await?;
     Ok(())
 }
 
@@ -833,9 +862,12 @@ pub(crate) async fn persist_prototype(
 ) -> anyhow::Result<()> {
     let column = crate::vector::embedding_column(prototype.len())?;
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO product_prototypes (store_id,product_id,model,{column},reference_count)
-         VALUES ($1,$2,$3,$4::vector,$5) ON CONFLICT (product_id,model)
-         DO UPDATE SET {column}=EXCLUDED.{column}, reference_count=EXCLUDED.reference_count, updated_at=now()"
+        "INSERT INTO product_prototypes (store_id,product_id,model,{column},reference_count,reference_image_ids)
+         VALUES ($1,$2,$3,$4::vector,$5,ARRAY(
+             SELECT image_id FROM product_images WHERE product_id=$2 ORDER BY image_id
+         )) ON CONFLICT (product_id,model)
+         DO UPDATE SET {column}=EXCLUDED.{column}, reference_count=EXCLUDED.reference_count,
+                       reference_image_ids=EXCLUDED.reference_image_ids, updated_at=now()"
     )))
     .bind(store_id)
     .bind(product_id)

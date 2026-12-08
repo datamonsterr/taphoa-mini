@@ -105,6 +105,11 @@ pub trait Segmenter: Send + Sync {
     fn model(&self) -> &str {
         "mobilesam-onnx@1"
     }
+    /// Box detectors can use rectangular crops when no mask is returned.
+    fn supports_box_proposals(&self) -> bool {
+        false
+    }
+
     fn segment(&self, image: &[u8]) -> Result<Vec<Segment>, SegmentError>;
     fn segment_with_control(
         &self,

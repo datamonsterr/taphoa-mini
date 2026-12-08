@@ -158,10 +158,10 @@ class EdgeModel:
         ):
             raise ValueError(f"Invalid edge detector output: {output.shape} {output.dtype}")
         rows = output[0]
-        rows = rows[
-            (rows[:, 4] >= self.spec["conf"]) & (rows[:, 4] <= 1)
-            & np.isfinite(rows[:, :4]).all(axis=1)
-        ]
+        scores = rows[:, 4]
+        if not ((0 <= scores) & (scores <= 1)).all():
+            raise ValueError("Edge detector score must be in [0, 1]")
+        rows = rows[(scores >= self.spec["conf"]) & np.isfinite(rows[:, :4]).all(axis=1)]
         boxes = ((rows[:, :4] - np.asarray(offset * 2, dtype=np.float32))
                  / np.asarray(size * 2, dtype=np.float32)).clip(0, 1)
         boxes *= image.size * 2

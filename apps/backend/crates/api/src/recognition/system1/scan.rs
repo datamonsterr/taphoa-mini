@@ -8,7 +8,6 @@ use crate::{
     },
     vector::{ScanSearch, VectorHit, VectorIndex},
 };
-use chrono::Datelike;
 use sqlx::PgPool;
 use std::{collections::HashMap, time::Instant};
 use taphoa_recognition::{crop::crop_with_padding, ocr::ReceiptOptions, work::WorkControl};
@@ -66,11 +65,25 @@ impl System1 {
             if Instant::now() >= deadline {
                 return Err(Failure::Timeout);
             }
-            if !self
-                .budget
-                .reserve(chrono::Utc::now().date_naive().num_days_from_ce())
-            {
+            let reserved = tokio::time::timeout_at(
+                deadline.into(),
+                reserve_budget(
+                    inputs.pool,
+                    chrono::Utc::now().date_naive(),
+                    self.daily_calls,
+                ),
+            )
+            .await
+            .map_err(|_| Failure::Timeout)?
+            .map_err(|error| {
+                tracing::warn!(%error, "System-1 daily budget unavailable");
+                Failure::BudgetUnavailable
+            })?;
+            if !reserved {
                 return Err(Failure::BudgetExhausted);
+            }
+            if Instant::now() >= deadline {
+                return Err(Failure::Timeout);
             }
             report.escalated = true;
             report.estimated_cost_usd = self.estimated_cost_usd;
@@ -93,29 +106,8 @@ impl System1 {
                 let mut foreground = vec![true; detections.len()];
                 for ((item, candidates), answer) in items.into_iter().zip(shortlist).zip(answers) {
                     let detection = &mut detections[item.position];
-                    let minimum = if detection.score >= 0.50 && detection.system1_top_sim >= 0.48 {
-                        0.20
-                    } else {
-                        0.50
-                    };
-                    if answer.foreground < minimum {
-                        foreground[item.position] = false;
-                    } else if let Some(chosen) = answer.choice
-                        && let Some(candidate) = candidates
-                            .into_iter()
-                            .find(|candidate| candidate.snapshot.product_id == chosen)
-                    {
-                        let class = if inputs
-                            .gallery
-                            .get(&chosen)
-                            .is_some_and(|sku| sku.suggest_only)
-                        {
-                            MatchClass::Ambiguous
-                        } else {
-                            MatchClass::Matched
-                        };
-                        detection.apply_system1_choice(candidate, class);
-                    }
+                    foreground[item.position] =
+                        apply_answer(detection, candidates, answer, inputs.gallery);
                 }
                 *detections = std::mem::take(detections)
                     .into_iter()
@@ -141,6 +133,37 @@ impl System1 {
             ..ScanEscalation::default()
         }
     }
+}
+
+pub(in crate::recognition) fn apply_answer(
+    detection: &mut RatedDetection,
+    candidates: Vec<CandidateDisplay>,
+    answer: Answer,
+    gallery: &HashMap<Uuid, GalleryAcceptance>,
+) -> bool {
+    if answer.foreground < 0.50 {
+        let strong_local = detection.class == MatchClass::Matched
+            || (detection.score >= 0.50 && detection.system1_top_sim >= 0.48);
+        if strong_local {
+            detection.ask_system1_confirmation();
+        }
+        return strong_local;
+    }
+    if let Some(chosen) = answer.choice
+        && let Some(candidate) = candidates
+            .into_iter()
+            .find(|candidate| candidate.snapshot.product_id == chosen)
+    {
+        let class = if candidate.snapshot.similarity <= 0.0
+            || gallery.get(&chosen).is_some_and(|sku| sku.suggest_only)
+        {
+            MatchClass::Ambiguous
+        } else {
+            MatchClass::Matched
+        };
+        detection.apply_system1_choice(candidate, class);
+    }
+    true
 }
 
 pub(in crate::recognition) struct ScanInputs<'a> {
