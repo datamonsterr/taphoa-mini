@@ -57,6 +57,7 @@ SAM_BOX = re.compile(
     )
     + r"\|>"
 )
+CHOICE_NONE = "none_background"
 
 
 @dataclass(frozen=True)
@@ -167,19 +168,26 @@ def jev_image_parts(photo, references):
         scene = source.convert("RGB")
     if min(scene.size) < 256:
         scale = 256 / min(scene.size)
-        scene = scene.resize((round(scene.width * scale), round(scene.height * scale)), Image.Resampling.LANCZOS)
+        scene = scene.resize(
+            (round(scene.width * scale), round(scene.height * scale)),
+            Image.Resampling.LANCZOS,
+        )
         scene_data = jpeg_bytes(scene)
     else:
         scene_data = None
     ref_data = {}
     for sku, path in references.items():
         with Image.open(path) as source:
-            normalize = min(source.size) < 256 or source.format != "JPEG" or source.mode != "RGB"
+            normalize = (
+                min(source.size) < 256
+                or source.format != "JPEG"
+                or source.mode != "RGB"
+            )
             image = source.convert("RGB")
         if normalize:
             side = max(384, image.width, image.height)
             canvas = Image.new("RGB", (side, side), (240, 240, 240))
-            canvas.paste(image, ((side-image.width)//2, (side-image.height)//2))
+            canvas.paste(image, ((side - image.width) // 2, (side - image.height) // 2))
             image = canvas
         ref_data[sku] = jpeg_bytes(image)
     return scene_data, ref_data
@@ -243,6 +251,180 @@ def jev_detect(photo, size, references, key):
                 )
         detections.append(JevItem(sku, present_prob, conf, bbox))
     return detections
+
+
+def catalog_descriptions():
+    catalog = read_json(
+        Path(__file__).resolve().parents[1] / "data/catalog_100_vn_skus.json"
+    )
+    result = {}
+    for row in catalog["skus"]:
+        sku = row["id"]
+        display = row.get("display_name") or row.get("name_vi") or row.get("name_en")
+        parts = [row.get("brand"), display]
+        if row.get("name_en") and row["name_en"] != display:
+            parts.append(row["name_en"])
+        parts.extend(str(row[key]) for key in ("size", "variant") if row.get(key))
+        result[sku] = " ".join(
+            dict.fromkeys(part.strip() for part in parts if part and part.strip())
+        )
+    return result
+
+
+def choice_crop(image, bbox):
+    crop = image.crop(tuple(map(round, bbox)))
+    scale = min(384 / crop.width, 384 / crop.height)
+    resized = crop.resize(
+        (round(crop.width * scale), round(crop.height * scale)),
+        Image.Resampling.LANCZOS,
+    )
+    canvas = Image.new("RGB", (384, 384), (240, 240, 240))
+    canvas.paste(resized, ((384 - resized.width) // 2, (384 - resized.height) // 2))
+    return jpeg_bytes(canvas)
+
+
+def jev_choose_crops(image, boxes, planned, key, descriptions):
+    candidates = sorted(
+        (
+            box
+            for box in boxes
+            if (box.bbox[2] - box.bbox[0]) * (box.bbox[3] - box.bbox[1])
+            <= SAM_MAX_AREA * image.width * image.height
+        ),
+        key=lambda box: -box.confidence,
+    )[: max(len(planned) + 6, 12)]
+    if not candidates:
+        return []
+    criteria = {sku: descriptions.get(sku, sku) for sku in planned}
+    criteria[CHOICE_NONE] = (
+        "Not one of the listed products (background object, glass reflection, receipt, banknote, plastic bag, hand, or counter)"
+    )
+    images = [
+        (f"crop_{i}", None, choice_crop(image, box.bbox))
+        for i, box in enumerate(candidates)
+    ]
+    assets = {
+        f"crop_{i}": {"type": "image", "part": f"crop_{i}"}
+        for i in range(len(candidates))
+    }
+    state = {
+        "items": {
+            f"item_{i}": {"crop_image": f"crop_{i}"} for i in range(len(candidates))
+        }
+    }
+    questions = {
+        f"sku_{i}": {
+            "type": "choice",
+            "criteria": criteria,
+            "instructions": f"Identify the product visible in `items.item_{i}.crop_image`. Match brand, packaging and variant.",
+        }
+        for i in range(len(candidates))
+    }
+    payload = {
+        "model": JEV_MODEL,
+        "state": state,
+        "assets": assets,
+        "questions": questions,
+    }
+    request = multipart_request(
+        JEV_URL,
+        {"Authorization": f"Bearer {key}", "TypeSafe-Danger-Zone-Images": "true"},
+        [("request", "application/json", json.dumps(payload).encode())],
+        images,
+    )
+    with http_request(request, timeout=180) as response:
+        answers = json.load(response)["answers"]
+    rows = []
+    for i in range(len(candidates)):
+        answer = answers[f"sku_{i}"]
+        choice = answer.get("choice")
+        distribution = answer.get("probabilities", answer.get("scores", {}))
+        if not isinstance(distribution, dict):
+            distribution = {}
+        scores = {}
+        for sku in [*planned, CHOICE_NONE]:
+            score = distribution.get(sku, 0.0)
+            if type(score) not in (int, float) or not 0 <= score <= 1:
+                raise ValueError(f"Invalid Jev choice probability for crop {i}")
+            scores[sku] = float(score)
+        prob = answer.get("prob", scores.get(choice))
+        if (
+            choice not in criteria
+            or type(prob) not in (int, float)
+            or not 0 <= prob <= 1
+        ):
+            raise ValueError(f"Invalid Jev choice answer for crop {i}")
+        scores[choice] = float(prob)
+        rows.append((candidates[i], choice, prob, scores))
+    return rows
+
+
+def assign_choice_boxes(rows, planned, reviewed=None):
+    # Exact DP over planned SKU subsets; crop count is capped at planned + 6.
+    states = {0: (0.0, [])}
+    for box, choice, prob, scores in rows:
+        next_states = dict(states)
+        for mask, (total, picked) in states.items():
+            for sku in planned:
+                bit = 1 << planned.index(sku)
+                score = scores.get(sku, 0.0)
+                if mask & bit or not (
+                    (score >= JEV_MIN_PRESENCE and score > scores.get(CHOICE_NONE, 0.0))
+                    or (choice == sku and score >= 0.35)
+                ):
+                    continue
+                candidate = (total + score, picked + [(box, sku, score)])
+                if (
+                    bit | mask not in next_states
+                    or candidate[0] > next_states[bit | mask][0]
+                ):
+                    next_states[bit | mask] = candidate
+        states = next_states
+    _, chosen = max(states.values(), key=lambda value: value[0])
+    by_sku = {sku: (box, score) for box, sku, score in chosen}
+    items, flags = [], []
+    for sku in planned:
+        fraction = (reviewed or {}).get(sku)
+        pair = by_sku.get(sku)
+        if pair is None:
+            flags.append(
+                {
+                    "sku_id": sku,
+                    "reason": "below_visibility_threshold",
+                    "visible_fraction": fraction,
+                }
+                if fraction is not None and fraction < MIN_VISIBLE
+                else {"sku_id": sku, "reason": "missing_planned_sku"}
+            )
+            continue
+        box, score = pair
+        if fraction is not None and fraction < MIN_VISIBLE:
+            flags.append(
+                {
+                    "sku_id": sku,
+                    "bbox": box.bbox,
+                    "reason": "below_visibility_threshold",
+                    "visible_fraction": fraction,
+                }
+            )
+            continue
+        items.append(
+            {
+                "sku_id": sku,
+                "bbox": box.bbox,
+                "present_prob": score,
+                "box_conf": box.confidence,
+                "sam_conf": box.confidence,
+                "sam_iou": 1.0,
+                "source": "sam+jev_choice",
+                "visible_fraction": fraction,
+            }
+        )
+        if fraction is None:
+            flags.append(
+                {"sku_id": sku, "reason": "visibility_unverified", "bbox": box.bbox}
+            )
+    return {"items": items, "candidates": [], "qa_flags": flags}
 
 
 def parse_sam_stream(stream, size):
@@ -762,12 +944,34 @@ def jev_sam_backend(references, scenes):
     }
 
 
+def sam_jev_choice_backend(references, scenes):
+    config = Path.home() / ".config"
+    jev_key = api_key("TYPESAFE_API_KEY", config / "typesafe/typesafe.env")
+    sam_key = api_key("META_AI_API_KEY", config / "taphoa-ml/secrets.env")
+    descriptions = catalog_descriptions()
+
+    def annotate(path, image, scene, fractions):
+        boxes = sam_detect(path, image.size, sam_key)
+        rows = jev_choose_crops(
+            image, boxes, list(scene["skus"]), jev_key, descriptions
+        )
+        return assign_choice_boxes(rows, list(scene["skus"]), fractions)
+
+    return annotate, {
+        "backend": "sam-jev-choice",
+        "jev_model": JEV_MODEL,
+        "sam_model": SAM_MODEL,
+    }
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--round", type=int, choices=ROUNDS, required=True)
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument(
-        "--backend", choices=("jev-sam", "florence-onnx"), default="jev-sam"
+        "--backend",
+        choices=("jev-sam", "sam-jev-choice", "florence-onnx"),
+        default="jev-sam",
     )
     parser.add_argument("--manifest", type=Path, default=eh.MANIFEST)
     parser.add_argument("--references", type=Path, default=REFERENCES)
@@ -796,7 +1000,9 @@ def main(argv=None):
     ] != scene_ids(args.round):
         parser.error("Scene plan IDs do not match the selected round")
     if args.scene_ids:
-        selected = {value.strip() for value in args.scene_ids.split(",") if value.strip()}
+        selected = {
+            value.strip() for value in args.scene_ids.split(",") if value.strip()
+        }
         if not selected or selected - set(scene_ids(args.round)):
             parser.error("--scene-ids must contain IDs from the selected round")
         scenes = [scene for scene in scenes if scene["scene_id"] in selected]
@@ -805,6 +1011,8 @@ def main(argv=None):
         parser.error("Visibility review contains scene IDs outside the selected round")
     if args.backend == "florence-onnx":
         annotate, provenance = florence_onnx_backend(args, parser)
+    elif args.backend == "sam-jev-choice":
+        annotate, provenance = sam_jev_choice_backend(args.references, scenes)
     else:
         annotate, provenance = jev_sam_backend(args.references, scenes)
 
