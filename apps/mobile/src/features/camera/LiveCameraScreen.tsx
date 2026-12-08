@@ -143,6 +143,22 @@ const setQuantity = (item: CartLine, qty: number) => {
 const removeProduct = (item: CartLine) =>
   useCartStore.getState().remove(cartLineKey(item));
 
+/** Inverse of removing `qty` of `line`: bump a re-added line, else re-insert at its old slot. */
+const restoreLine = (line: CartLine, index: number, qty: number) =>
+  useCartStore.setState((state) => {
+    const key = cartLineKey(line);
+    if (state.lines.some((item) => cartLineKey(item) === key)) {
+      return {
+        lines: state.lines.map((item) =>
+          cartLineKey(item) === key ? { ...item, qty: item.qty + qty } : item,
+        ),
+      };
+    }
+    const lines = [...state.lines];
+    lines.splice(Math.min(index, lines.length), 0, { ...line, qty });
+    return { lines };
+  });
+
 export function LiveCameraScreen({
   fixture,
   onFeedbackEdit,
@@ -276,6 +292,11 @@ export function LiveCameraScreen({
 
   const [search, setSearch] = useState<Search>();
   const barcodeSwap = barcodeSwapOn && !!search;
+  /** Closing the sheet always ends barcode swap mode, so reopening never auto-scans. */
+  const closeSearch = () => {
+    setSearch(undefined);
+    setBarcodeSwap(false);
+  };
   const language = useSettingsStore((state) => state.language);
   const lines = useCartStore((state) => state.lines);
   const count = useCartStore(selectCount);
@@ -297,7 +318,7 @@ export function LiveCameraScreen({
         item.detectionId === event.detectionId &&
         item.productId === event.originalProductId,
     );
-    sendFeedback({
+    return sendFeedback({
       ...event,
       proposalId:
         event.proposalId ?? detection?.proposal_id ?? line?.proposalId,
@@ -308,30 +329,30 @@ export function LiveCameraScreen({
     message: string;
     restore: () => void;
     event: ClientFeedbackEvent;
+    removed?: Promise<string | undefined>;
   }>();
   const undoTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(undoTimer.current), []);
-  /** Runs a removal, then offers a 5 s one-tap undo that restores cart, scene and pending rows. */
+  /**
+   * Runs a removal, then offers a 5 s one-tap undo. `apply` returns the exact
+   * inverse of what it removed (never a snapshot, so later scans survive) and
+   * the pending `remove_fp` event id the undo must target.
+   */
   const removeWithUndo = (
     name: string,
-    apply: () => void,
+    apply: () => {
+      restore: () => void;
+      removed?: Promise<string | undefined>;
+    },
     event?: ClientFeedbackEvent,
   ) => {
-    const lines = useCartStore.getState().lines;
-    const scene = latest;
-    const pendingRows = pendingRef.current;
-    const highlighted = highlightedId;
-    apply();
+    const { restore, removed } = apply();
     clearTimeout(undoTimer.current);
     setUndo({
       message: `Đã bỏ ${name}`,
       event: { type: 'undo', source: 'ui_list', ...event },
-      restore: () => {
-        useCartStore.setState({ lines });
-        setLatest(scene);
-        updatePending(pendingRows);
-        setHighlightedId(highlighted);
-      },
+      restore,
+      removed,
     });
     undoTimer.current = setTimeout(() => setUndo(undefined), 5000);
   };
@@ -339,8 +360,11 @@ export function LiveCameraScreen({
     if (!undo) return;
     clearTimeout(undoTimer.current);
     undo.restore();
-    emitFeedback(undo.event);
+    const { event, removed } = undo;
     setUndo(undefined);
+    void (removed ?? Promise.resolve(undefined)).then((targetEventId) =>
+      emitFeedback({ ...event, ...(targetEventId && { targetEventId }) }),
+    );
   };
   const {
     message,
@@ -472,7 +496,7 @@ export function LiveCameraScreen({
     setFrozen(undefined);
     setCartOpen(false);
     setNotice('');
-    setSearch(undefined);
+    closeSearch();
     clearScene();
     stopMic();
     dismiss();
@@ -500,7 +524,7 @@ export function LiveCameraScreen({
     setStillScanning(true);
     setCartOpen(false);
     setNotice('');
-    setSearch(undefined);
+    closeSearch();
     stopMic();
     try {
       if (
@@ -638,15 +662,31 @@ export function LiveCameraScreen({
     removeWithUndo(
       suggested?.name ?? unnamed,
       () => {
+        const index = pendingRef.current.indexOf(detection);
+        const wasHighlighted = highlightedId === detection.id;
         updatePending(pendingRef.current.filter((item) => item !== detection));
-        if (highlightedId === detection.id) setHighlightedId(undefined);
-        emitFeedback({
+        if (wasHighlighted) setHighlightedId(undefined);
+        const removed = emitFeedback({
           type: 'remove_fp',
           scanId: detection.scanId,
           detectionId: detection.id,
           originalProductId: suggested?.id,
           source: 'ui_list',
         });
+        return {
+          removed,
+          restore: () => {
+            const rows = pendingRef.current;
+            if (!rows.includes(detection)) {
+              updatePending([
+                ...rows.slice(0, index),
+                detection,
+                ...rows.slice(index),
+              ]);
+            }
+            if (wasHighlighted) setHighlightedId(detection.id);
+          },
+        };
       },
       {
         type: 'undo',
@@ -737,7 +777,7 @@ export function LiveCameraScreen({
         source: 'ui_list',
       });
     }
-    setSearch(undefined);
+    closeSearch();
   };
   const lookupBarcode = useLookupBarcode();
   const { scan: scanSwapBarcode } = useBarcodeScanner({
@@ -823,32 +863,55 @@ export function LiveCameraScreen({
     removeWithUndo(
       name,
       () => {
-        if (!latest) return;
-        const item = getDetectionProduct(detection.id);
-        if (item) {
-          const key = cartLineKey(item);
+        const scene = latest;
+        const wasHighlighted = highlightedId === detection.id;
+        const addedKey = scene.added.get(detection.id);
+        const current = useCartStore.getState().lines;
+        const line = item && cartLineKey(item);
+        const index = current.findIndex((l) => cartLineKey(l) === line);
+        const before = current[index];
+        if (before) {
           useCartStore.setState((state) => ({
-            lines: state.lines.flatMap((line) => {
-              if (cartLineKey(line) !== key) return [line];
-              return line.qty > 1 ? [{ ...line, qty: line.qty - 1 }] : [];
+            lines: state.lines.flatMap((l) => {
+              if (cartLineKey(l) !== line) return [l];
+              return l.qty > 1 ? [{ ...l, qty: l.qty - 1 }] : [];
             }),
           }));
         }
-        const added = new Map(latest.added);
+        const added = new Map(scene.added);
         added.delete(detection.id);
         setLatest({
-          ...latest,
-          visible: latest.visible.filter(({ id }) => id !== detection.id),
+          ...scene,
+          visible: scene.visible.filter(({ id }) => id !== detection.id),
           added,
         });
-        if (highlightedId === detection.id) setHighlightedId(undefined);
-        emitFeedback({
+        if (wasHighlighted) setHighlightedId(undefined);
+        const removed = emitFeedback({
           type: 'remove_fp',
-          scanId: latest.scan.id,
+          scanId: scene.scan.id,
           detectionId: detection.id,
           originalProductId: detection.candidates[0]?.product_id,
           source: 'camera_tap',
         });
+        return {
+          removed,
+          restore: () => {
+            if (before) restoreLine(before, index, 1);
+            setLatest((now) => {
+              if (now?.scan.id !== scene.scan.id) return now;
+              const restored = new Map(now.added);
+              if (addedKey !== undefined) restored.set(detection.id, addedKey);
+              return {
+                ...now,
+                visible: now.visible.some(({ id }) => id === detection.id)
+                  ? now.visible
+                  : [...now.visible, detection],
+                added: restored,
+              };
+            });
+            if (wasHighlighted) setHighlightedId(detection.id);
+          },
+        };
       },
       {
         type: 'undo',
@@ -1056,7 +1119,7 @@ export function LiveCameraScreen({
                 <Pressable
                   accessibilityRole="button"
                   style={styles.liveCancel}
-                  onPress={() => setSearch(undefined)}
+                  onPress={() => closeSearch()}
                 >
                   <Text style={styles.liveCancelText}>Hủy</Text>
                 </Pressable>
@@ -1112,14 +1175,31 @@ export function LiveCameraScreen({
                   setQuantity(item, qty);
                   if (tutorialStep === 3) setTutorialStep(4);
                 }}
-                onRemove={(item) =>
-                  removeWithUndo(item.name, () => removeProduct(item), {
-                    type: 'undo',
-                    source: 'ui_list',
-                    originalProductId: item.productId,
-                    ...(item.scanId && { scanId: item.scanId }),
-                    ...(item.detectionId && { detectionId: item.detectionId }),
-                  })
+                onRemove={(item, removed) =>
+                  removeWithUndo(
+                    item.name,
+                    () => {
+                      const index = useCartStore
+                        .getState()
+                        .lines.findIndex(
+                          (line) => cartLineKey(line) === cartLineKey(item),
+                        );
+                      removeProduct(item);
+                      return {
+                        removed,
+                        restore: () => restoreLine(item, index, item.qty),
+                      };
+                    },
+                    {
+                      type: 'undo',
+                      source: 'ui_list',
+                      originalProductId: item.productId,
+                      ...(item.scanId && { scanId: item.scanId }),
+                      ...(item.detectionId && {
+                        detectionId: item.detectionId,
+                      }),
+                    },
+                  )
                 }
                 onDismiss={dismissPending}
                 onFeedbackEdit={emitFeedback}

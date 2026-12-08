@@ -47,6 +47,24 @@ jest.mock('expo-router', () => {
   };
 });
 
+jest.mock('./useScanFeedback', () => {
+  const actual =
+    jest.requireActual<typeof import('./useScanFeedback')>('./useScanFeedback');
+  return {
+    useScanFeedback: (
+      observe?: Parameters<typeof actual.useScanFeedback>[0],
+    ) => {
+      const send = actual.useScanFeedback(observe);
+      return (event: Parameters<typeof send>[0]) => {
+        const posted = send(event);
+        return event.type === 'remove_fp'
+          ? posted.then(() => 'evt-remove')
+          : posted;
+      };
+    },
+  };
+});
+
 jest.mock('expo-camera', () => ({
   useCameraPermissions: () => [mockGranted, jest.fn()],
 }));
@@ -779,5 +797,75 @@ test('a swapped cart line stays linked to detections from a later scan', async (
   );
   expect(
     screen.getByRole('button', { name: 'Chọn Trà bàn', selected: true }),
+  ).toBeOnTheScreen();
+});
+
+async function scanTwiceRemovingFirst() {
+  mockCanDetect = false;
+  jest.spyOn(console, 'info').mockImplementation(() => {});
+  const second = scanResult.detections[0]!;
+  jest
+    .spyOn(images, 'createScan')
+    .mockResolvedValueOnce(scanResult)
+    .mockResolvedValueOnce({
+      ...scanResult,
+      id: 'second-scan',
+      detections: [
+        {
+          ...second,
+          id: 'det-b',
+          candidates: [{ ...second.candidates[1]!, similarity: 0.95 }],
+        },
+      ],
+    });
+  const onFeedbackEdit = jest.fn();
+  await renderCamera({ onFeedbackEdit });
+  await fireEvent(screen.getByTestId('live-camera-finder'), 'layout', {
+    nativeEvent: { layout: { width: 360, height: 480 } },
+  });
+  await shoot();
+  await waitFor(() => expect(useCartStore.getState().lines).toHaveLength(1));
+  await fireEvent.press(screen.getByRole('button', { name: 'Xóa Coca bàn' }));
+  return onFeedbackEdit;
+}
+
+test('undo targets the server event id of the specific remove_fp', async () => {
+  const onFeedbackEdit = await scanTwiceRemovingFirst();
+  await fireEvent.press(screen.getByRole('button', { name: 'Hoàn tác' }));
+  await waitFor(() =>
+    expect(onFeedbackEdit).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'undo', targetEventId: 'evt-remove' }),
+    ),
+  );
+});
+
+test('undo re-inserts only the removed line and keeps lines added since', async () => {
+  await scanTwiceRemovingFirst();
+  await retake();
+  await shoot();
+  await waitFor(() =>
+    expect(useCartStore.getState().lines.map((l) => l.name)).toEqual([
+      'Trà bàn',
+    ]),
+  );
+  await fireEvent.press(screen.getByRole('button', { name: 'Hoàn tác' }));
+  const names = useCartStore.getState().lines.map((l) => l.name);
+  expect(names).toEqual(expect.arrayContaining(['Coca bàn', 'Trà bàn']));
+  expect(names).toHaveLength(2);
+});
+
+test('closing the swap search resets barcode swap mode', async () => {
+  await openSwapSearch();
+  await fireEvent.press(screen.getByRole('button', { name: 'Quét mã vạch' }));
+  expect(
+    screen.getByRole('button', { name: 'Quét mã vạch', selected: true }),
+  ).toBeOnTheScreen();
+  await fireEvent.press(screen.getByRole('button', { name: 'Hủy' }));
+  await fireEvent.press(screen.getByRole('button', { name: 'Đổi Coca bàn' }));
+  await fireEvent.press(
+    screen.getByRole('button', { name: 'Tìm sản phẩm khác' }),
+  );
+  expect(
+    screen.getByRole('button', { name: 'Quét mã vạch' }),
   ).toBeOnTheScreen();
 });

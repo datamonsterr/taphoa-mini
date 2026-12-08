@@ -135,3 +135,33 @@ test('offline or failed feedback never prevents the edit callback', async () => 
   await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
   expect(observe).toHaveBeenCalledTimes(2);
 });
+
+test('resolves the posted event id and undo targets that exact event', async () => {
+  const { result } = await renderHook(() => useScanFeedback());
+  const common = { scanId: 'scan-3', source: 'ui_list' } as const;
+  let removed: string | undefined;
+  await act(async () => {
+    removed = await result.current({ ...common, type: 'remove_fp' });
+  });
+  expect(removed).toEqual(expect.any(String));
+  await act(async () => {
+    await result.current({ ...common, type: 'undo', targetEventId: removed });
+  });
+  const bodies = await Promise.all(send.mock.calls.map(([r]) => r.json()));
+  expect(bodies[0].event_id).toBe(removed);
+  expect(bodies[1]).toMatchObject({ op: 'undo', target_event_id: removed });
+});
+
+test('resolves undefined when nothing was posted', async () => {
+  onlineManager.setOnline(false);
+  const { result } = await renderHook(() => useScanFeedback());
+  let id: string | undefined = 'x';
+  await act(async () => {
+    id = await result.current({
+      type: 'remove_fp',
+      scanId: 's',
+      source: 'ui_list',
+    });
+  });
+  expect(id).toBeUndefined();
+});

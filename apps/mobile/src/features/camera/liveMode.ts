@@ -16,5 +16,7 @@ export type ClientFeedbackEvent = {
   originalProductId?: string;
   selectedProductId?: string;
   quantity?: number;
+  /** Server event id of the earlier feedback this `undo` reverses. */
+  targetEventId?: string;
   source: 'ui_list' | 'camera_tap' | 'voice_glm';
 };

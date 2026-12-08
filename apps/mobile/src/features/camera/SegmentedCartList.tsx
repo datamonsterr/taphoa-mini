@@ -92,8 +92,14 @@ type Props = {
   onSwap: (item: SegmentedCartItem, product: DraftProduct) => void;
   onRequestSwap?: (item: SegmentedCartItem) => void;
   onSetQty: (item: SegmentedCartItem, quantity: number) => void;
-  onRemove: (item: SegmentedCartItem) => void;
-  onFeedbackEdit?: (event: ClientFeedbackEvent) => void;
+  /** `removed` resolves the server event id of the `remove_fp` sent for this removal. */
+  onRemove: (
+    item: SegmentedCartItem,
+    removed?: Promise<string | undefined>,
+  ) => void;
+  onFeedbackEdit?: (
+    event: ClientFeedbackEvent,
+  ) => Promise<string | undefined> | void;
 };
 
 type Row =
@@ -359,9 +365,12 @@ export const SegmentedCartList = memo(function SegmentedCartList({
                   style={styles.action}
                   onPress={() => {
                     if (isSwapOpen) setOpenKey(undefined);
-                    onRemove(item);
-                    if (item.scanId && item.detectionId)
-                      emit({ type: 'remove_fp' });
+                    const removed =
+                      item.scanId && item.detectionId
+                        ? emit({ type: 'remove_fp' })
+                        : undefined;
+                    if (removed) onRemove(item, removed);
+                    else onRemove(item);
                   }}
                 >
                   <Icon icon={Trash2} size={17} color={colors.danger} />
