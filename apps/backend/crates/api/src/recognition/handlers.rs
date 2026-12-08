@@ -586,6 +586,7 @@ async fn create_scan(
         .iter()
         .map(|detection| pipeline::crop_geometry(detection, &work.image))
         .collect();
+    let scan_image = work.image.clone();
     let mut refined = if multi_checkout {
         let mut hits = search.hits.clone();
         pipeline::refine_partial_views(
@@ -656,7 +657,13 @@ async fn create_scan(
     }
     let gallery_epoch = search.catalog.epoch;
     let policy_id = search.catalog.policy_id;
-    let rated = pipeline::rate_detections(
+    let gate = multi_checkout
+        && state.system1.enabled()
+        && state
+            .system1
+            .basket_gate(embedder.model(), &work.detections, &search);
+    let system1_gallery = gate.then(|| search.catalog.gallery_acceptance.clone());
+    let mut rated = pipeline::rate_detections(
         work.detections,
         crop_geometry,
         search,
@@ -665,8 +672,29 @@ async fn create_scan(
         request.purpose,
         config,
     );
+    let (system1, mut foreground_rejected) = match system1_gallery {
+        Some(gallery) => {
+            state
+                .system1
+                .rerank_scan(
+                    super::system1::scan::ScanInputs {
+                        state: &state,
+                        pool: &pool,
+                        store: actor.store_id,
+                        model: embedder.model(),
+                        index: vector_index.as_ref(),
+                        image: scan_image,
+                        gallery: &gallery,
+                    },
+                    &mut rated,
+                )
+                .await
+        }
+        None => (state.system1.skipped(), Vec::new()),
+    };
     let (ordered, suppressed, masks) = tokio::task::spawn_blocking(move || {
-        let (mut ordered, suppressed) = pipeline::arrange_display_order(rated);
+        let (mut ordered, mut suppressed) = pipeline::arrange_display_order(rated);
+        suppressed.append(&mut foreground_rejected);
         let masks = ordered
             .iter_mut()
             .map(pipeline::RatedDetection::encode_mask)
@@ -749,6 +777,7 @@ async fn create_scan(
             timings_ms: timings_ms.clone(),
             gallery_epoch,
             policy_id,
+            system1,
         },
         &detections_persist,
         &suppressed,

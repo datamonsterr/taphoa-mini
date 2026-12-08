@@ -173,6 +173,7 @@ pub enum ProductEvent {
         purpose: ScanPurpose,
         match_class: MatchClass,
         latency_ms: u64,
+        system1: Option<crate::recognition::system1::ScanEscalation>,
     },
     SaleCompleted {
         total: i64,
@@ -268,7 +269,13 @@ impl ProductEvent {
             Self::StoreCreated => Map::new(),
             Self::MemberJoined { role, can_enroll } => json!({"role": role, "can_enroll": can_enroll}).as_object().expect("event properties are an object").clone(),
             Self::ProductEnrolled { reference_count, source } => json!({"reference_count": reference_count, "source": source}).as_object().expect("event properties are an object").clone(),
-            Self::ScanCompleted { purpose, match_class, latency_ms } => json!({"purpose": purpose, "match_class": match_class, "latency_ms": latency_ms}).as_object().expect("event properties are an object").clone(),
+            Self::ScanCompleted { purpose, match_class, latency_ms, system1 } => {
+                let mut properties = json!({"purpose": purpose, "match_class": match_class, "latency_ms": latency_ms});
+                if let Some(Value::Object(fields)) = system1.map(|report| json!(report)) {
+                    properties.as_object_mut().expect("event properties are an object").extend(fields);
+                }
+                properties.as_object().expect("event properties are an object").clone()
+            },
             Self::SaleCompleted { total, line_count, payment_method, has_credit, manual_lines, voice_lines } => json!({"total": total, "line_count": line_count, "payment_method": payment_method, "has_credit": has_credit, "manual_lines": manual_lines, "voice_lines": voice_lines}).as_object().expect("event properties are an object").clone(),
             Self::SaleVoided { same_day } => json!({"same_day": same_day}).as_object().expect("event properties are an object").clone(),
             Self::ReceiptScanned { line_count, matched_lines, latency_ms } => json!({"line_count": line_count, "matched_lines": matched_lines, "latency_ms": latency_ms}).as_object().expect("event properties are an object").clone(),
@@ -385,6 +392,7 @@ mod tests {
                     purpose: ScanPurpose::Checkout,
                     match_class: MatchClass::Matched,
                     latency_ms: 123,
+                    system1: None,
                 },
                 &["purpose", "match_class", "latency_ms"],
             ),

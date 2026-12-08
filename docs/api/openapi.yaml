@@ -589,8 +589,9 @@ paths:
       description: |
         Stores the photo, segments it (SAM in phase 1, YOLO in phase 2), embeds each crop
         and searches the store's product embeddings. Every detection returns up to
-        `top_k` candidates. **Nothing is added to a cart or sale by this call**; the phone
-        shows editable lines and the seller confirms.
+        `top_k` vision candidates. An escalated checkout can prepend one additional
+        candidate. **Nothing is added to a cart or sale by this call**; the phone shows
+        editable lines and the seller confirms.
 
         - `mode=multi`: whole counter, many detections (S8).
         - `mode=single`: one item; the largest central segment (or the whole image) is used (S1).
@@ -3196,12 +3197,12 @@ components:
           type: string
           enum: [matched, ambiguous, unknown]
           description: |
-            `matched`: top similarity ≥ match threshold and clear margin over the runner-up.
-            `ambiguous`: above the floor but close to another product (look-alike variants).
+            `matched`: vision cleared the match threshold and margin, or System-1 selected a product.
+            `ambiguous`: above the floor but close to another product (look-alike variants) or a suggest-only selection.
             `unknown`: below the floor; phone shows "Không tìm thấy".
         candidates:
           type: array
-          maxItems: 5
+          maxItems: 6
           items: { $ref: '#/components/schemas/Candidate' }
     Candidate:
       type: object

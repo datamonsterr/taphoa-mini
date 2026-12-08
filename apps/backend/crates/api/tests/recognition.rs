@@ -2099,7 +2099,144 @@ async fn scan_completed_event_has_the_standard_envelope() {
     assert_eq!(payload["data"]["mode"], "multi");
     assert_eq!(payload["data"]["purpose"], "checkout");
     assert_eq!(payload["data"]["model"], "colour@1");
+    assert_eq!(payload["data"]["escalated"], false);
+    assert_eq!(payload["data"]["api_provider"], "off");
+    assert_eq!(payload["data"]["estimated_cost_usd"], 0.0);
     sqlx::query("DELETE FROM stores WHERE id = $1")
+        .bind(store_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "real services required; DATABASE_URL, REDIS_URL and all AWS_* storage variables"]
+async fn scan_system1_applies_choice_and_falls_back_on_timeout_or_http_500() {
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        time::Duration,
+    };
+    use taphoa_api::recognition::system1::{System1, TypesafeJev};
+
+    let (app, mut state, index) = build_state(scan_segments())
+        .await
+        .expect("local scan services");
+    let pool = state.postgres.clone().unwrap();
+    let (store_id, member_id, token) = create_store(&app).await;
+    let (red, blue) = seed_products(&pool, store_id, member_id, &index).await;
+    let photo = draw_photo();
+    let (status, baseline, _) = post_scan(&app, &token, Some(&photo), &[]).await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let mock = Router::new().route(
+        "/{mode}",
+        axum::routing::post(
+            move |axum::extract::Path(mode): axum::extract::Path<String>,
+                  axum::Json(body): axum::Json<Value>| {
+                let counter = counter.clone();
+                async move {
+                    use axum::response::IntoResponse;
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    if mode == "timeout" {
+                        std::future::pending::<()>().await;
+                    }
+                    if mode == "error" {
+                        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                    }
+                    let items = body["state"]["items"].as_object().unwrap();
+                    assert!(items.len() > 1, "one call includes the basket");
+                    let mut answers = serde_json::Map::new();
+                    for item in items.keys() {
+                        let index = item.strip_prefix("item_").unwrap();
+                        answers.insert(
+                            format!("fg_{index}"),
+                            json!({"noul": if index == "1" { 0.0 } else { 1.0 }}),
+                        );
+                        let question = format!("sku_{index}");
+                        if let Some(criteria) = body["questions"][&question]["criteria"].as_object()
+                        {
+                            let choice = if index == "0" && criteria.contains_key("p1") {
+                                "p1"
+                            } else {
+                                "p0"
+                            };
+                            answers.insert(question, json!({"choice":choice}));
+                        }
+                    }
+                    axum::Json(json!({"model":"jev-1.14.0","answers":answers})).into_response()
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+    let fingerprint = |scan: &Value| {
+        scan["detections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| json!([d["bbox"], d["match"], d["candidates"]]))
+            .collect::<Vec<_>>()
+    };
+    for (route, reason) in [
+        ("ok", Value::Null),
+        ("timeout", json!("timeout")),
+        ("error", json!("provider_error")),
+    ] {
+        state.system1 = System1::new(
+            Arc::new(
+                TypesafeJev::new(
+                    &format!("http://{address}/{route}"),
+                    "mock-key",
+                    "jev-1.14.0",
+                )
+                .unwrap(),
+            ),
+            0.72,
+            Duration::from_secs(3),
+            10,
+            0.001,
+        );
+        let app = router(state.clone());
+        let (status, body, _) = post_scan(&app, &token, Some(&photo), &[]).await;
+        assert_eq!(status, StatusCode::CREATED, "{route}: {body}");
+        let scan_id = body["id"].as_str().unwrap();
+        let (status, loaded) = get_scan(&app, &token, scan_id).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(fingerprint(&body), fingerprint(&loaded));
+        if reason.is_null() {
+            let detection = &body["detections"][0];
+            assert_eq!(detection["match"], "matched");
+            assert_eq!(detection["candidates"][0]["product_id"], blue.to_string());
+            assert_eq!(detection["candidates"][1]["product_id"], red.to_string());
+            assert!(
+                body["detections"].as_array().unwrap().len()
+                    < baseline["detections"].as_array().unwrap().len()
+            );
+        } else {
+            assert_eq!(fingerprint(&body), fingerprint(&baseline), "{route}");
+        }
+        let event: Value = sqlx::query_scalar(
+            "SELECT payload->'data' FROM outbox_events WHERE store_id=$1
+             AND type='scan.completed' AND payload->'data'->>'scan_id'=$2",
+        )
+        .bind(store_id)
+        .bind(scan_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(event["escalated"], true, "{route}: {event}");
+        assert_eq!(event["api_provider"], "typesafe");
+        assert_eq!(event["estimated_cost_usd"], 0.001);
+        assert!(event["api_latency_ms"].is_u64());
+        assert_eq!(event["fallback_reason"], reason);
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    sqlx::query("DELETE FROM stores WHERE id=$1")
         .bind(store_id)
         .execute(&pool)
         .await
