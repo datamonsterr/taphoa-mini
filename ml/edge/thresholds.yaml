@@ -1,0 +1,14 @@
+schema_version: 1
+# Provisional on the Gallery v2 CI subset until the production models land.
+ci:
+  end_to_end_f1: { min: 0.65 }
+  top1: { min: 0.80 }
+  top5: { min: 0.90 }
+# Gallery v3 on the locked R1 val_dev split.
+internal:
+  end_to_end_f1: { min: 0.80 }
+  top1: { min: 0.91 }
+  top5: { min: 0.97 }
+common:
+  basket_p95_ms: { max: 1200 }
+  model_bytes: { max: 600000000 }

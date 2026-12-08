@@ -13,6 +13,9 @@ fn parses_card_and_rejects_substituted_artifact() {
     let dir = fixture();
     let card = ModelCard::load(&dir.join("edge-models.json"), &dir).unwrap();
     assert_eq!(card.detector.model.id, "fixture-detector@1");
+    assert_eq!(card.detector.model.input_side, 8);
+    assert_eq!(card.detector.model.fill(), [114; 3]);
+    assert_eq!(card.embedder.model.fill(), [128; 3]);
     assert_eq!(card.embedder.output_dim, 1152);
     card.detector.model.verify().unwrap();
     card.embedder.model.verify().unwrap();
@@ -26,6 +29,37 @@ fn parses_card_and_rejects_substituted_artifact() {
             .to_string()
             .contains("SHA-256 mismatch")
     );
+}
+
+#[test]
+fn parser_rejects_invalid_shared_model_card_fields() {
+    let dir = fixture();
+    let valid: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("edge-models.json")).unwrap()).unwrap();
+    for (role, key, value) in [
+        ("detector", "sha256", serde_json::json!("not-a-digest")),
+        ("detector", "output_layout", serde_json::json!("raw_xywh")),
+        ("detector", "conf", serde_json::json!(1.1)),
+        ("detector", "max_detections", serde_json::json!(65)),
+        ("embedder", "output_dim", serde_json::json!(16001)),
+        ("embedder", "id", valid["detector"]["id"].clone()),
+        ("embedder", "std", serde_json::json!([1, 1, 0])),
+        ("embedder", "letterbox_fill", serde_json::json!([0, 256, 0])),
+    ] {
+        let mut card = valid.clone();
+        card[role][key] = value;
+        assert!(
+            ModelCard::parse(&serde_json::to_vec(&card).unwrap(), &dir).is_err(),
+            "accepted invalid {role}.{key}"
+        );
+    }
+    let mut default_side = valid;
+    default_side["detector"]
+        .as_object_mut()
+        .unwrap()
+        .remove("input_side");
+    let card = ModelCard::parse(&serde_json::to_vec(&default_side).unwrap(), &dir).unwrap();
+    assert_eq!(card.detector.model.input_side, 640);
 }
 
 #[test]
