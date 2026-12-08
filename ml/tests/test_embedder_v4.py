@@ -286,6 +286,7 @@ def test_gallery_bank_refresh_uses_live_weights_and_momentum(tmp_path):
 def test_query_effects_preserves_hue_channel_ratios():
     import random
 
+    pytest.importorskip("torch")
     from ml.autoresearch.embedder_v4 import query_effects
 
     class LightingOnlyRng(random.Random):
