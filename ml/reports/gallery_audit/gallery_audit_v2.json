@@ -1,0 +1,2242 @@
+[
+  {
+    "sku_id": "ao-mua-tien-loi-dung-1-lan",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/ao-mua-tien-loi-dung-1-lan/01_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "bat-lua-gas-thong-nhat",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/bat-lua-gas-thong-nhat/00_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "bia-333-can-330ml",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/bia-333-can-330ml/00_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "bia-333-can-330ml",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/bia-333-can-330ml/01_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "bia-tiger-can-330ml",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/bia-tiger-can-330ml/00.png",
+    "verdict": "correct",
+    "note": "Tiger beer can, front label"
+  },
+  {
+    "sku_id": "bia-tiger-can-330ml",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/bia-tiger-can-330ml/01.png",
+    "verdict": "correct",
+    "note": "Tiger beer can, reverse label"
+  },
+  {
+    "sku_id": "bia-tiger-can-330ml",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/bia-tiger-can-330ml/02.png",
+    "verdict": "wrong_variant",
+    "note": "Tiger Zero can, sugar-free variant"
+  },
+  {
+    "sku_id": "bia-tiger-can-330ml",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/bia-tiger-can-330ml/03.png",
+    "verdict": "wrong_variant",
+    "note": "Tiger Zero can, sugar-free variant"
+  },
+  {
+    "sku_id": "bot-giat-aba-400g",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/bot-giat-aba-400g/00_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "bot-giat-aba-400g",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/bot-giat-aba-400g/01_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "c2-tra-xanh-chanh-pet-360ml",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/c2-tra-xanh-chanh-pet-360ml/00.png",
+    "verdict": "correct",
+    "note": "C2 lemon green tea bottle"
+  },
+  {
+    "sku_id": "c2-tra-xanh-dao-pet-360ml",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/c2-tra-xanh-dao-pet-360ml/00_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "c2-tra-xanh-dao-pet-360ml",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/c2-tra-xanh-dao-pet-360ml/01_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "ca-moi-3-co-gai-155g",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/ca-moi-3-co-gai-155g/00_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "ca-moi-3-co-gai-155g",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/ca-moi-3-co-gai-155g/01_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "chinsu-nuoc-mam-ca-hoi-500ml",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/chinsu-nuoc-mam-ca-hoi-500ml/00.png",
+    "verdict": "wrong_variant",
+    "note": "Chin-Su chili sauce, not salmon fish sauce"
+  },
+  {
+    "sku_id": "chinsu-nuoc-mam-ca-hoi-500ml",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/chinsu-nuoc-mam-ca-hoi-500ml/01.png",
+    "verdict": "wrong_variant",
+    "note": "Chin-Su chili sauce, not salmon fish sauce"
+  },
+  {
+    "sku_id": "chinsu-nuoc-mam-ca-hoi-500ml",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/chinsu-nuoc-mam-ca-hoi-500ml/02.png",
+    "verdict": "wrong_variant",
+    "note": "Chin-Su soy sauce, not fish sauce"
+  },
+  {
+    "sku_id": "chinsu-nuoc-mam-ca-hoi-500ml",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/chinsu-nuoc-mam-ca-hoi-500ml/03.png",
+    "verdict": "wrong_product",
+    "note": "Tam Thai Tu soy sauce, different brand/product"
+  },
+  {
+    "sku_id": "chinsu-tuong-ca-250g",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/chinsu-tuong-ca-250g/00_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "chinsu-tuong-ot-250g",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/chinsu-tuong-ot-250g/00.png",
+    "verdict": "correct",
+    "note": "Chin-Su chili sauce bottle"
+  },
+  {
+    "sku_id": "chinsu-tuong-ot-250g",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/chinsu-tuong-ot-250g/01.png",
+    "verdict": "correct",
+    "note": "Chin-Su chili sauce bottle"
+  },
+  {
+    "sku_id": "chinsu-tuong-ot-250g",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/chinsu-tuong-ot-250g/02.png",
+    "verdict": "correct",
+    "note": "Chin-Su chili sauce bottle"
+  },
+  {
+    "sku_id": "chinsu-tuong-ot-250g",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/chinsu-tuong-ot-250g/03.png",
+    "verdict": "wrong_variant",
+    "note": "Chin-Su chili bottle fragment; same sauce, incomplete pack"
+  },
+  {
+    "sku_id": "cholimex-tuong-ot-270g",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/cholimex-tuong-ot-270g/00.png",
+    "verdict": "correct",
+    "note": "Cholimex chili sauce bottle"
+  },
+  {
+    "sku_id": "cholimex-tuong-ot-270g",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/cholimex-tuong-ot-270g/01.png",
+    "verdict": "wrong_product",
+    "note": "Mont Asie soup/seasoning, different brand"
+  },
+  {
+    "sku_id": "cholimex-tuong-ot-270g",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/cholimex-tuong-ot-270g/02.png",
+    "verdict": "wrong_variant",
+    "note": "Cholimex sauce bottle, variant unclear"
+  },
+  {
+    "sku_id": "cholimex-tuong-ot-270g",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/cholimex-tuong-ot-270g/03.png",
+    "verdict": "wrong_variant",
+    "note": "Cholimex sauce bottle, not the listed chili variant"
+  },
+  {
+    "sku_id": "coca-cola-can-320ml",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/coca-cola-can-320ml/00.png",
+    "verdict": "wrong_variant",
+    "note": "Coca-Cola Zero can"
+  },
+  {
+    "sku_id": "coca-cola-can-320ml",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/coca-cola-can-320ml/01.png",
+    "verdict": "correct",
+    "note": "Coca-Cola Original can"
+  },
+  {
+    "sku_id": "coca-cola-can-320ml",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/coca-cola-can-320ml/02.png",
+    "verdict": "wrong_product",
+    "note": "Thums Up cola can, different brand"
+  },
+  {
+    "sku_id": "coca-cola-can-320ml",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/coca-cola-can-320ml/03.png",
+    "verdict": "correct",
+    "note": "Coca-Cola Original can"
+  },
+  {
+    "sku_id": "coca-cola-zero-can-320ml",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/coca-cola-zero-can-320ml/00.png",
+    "verdict": "correct",
+    "note": "Coca-Cola Zero can"
+  },
+  {
+    "sku_id": "coca-cola-zero-can-320ml",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/coca-cola-zero-can-320ml/01.png",
+    "verdict": "correct",
+    "note": "Coca-Cola Zero can"
+  },
+  {
+    "sku_id": "coca-cola-zero-can-320ml",
+    "split": "seen",
+    "source": "wikimedia_commons",
+    "path": "cutouts/coca-cola-zero-can-320ml/02.png",
+    "verdict": "correct",
+    "note": "Coca-Cola Zero cans"
+  },
+  {
+    "sku_id": "coca-cola-zero-can-320ml",
+    "split": "seen",
+    "source": "wikimedia_commons",
+    "path": "cutouts/coca-cola-zero-can-320ml/03.png",
+    "verdict": "wrong_variant",
+    "note": "Coca-Cola Zero Lemon can, lemon variant"
+  },
+  {
+    "sku_id": "compact-pet-330ml",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/compact-pet-330ml/00_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "compact-pet-330ml",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/compact-pet-330ml/01_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "cung-dinh-suon-ham-ngu-qua-80g",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/cung-dinh-suon-ham-ngu-qua-80g/00.png",
+    "verdict": "wrong_variant",
+    "note": "Cung Dinh beef stew noodles, wrong flavor"
+  },
+  {
+    "sku_id": "cung-dinh-suon-ham-ngu-qua-80g",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/cung-dinh-suon-ham-ngu-qua-80g/01.png",
+    "verdict": "wrong_product",
+    "note": "Koo spaghetti, different product"
+  },
+  {
+    "sku_id": "cung-dinh-suon-ham-ngu-qua-80g",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/cung-dinh-suon-ham-ngu-qua-80g/02.png",
+    "verdict": "wrong_variant",
+    "note": "Instant noodles, not pork stew variant"
+  },
+  {
+    "sku_id": "cung-dinh-suon-ham-ngu-qua-80g",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/cung-dinh-suon-ham-ngu-qua-80g/03.png",
+    "verdict": "wrong_variant",
+    "note": "Instant noodles, different brand/flavor"
+  },
+  {
+    "sku_id": "dau-gio-xanh-thien-thao-12ml",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/dau-gio-xanh-thien-thao-12ml/00_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "dau-goi-clear-bac-ha-goi-6g",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/dau-goi-clear-bac-ha-goi-6g/00.png",
+    "verdict": "wrong_variant",
+    "note": "Clear Men shampoo, different variant/pack"
+  },
+  {
+    "sku_id": "dau-goi-clear-bac-ha-goi-6g",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/dau-goi-clear-bac-ha-goi-6g/01.png",
+    "verdict": "wrong_variant",
+    "note": "Clear Men shampoo promo pack, not mint sachet"
+  },
+  {
+    "sku_id": "dau-goi-clear-bac-ha-goi-6g",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/dau-goi-clear-bac-ha-goi-6g/02.png",
+    "verdict": "wrong_variant",
+    "note": "Clear Men shampoo, different variant"
+  },
+  {
+    "sku_id": "dau-goi-clear-bac-ha-goi-6g",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/dau-goi-clear-bac-ha-goi-6g/03.png",
+    "verdict": "wrong_product",
+    "note": "2-in-1 shampoo/conditioner, different product"
+  },
+  {
+    "sku_id": "dau-goi-sunsilk-mem-muot-goi-6g",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/dau-goi-sunsilk-mem-muot-goi-6g/00.png",
+    "verdict": "wrong_variant",
+    "note": "Sunsilk blue shampoo, different variant"
+  },
+  {
+    "sku_id": "dau-goi-sunsilk-mem-muot-goi-6g",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/dau-goi-sunsilk-mem-muot-goi-6g/01.png",
+    "verdict": "correct",
+    "note": "Sunsilk green shampoo, smooth variant"
+  },
+  {
+    "sku_id": "dau-goi-sunsilk-mem-muot-goi-6g",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/dau-goi-sunsilk-mem-muot-goi-6g/02.png",
+    "verdict": "wrong_variant",
+    "note": "Sunsilk Hijab shampoo, different variant"
+  },
+  {
+    "sku_id": "dau-goi-sunsilk-mem-muot-goi-6g",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/dau-goi-sunsilk-mem-muot-goi-6g/03.png",
+    "verdict": "wrong_variant",
+    "note": "Sunsilk product cutout, variant/pack differs"
+  },
+  {
+    "sku_id": "dau-goi-xmen-for-boss-goi-6g",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/dau-goi-xmen-for-boss-goi-6g/00_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "dau-goi-xmen-for-boss-goi-6g",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/dau-goi-xmen-for-boss-goi-6g/01_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "doublemint-gum-5-thanh",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/doublemint-gum-5-thanh/00.png",
+    "verdict": "wrong_variant",
+    "note": "M&M’s peanut candy, not Doublemint gum"
+  },
+  {
+    "sku_id": "doublemint-gum-5-thanh",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/doublemint-gum-5-thanh/01.png",
+    "verdict": "wrong_product",
+    "note": "M&M’s candy, different brand/product"
+  },
+  {
+    "sku_id": "doublemint-gum-5-thanh",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/doublemint-gum-5-thanh/02.png",
+    "verdict": "wrong_product",
+    "note": "Freedent gum, different brand"
+  },
+  {
+    "sku_id": "doublemint-gum-5-thanh",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/doublemint-gum-5-thanh/03.png",
+    "verdict": "wrong_product",
+    "note": "Twix chocolate, different product"
+  },
+  {
+    "sku_id": "duong-tinh-luyen-bien-hoa-1kg",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/duong-tinh-luyen-bien-hoa-1kg/00_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "duong-tinh-luyen-bien-hoa-1kg",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/duong-tinh-luyen-bien-hoa-1kg/01_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "fanta-orange-can-320ml",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/fanta-orange-can-320ml/00.png",
+    "verdict": "wrong_variant",
+    "note": "Fanta grape flavor"
+  },
+  {
+    "sku_id": "fanta-orange-can-320ml",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/fanta-orange-can-320ml/01.png",
+    "verdict": "wrong_variant",
+    "note": "Fanta orange bottle, not can"
+  },
+  {
+    "sku_id": "fanta-orange-can-320ml",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/fanta-orange-can-320ml/02.png",
+    "verdict": "wrong_variant",
+    "note": "Fanta orange bottle, not can"
+  },
+  {
+    "sku_id": "fanta-orange-can-320ml",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/fanta-orange-can-320ml/03.png",
+    "verdict": "correct",
+    "note": "Fanta orange can/package"
+  },
+  {
+    "sku_id": "gau-do-tom-chua-cay-63g",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/gau-do-tom-chua-cay-63g/00_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "gau-do-tom-chua-cay-63g",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/gau-do-tom-chua-cay-63g/01_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "hao-hao-handy-ly-67g",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/hao-hao-handy-ly-67g/00_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "hao-hao-sa-te-hanh-tim-75g",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/hao-hao-sa-te-hanh-tim-75g/00.png",
+    "verdict": "wrong_variant",
+    "note": "Hao Hao sour shrimp noodles, different flavor"
+  },
+  {
+    "sku_id": "hao-hao-sa-te-hanh-tim-75g",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/hao-hao-sa-te-hanh-tim-75g/01.png",
+    "verdict": "wrong_variant",
+    "note": "Hao Hao instant noodles, flavor differs"
+  },
+  {
+    "sku_id": "hao-hao-sa-te-hanh-tim-75g",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/hao-hao-sa-te-hanh-tim-75g/02.png",
+    "verdict": "not_a_product",
+    "note": "Vinh Hao water logo/package fragment"
+  },
+  {
+    "sku_id": "hao-hao-sa-te-hanh-tim-75g",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/hao-hao-sa-te-hanh-tim-75g/03.png",
+    "verdict": "not_a_product",
+    "note": "Barcode fragment only"
+  },
+  {
+    "sku_id": "hao-hao-suon-heo-toi-phi-74g",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/hao-hao-suon-heo-toi-phi-74g/00.png",
+    "verdict": "wrong_product",
+    "note": "Pork sausage, not instant noodles"
+  },
+  {
+    "sku_id": "hao-hao-suon-heo-toi-phi-74g",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/hao-hao-suon-heo-toi-phi-74g/01.png",
+    "verdict": "wrong_product",
+    "note": "Lemon soda bottle, not noodles"
+  },
+  {
+    "sku_id": "hao-hao-tom-chua-cay-75g",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/hao-hao-tom-chua-cay-75g/00.png",
+    "verdict": "correct",
+    "note": "Hao Hao sour shrimp noodles pack"
+  },
+  {
+    "sku_id": "hao-hao-tom-chua-cay-75g",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/hao-hao-tom-chua-cay-75g/01.png",
+    "verdict": "correct",
+    "note": "Hao Hao sour shrimp noodles pack"
+  },
+  {
+    "sku_id": "hat-huong-duong-chacheer-130g",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/hat-huong-duong-chacheer-130g/00_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "hat-huong-duong-chacheer-130g",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/hat-huong-duong-chacheer-130g/01_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "hu-tieu-nhip-song-nam-vang-70g",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/hu-tieu-nhip-song-nam-vang-70g/00_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "kem-danh-rang-colgate-maxfresh-180g",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/kem-danh-rang-colgate-maxfresh-180g/00.png",
+    "verdict": "wrong_variant",
+    "note": "Colgate Advanced White toothpaste, not MaxFresh"
+  },
+  {
+    "sku_id": "kem-danh-rang-colgate-maxfresh-180g",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/kem-danh-rang-colgate-maxfresh-180g/01.png",
+    "verdict": "wrong_variant",
+    "note": "Colgate toothpaste, different variant"
+  },
+  {
+    "sku_id": "kem-danh-rang-colgate-maxfresh-180g",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/kem-danh-rang-colgate-maxfresh-180g/02.png",
+    "verdict": "wrong_variant",
+    "note": "Colgate Maximum Cavity Protection, different variant"
+  },
+  {
+    "sku_id": "kem-danh-rang-colgate-maxfresh-180g",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/kem-danh-rang-colgate-maxfresh-180g/03.png",
+    "verdict": "wrong_variant",
+    "note": "Colgate Maximum Cavity Protection, different variant"
+  },
+  {
+    "sku_id": "kem-danh-rang-ps-123-180g",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/kem-danh-rang-ps-123-180g/00_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "kem-danh-rang-ps-123-180g",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/kem-danh-rang-ps-123-180g/01_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "keo-alpenliebe-caramel-thoi",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/keo-alpenliebe-caramel-thoi/00.png",
+    "verdict": "wrong_variant",
+    "note": "Alpenliebe espresso caramel, different flavor"
+  },
+  {
+    "sku_id": "keo-alpenliebe-caramel-thoi",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/keo-alpenliebe-caramel-thoi/01.png",
+    "verdict": "wrong_variant",
+    "note": "Alpenliebe lollipop, different candy type"
+  },
+  {
+    "sku_id": "keo-alpenliebe-caramel-thoi",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/keo-alpenliebe-caramel-thoi/02.png",
+    "verdict": "correct",
+    "note": "Alpenliebe caramel chew pack"
+  },
+  {
+    "sku_id": "keo-alpenliebe-caramel-thoi",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/keo-alpenliebe-caramel-thoi/03.png",
+    "verdict": "correct",
+    "note": "Alpenliebe caramel chew"
+  },
+  {
+    "sku_id": "keo-mentos-bac-ha-37g",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/keo-mentos-bac-ha-37g/00.png",
+    "verdict": "wrong_variant",
+    "note": "Mentos Pure Fresh gum tub, different product form"
+  },
+  {
+    "sku_id": "keo-mentos-bac-ha-37g",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/keo-mentos-bac-ha-37g/01.png",
+    "verdict": "wrong_variant",
+    "note": "Mentos gum container, different pack"
+  },
+  {
+    "sku_id": "keo-mentos-bac-ha-37g",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/keo-mentos-bac-ha-37g/02.png",
+    "verdict": "wrong_variant",
+    "note": "Mentos multi-pack, different form/pack"
+  },
+  {
+    "sku_id": "keo-mentos-bac-ha-37g",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/keo-mentos-bac-ha-37g/03.png",
+    "verdict": "wrong_variant",
+    "note": "Mentos Pure Fresh gum, not mint candy 37g"
+  },
+  {
+    "sku_id": "keo-mut-chupa-chups",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/keo-mut-chupa-chups/00.png",
+    "verdict": "not_a_product",
+    "note": "Unbranded candy close-up, no package"
+  },
+  {
+    "sku_id": "keo-mut-chupa-chups",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/keo-mut-chupa-chups/01.png",
+    "verdict": "not_a_product",
+    "note": "Chupa Chups logo only"
+  },
+  {
+    "sku_id": "keo-mut-chupa-chups",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/keo-mut-chupa-chups/02.png",
+    "verdict": "not_a_product",
+    "note": "Chupa Chups logo fragment only"
+  },
+  {
+    "sku_id": "keo-mut-chupa-chups",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/keo-mut-chupa-chups/03.png",
+    "verdict": "wrong_variant",
+    "note": "Chupa Chups assorted bag, not single lollipop"
+  },
+  {
+    "sku_id": "khan-giay-pulppy-hop",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/khan-giay-pulppy-hop/00_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "khan-giay-pulppy-hop",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/khan-giay-pulppy-hop/01_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "khau-trang-y-te-4-lop-goi-10",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/khau-trang-y-te-4-lop-goi-10/00_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "khau-trang-y-te-4-lop-goi-10",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/khau-trang-y-te-4-lop-goi-10/01_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "kokomi-tom-chua-cay-65g",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/kokomi-tom-chua-cay-65g/00_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "kokomi-tom-chua-cay-65g",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/kokomi-tom-chua-cay-65g/01_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "lavie-water-pet-500ml",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/lavie-water-pet-500ml/00_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "lavie-water-pet-500ml",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/lavie-water-pet-500ml/01_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "maggi-nuoc-tuong-300ml",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/maggi-nuoc-tuong-300ml/00_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "milo-uong-lien-180ml",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/milo-uong-lien-180ml/00.png",
+    "verdict": "not_a_product",
+    "note": "Milo logo artwork only"
+  },
+  {
+    "sku_id": "milo-uong-lien-180ml",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/milo-uong-lien-180ml/01.png",
+    "verdict": "wrong_variant",
+    "note": "Milo powder pouch, not ready-to-drink carton"
+  },
+  {
+    "sku_id": "mirinda-orange-can-320ml",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/mirinda-orange-can-320ml/00.png",
+    "verdict": "wrong_variant",
+    "note": "Mirinda green apple/lime variant"
+  },
+  {
+    "sku_id": "mirinda-orange-can-320ml",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/mirinda-orange-can-320ml/01.png",
+    "verdict": "correct",
+    "note": "Mirinda orange can"
+  },
+  {
+    "sku_id": "mirinda-orange-can-320ml",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/mirinda-orange-can-320ml/02.png",
+    "verdict": "wrong_variant",
+    "note": "Mirinda orange bottle, not can"
+  },
+  {
+    "sku_id": "mirinda-orange-can-320ml",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/mirinda-orange-can-320ml/03.png",
+    "verdict": "wrong_variant",
+    "note": "Orange soda image, no clear matching can"
+  },
+  {
+    "sku_id": "modern-lau-thai-tom-ly-65g",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/modern-lau-thai-tom-ly-65g/00.png",
+    "verdict": "wrong_product",
+    "note": "Modern Baker bread bag"
+  },
+  {
+    "sku_id": "modern-lau-thai-tom-ly-65g",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/modern-lau-thai-tom-ly-65g/01.png",
+    "verdict": "wrong_product",
+    "note": "Modern Baker bread loaf"
+  },
+  {
+    "sku_id": "modern-lau-thai-tom-ly-65g",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/modern-lau-thai-tom-ly-65g/02.png",
+    "verdict": "wrong_product",
+    "note": "Sandwich bread package"
+  },
+  {
+    "sku_id": "modern-lau-thai-tom-ly-65g",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/modern-lau-thai-tom-ly-65g/03.png",
+    "verdict": "wrong_product",
+    "note": "Bread slice, not instant noodle cup"
+  },
+  {
+    "sku_id": "muoi-iot-bac-lieu-500g",
+    "split": "seen",
+    "source": "wikimedia_commons",
+    "path": "cutouts/muoi-iot-bac-lieu-500g/00.png",
+    "verdict": "not_a_product",
+    "note": "Outdoor monument scene"
+  },
+  {
+    "sku_id": "muoi-iot-bac-lieu-500g",
+    "split": "seen",
+    "source": "wikimedia_commons",
+    "path": "cutouts/muoi-iot-bac-lieu-500g/01.png",
+    "verdict": "not_a_product",
+    "note": "Outdoor festival display/scene"
+  },
+  {
+    "sku_id": "nam-ngu-de-nhi-900ml",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/nam-ngu-de-nhi-900ml/00_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "nam-ngu-de-nhi-900ml",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/nam-ngu-de-nhi-900ml/01_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "nam-ngu-nuoc-mam-750ml",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/nam-ngu-nuoc-mam-750ml/00_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "neptune-light-dau-an-1l",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/neptune-light-dau-an-1l/00.png",
+    "verdict": "wrong_product",
+    "note": "Potato chips, unrelated food"
+  },
+  {
+    "sku_id": "neptune-light-dau-an-1l",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/neptune-light-dau-an-1l/01.png",
+    "verdict": "not_a_product",
+    "note": "Prepared potato dish photo"
+  },
+  {
+    "sku_id": "neptune-light-dau-an-1l",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/neptune-light-dau-an-1l/02.png",
+    "verdict": "wrong_product",
+    "note": "Canned sardines, unrelated product"
+  },
+  {
+    "sku_id": "neptune-light-dau-an-1l",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/neptune-light-dau-an-1l/03.png",
+    "verdict": "not_a_product",
+    "note": "Prepared salad photo"
+  },
+  {
+    "sku_id": "ngoi-sao-phuong-nam-sua-dac-380g",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/ngoi-sao-phuong-nam-sua-dac-380g/00_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "ngoi-sao-phuong-nam-sua-dac-380g",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/ngoi-sao-phuong-nam-sua-dac-380g/01_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "nhang-muoi-jumbo-vape-hop",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/nhang-muoi-jumbo-vape-hop/01_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "number-1-pet-330ml",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/number-1-pet-330ml/00.png",
+    "verdict": "wrong_product",
+    "note": "TH true water bottle"
+  },
+  {
+    "sku_id": "number-1-pet-330ml",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/number-1-pet-330ml/01.png",
+    "verdict": "wrong_product",
+    "note": "Yellow energy drink multipack, different brand"
+  },
+  {
+    "sku_id": "number-1-pet-330ml",
+    "split": "seen",
+    "source": "wikimedia_commons",
+    "path": "cutouts/number-1-pet-330ml/02.png",
+    "verdict": "correct",
+    "note": "Number 1 energy drink bottle"
+  },
+  {
+    "sku_id": "number-1-pet-330ml",
+    "split": "seen",
+    "source": "wikimedia_commons",
+    "path": "cutouts/number-1-pet-330ml/03.png",
+    "verdict": "correct",
+    "note": "Number 1 energy drink bottle"
+  },
+  {
+    "sku_id": "nuoc-rua-chen-sunlight-chanh-750g",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/nuoc-rua-chen-sunlight-chanh-750g/01_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "oishi-bap-ngot-40g",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/oishi-bap-ngot-40g/00.png",
+    "verdict": "wrong_product",
+    "note": "Oishi green tea, not snack"
+  },
+  {
+    "sku_id": "oishi-bap-ngot-40g",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/oishi-bap-ngot-40g/01.png",
+    "verdict": "wrong_variant",
+    "note": "Oishi potato snack, wrong flavor"
+  },
+  {
+    "sku_id": "oishi-bap-ngot-40g",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/oishi-bap-ngot-40g/02.png",
+    "verdict": "wrong_variant",
+    "note": "Oishi seaweed snack, wrong flavor"
+  },
+  {
+    "sku_id": "oishi-bap-ngot-40g",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/oishi-bap-ngot-40g/03.png",
+    "verdict": "wrong_variant",
+    "note": "Oishi bread corn snack, product differs from sweet corn bag"
+  },
+  {
+    "sku_id": "oishi-tom-cay-40g",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/oishi-tom-cay-40g/00.png",
+    "verdict": "wrong_product",
+    "note": "Chocolate snack, unrelated product"
+  },
+  {
+    "sku_id": "oishi-tom-cay-40g",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/oishi-tom-cay-40g/01.png",
+    "verdict": "correct",
+    "note": "Oishi spicy shrimp snack bag"
+  },
+  {
+    "sku_id": "oishi-tom-cay-40g",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/oishi-tom-cay-40g/02.png",
+    "verdict": "wrong_variant",
+    "note": "Oishi tomato snack, different flavor"
+  },
+  {
+    "sku_id": "oishi-tom-cay-40g",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/oishi-tom-cay-40g/03.png",
+    "verdict": "not_a_product",
+    "note": "Oishi logo artwork only"
+  },
+  {
+    "sku_id": "omachi-tom-chua-cay-80g",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/omachi-tom-chua-cay-80g/00.png",
+    "verdict": "wrong_product",
+    "note": "Omachi spaghetti, different product"
+  },
+  {
+    "sku_id": "omachi-tom-chua-cay-80g",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/omachi-tom-chua-cay-80g/01.png",
+    "verdict": "wrong_variant",
+    "note": "Omachi shrimp noodle pack, flavor differs"
+  },
+  {
+    "sku_id": "omachi-tom-chua-cay-80g",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/omachi-tom-chua-cay-80g/02.png",
+    "verdict": "wrong_variant",
+    "note": "Omachi noodle pack, flavor differs"
+  },
+  {
+    "sku_id": "omachi-tom-chua-cay-80g",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/omachi-tom-chua-cay-80g/03.png",
+    "verdict": "wrong_variant",
+    "note": "Omachi pork stew cup noodles, flavor differs"
+  },
+  {
+    "sku_id": "omachi-xot-bo-ham-80g",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/omachi-xot-bo-ham-80g/00.png",
+    "verdict": "not_a_product",
+    "note": "Prepared noodle bowl photo"
+  },
+  {
+    "sku_id": "omachi-xot-bo-ham-80g",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/omachi-xot-bo-ham-80g/01.png",
+    "verdict": "wrong_variant",
+    "note": "Omachi noodle package, flavor unclear/differs"
+  },
+  {
+    "sku_id": "omachi-xot-bo-ham-80g",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/omachi-xot-bo-ham-80g/02.png",
+    "verdict": "not_a_product",
+    "note": "Prepared noodle bowl photo"
+  },
+  {
+    "sku_id": "omachi-xot-bo-ham-80g",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/omachi-xot-bo-ham-80g/03.png",
+    "verdict": "wrong_variant",
+    "note": "Noodle package fragment, flavor unclear"
+  },
+  {
+    "sku_id": "ong-tho-sua-dac-do-380g",
+    "split": "seen",
+    "source": "wikimedia_commons",
+    "path": "cutouts/ong-tho-sua-dac-do-380g/00.png",
+    "verdict": "correct",
+    "note": "Longevity condensed milk can back"
+  },
+  {
+    "sku_id": "ong-tho-sua-dac-do-380g",
+    "split": "seen",
+    "source": "wikimedia_commons",
+    "path": "cutouts/ong-tho-sua-dac-do-380g/01.png",
+    "verdict": "not_a_product",
+    "note": "Can base only; no product identity visible"
+  },
+  {
+    "sku_id": "ong-tho-sua-dac-do-380g",
+    "split": "seen",
+    "source": "wikimedia_commons",
+    "path": "cutouts/ong-tho-sua-dac-do-380g/02.png",
+    "verdict": "not_a_product",
+    "note": "Can lid only; no product identity visible"
+  },
+  {
+    "sku_id": "ong-tho-sua-dac-do-380g",
+    "split": "seen",
+    "source": "wikimedia_commons",
+    "path": "cutouts/ong-tho-sua-dac-do-380g/03.png",
+    "verdict": "correct",
+    "note": "Longevity condensed milk can"
+  },
+  {
+    "sku_id": "oreo-vanilla-119g",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/oreo-vanilla-119g/00.png",
+    "verdict": "correct",
+    "note": "Oreo vanilla cookies"
+  },
+  {
+    "sku_id": "oreo-vanilla-119g",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/oreo-vanilla-119g/01.png",
+    "verdict": "not_a_product",
+    "note": "Store shelf scene, no single product cutout"
+  },
+  {
+    "sku_id": "oreo-vanilla-119g",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/oreo-vanilla-119g/02.png",
+    "verdict": "wrong_variant",
+    "note": "Oreo chocolate bar, not vanilla cookies"
+  },
+  {
+    "sku_id": "oreo-vanilla-119g",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/oreo-vanilla-119g/03.png",
+    "verdict": "wrong_variant",
+    "note": "Oreo original chocolate sandwich cookies"
+  },
+  {
+    "sku_id": "orion-chocopie-6-cai",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/orion-chocopie-6-cai/00.png",
+    "verdict": "wrong_product",
+    "note": "Orion Custas cake, not Choco Pie"
+  },
+  {
+    "sku_id": "orion-chocopie-6-cai",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/orion-chocopie-6-cai/01.png",
+    "verdict": "wrong_product",
+    "note": "Swing potato chips"
+  },
+  {
+    "sku_id": "orion-chocopie-6-cai",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/orion-chocopie-6-cai/02.png",
+    "verdict": "wrong_product",
+    "note": "Gouté biscuits, different product"
+  },
+  {
+    "sku_id": "orion-chocopie-6-cai",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/orion-chocopie-6-cai/03.png",
+    "verdict": "wrong_product",
+    "note": "Baguette snack, different product"
+  },
+  {
+    "sku_id": "orion-custas-kem-trung-6-cai",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/orion-custas-kem-trung-6-cai/00.png",
+    "verdict": "wrong_product",
+    "note": "Orion Choco Pie, not Custas"
+  },
+  {
+    "sku_id": "orion-custas-kem-trung-6-cai",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/orion-custas-kem-trung-6-cai/01.png",
+    "verdict": "wrong_product",
+    "note": "Orion Choco Pie package"
+  },
+  {
+    "sku_id": "orion-custas-kem-trung-6-cai",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/orion-custas-kem-trung-6-cai/02.png",
+    "verdict": "wrong_product",
+    "note": "Centi wafer, different brand/product"
+  },
+  {
+    "sku_id": "orion-custas-kem-trung-6-cai",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/orion-custas-kem-trung-6-cai/03.png",
+    "verdict": "wrong_product",
+    "note": "Margot wafer, different brand/product"
+  },
+  {
+    "sku_id": "ostar-khoai-tay-tu-nhien-56g",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/ostar-khoai-tay-tu-nhien-56g/00.png",
+    "verdict": "wrong_product",
+    "note": "Kaštany chocolate bar"
+  },
+  {
+    "sku_id": "ostar-khoai-tay-tu-nhien-56g",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/ostar-khoai-tay-tu-nhien-56g/01.png",
+    "verdict": "wrong_product",
+    "note": "Choco Boy chocolate snack"
+  },
+  {
+    "sku_id": "ostar-khoai-tay-tu-nhien-56g",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/ostar-khoai-tay-tu-nhien-56g/02.png",
+    "verdict": "wrong_product",
+    "note": "Deli snack, different brand/product"
+  },
+  {
+    "sku_id": "pepsi-black-can-320ml",
+    "split": "seen",
+    "source": "wikimedia_commons",
+    "path": "cutouts/pepsi-black-can-320ml/00.png",
+    "verdict": "wrong_variant",
+    "note": "Pepsi Black bottle, not can"
+  },
+  {
+    "sku_id": "pepsi-can-320ml",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/pepsi-can-320ml/00.png",
+    "verdict": "wrong_product",
+    "note": "Sting energy drink cans"
+  },
+  {
+    "sku_id": "pepsi-can-320ml",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/pepsi-can-320ml/01.png",
+    "verdict": "wrong_product",
+    "note": "Aquafina water package"
+  },
+  {
+    "sku_id": "pepsi-can-320ml",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/pepsi-can-320ml/02.png",
+    "verdict": "not_a_product",
+    "note": "Pepsi logo fragment only"
+  },
+  {
+    "sku_id": "pepsi-can-320ml",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/pepsi-can-320ml/03.png",
+    "verdict": "wrong_variant",
+    "note": "Pepsi Light can"
+  },
+  {
+    "sku_id": "pho-de-nhat-bo-65g",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/pho-de-nhat-bo-65g/00.png",
+    "verdict": "wrong_variant",
+    "note": "Pho De Nhat chicken/mushroom, not beef"
+  },
+  {
+    "sku_id": "pho-de-nhat-bo-65g",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/pho-de-nhat-bo-65g/01.png",
+    "verdict": "correct",
+    "note": "Pho De Nhat beef noodle pack"
+  },
+  {
+    "sku_id": "pin-con-o-aa-vi-4-vien",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/pin-con-o-aa-vi-4-vien/00.png",
+    "verdict": "wrong_product",
+    "note": "Pin Pop candy, not Energizer AA batteries"
+  },
+  {
+    "sku_id": "pin-energizer-aa-vi-2-vien",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/pin-energizer-aa-vi-2-vien/00.png",
+    "verdict": "correct",
+    "note": "Energizer AA battery pack"
+  },
+  {
+    "sku_id": "pin-energizer-aa-vi-2-vien",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/pin-energizer-aa-vi-2-vien/01.png",
+    "verdict": "correct",
+    "note": "Energizer AA battery pack"
+  },
+  {
+    "sku_id": "pin-energizer-aa-vi-2-vien",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/pin-energizer-aa-vi-2-vien/02.png",
+    "verdict": "wrong_variant",
+    "note": "Energizer AA four-pack, wrong count"
+  },
+  {
+    "sku_id": "pin-energizer-aa-vi-2-vien",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/pin-energizer-aa-vi-2-vien/03.png",
+    "verdict": "wrong_variant",
+    "note": "Energizer AA four-pack, wrong count"
+  },
+  {
+    "sku_id": "poca-khoai-tay-tu-nhien-52g",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/poca-khoai-tay-tu-nhien-52g/00.png",
+    "verdict": "not_a_product",
+    "note": "Lay’s logo only, wrong brand"
+  },
+  {
+    "sku_id": "poca-khoai-tay-tu-nhien-52g",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/poca-khoai-tay-tu-nhien-52g/01.png",
+    "verdict": "wrong_product",
+    "note": "Lay’s Stax chips, wrong brand/product"
+  },
+  {
+    "sku_id": "poca-khoai-tay-tu-nhien-52g",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/poca-khoai-tay-tu-nhien-52g/02.png",
+    "verdict": "not_a_product",
+    "note": "Lay’s logo and chip fragment only, wrong brand"
+  },
+  {
+    "sku_id": "poca-khoai-tay-tu-nhien-52g",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/poca-khoai-tay-tu-nhien-52g/03.png",
+    "verdict": "wrong_variant",
+    "note": "Lay’s seaweed chips, wrong brand/flavor"
+  },
+  {
+    "sku_id": "red-bull-can-250ml",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/red-bull-can-250ml/00.png",
+    "verdict": "wrong_variant",
+    "note": "Red Bull can, flavor/edition unclear"
+  },
+  {
+    "sku_id": "red-bull-can-250ml",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/red-bull-can-250ml/01.png",
+    "verdict": "wrong_variant",
+    "note": "Red Bull Yellow Edition, wrong variant"
+  },
+  {
+    "sku_id": "red-bull-can-250ml",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/red-bull-can-250ml/02.png",
+    "verdict": "wrong_variant",
+    "note": "Red Bull Tropical Edition can, wrong variant"
+  },
+  {
+    "sku_id": "red-bull-can-250ml",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/red-bull-can-250ml/03.png",
+    "verdict": "not_a_product",
+    "note": "Cola artwork fragment, not Red Bull"
+  },
+  {
+    "sku_id": "revive-chanh-muoi-pet-390ml",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/revive-chanh-muoi-pet-390ml/00.png",
+    "verdict": "correct",
+    "note": "Revive salted lemon drink bottle"
+  },
+  {
+    "sku_id": "revive-chanh-muoi-pet-390ml",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/revive-chanh-muoi-pet-390ml/01.png",
+    "verdict": "correct",
+    "note": "Revive salted lemon bottles"
+  },
+  {
+    "sku_id": "revive-original-pet-500ml",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/revive-original-pet-500ml/00.png",
+    "verdict": "wrong_variant",
+    "note": "Revive salted lemon flavor, not original"
+  },
+  {
+    "sku_id": "revive-original-pet-500ml",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/revive-original-pet-500ml/01.png",
+    "verdict": "wrong_variant",
+    "note": "Revive Zero Calorie flavor"
+  },
+  {
+    "sku_id": "revive-original-pet-500ml",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/revive-original-pet-500ml/02.png",
+    "verdict": "wrong_variant",
+    "note": "Revive Zero Calorie flavor"
+  },
+  {
+    "sku_id": "simply-dau-dau-nanh-1l",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/simply-dau-dau-nanh-1l/00.png",
+    "verdict": "wrong_product",
+    "note": "Simply mayonnaise"
+  },
+  {
+    "sku_id": "simply-dau-dau-nanh-1l",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/simply-dau-dau-nanh-1l/01.png",
+    "verdict": "correct",
+    "note": "Simply soy cooking oil bottle"
+  },
+  {
+    "sku_id": "simply-dau-dau-nanh-1l",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/simply-dau-dau-nanh-1l/02.png",
+    "verdict": "wrong_variant",
+    "note": "Simply rice bran oil, not soybean"
+  },
+  {
+    "sku_id": "simply-dau-dau-nanh-1l",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/simply-dau-dau-nanh-1l/03.png",
+    "verdict": "wrong_product",
+    "note": "English muffins, unrelated product"
+  },
+  {
+    "sku_id": "solite-bong-lan-cuon-kem-bo",
+    "split": "seen",
+    "source": "wikimedia_commons",
+    "path": "cutouts/solite-bong-lan-cuon-kem-bo/00.png",
+    "verdict": "wrong_product",
+    "note": "Hand holding eyeglasses, unrelated item"
+  },
+  {
+    "sku_id": "sprite-can-320ml",
+    "split": "seen",
+    "source": "wikimedia_commons",
+    "path": "cutouts/sprite-can-320ml/00.png",
+    "verdict": "correct",
+    "note": "Sprite cans"
+  },
+  {
+    "sku_id": "sprite-can-320ml",
+    "split": "seen",
+    "source": "wikimedia_commons",
+    "path": "cutouts/sprite-can-320ml/01.png",
+    "verdict": "wrong_variant",
+    "note": "Sprite bottles, not cans"
+  },
+  {
+    "sku_id": "sprite-can-320ml",
+    "split": "seen",
+    "source": "wikimedia_commons",
+    "path": "cutouts/sprite-can-320ml/02.png",
+    "verdict": "wrong_variant",
+    "note": "Sprite glass bottle, not can"
+  },
+  {
+    "sku_id": "sprite-can-320ml",
+    "split": "seen",
+    "source": "wikimedia_commons",
+    "path": "cutouts/sprite-can-320ml/03.png",
+    "verdict": "wrong_variant",
+    "note": "Sprite bottle and glass, not can"
+  },
+  {
+    "sku_id": "sting-dau-pet-330ml",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/sting-dau-pet-330ml/00.png",
+    "verdict": "wrong_variant",
+    "note": "Sting red cans, not PET bottle"
+  },
+  {
+    "sku_id": "sting-dau-pet-330ml",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/sting-dau-pet-330ml/01.png",
+    "verdict": "not_a_product",
+    "note": "Barcode/package fragment; product unclear"
+  },
+  {
+    "sku_id": "sting-dau-pet-330ml",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/sting-dau-pet-330ml/02.png",
+    "verdict": "not_a_product",
+    "note": "Sting logo fragment only"
+  },
+  {
+    "sku_id": "sting-vang-pet-330ml",
+    "split": "seen",
+    "source": "wikimedia_commons",
+    "path": "cutouts/sting-vang-pet-330ml/00.png",
+    "verdict": "wrong_variant",
+    "note": "Sting Gold can, not PET bottle"
+  },
+  {
+    "sku_id": "swing-khoai-tay-bit-tet-63g",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/swing-khoai-tay-bit-tet-63g/00_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "tam-thai-tu-nuoc-tuong-500ml",
+    "split": "seen",
+    "source": "wikimedia_commons",
+    "path": "cutouts/tam-thai-tu-nuoc-tuong-500ml/00.png",
+    "verdict": "not_a_product",
+    "note": "Calligraphy artwork, no product shown"
+  },
+  {
+    "sku_id": "tam-thai-tu-nuoc-tuong-500ml",
+    "split": "seen",
+    "source": "wikimedia_commons",
+    "path": "cutouts/tam-thai-tu-nuoc-tuong-500ml/01.png",
+    "verdict": "not_a_product",
+    "note": "Calligraphy stamp fragment"
+  },
+  {
+    "sku_id": "tam-thai-tu-nuoc-tuong-500ml",
+    "split": "seen",
+    "source": "wikimedia_commons",
+    "path": "cutouts/tam-thai-tu-nuoc-tuong-500ml/02.png",
+    "verdict": "not_a_product",
+    "note": "Calligraphy artwork, no product shown"
+  },
+  {
+    "sku_id": "th-true-milk-co-duong-180ml",
+    "split": "seen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/th-true-milk-co-duong-180ml/00.png",
+    "verdict": "correct",
+    "note": "TH true MILK sweetened carton"
+  },
+  {
+    "sku_id": "th-true-milk-co-duong-180ml",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/th-true-milk-co-duong-180ml/01.png",
+    "verdict": "correct",
+    "note": "TH true MILK carton multipack"
+  },
+  {
+    "sku_id": "th-true-milk-co-duong-180ml",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/th-true-milk-co-duong-180ml/02.png",
+    "verdict": "correct",
+    "note": "TH true MILK sweetened carton"
+  },
+  {
+    "sku_id": "th-true-milk-co-duong-180ml",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/th-true-milk-co-duong-180ml/03.png",
+    "verdict": "correct",
+    "note": "TH true MILK carton"
+  },
+  {
+    "sku_id": "tra-o-long-tea-plus-pet-450ml",
+    "split": "seen",
+    "source": "wikimedia_commons",
+    "path": "cutouts/tra-o-long-tea-plus-pet-450ml/00.png",
+    "verdict": "not_a_product",
+    "note": "Tea-bag image, no bottled Tea Plus product"
+  },
+  {
+    "sku_id": "tra-o-long-tea-plus-pet-450ml",
+    "split": "seen",
+    "source": "wikimedia_commons",
+    "path": "cutouts/tra-o-long-tea-plus-pet-450ml/01.png",
+    "verdict": "not_a_product",
+    "note": "Tea bags image, no bottled Tea Plus product"
+  },
+  {
+    "sku_id": "tra-o-long-tea-plus-pet-450ml",
+    "split": "seen",
+    "source": "wikimedia_commons",
+    "path": "cutouts/tra-o-long-tea-plus-pet-450ml/02.png",
+    "verdict": "not_a_product",
+    "note": "Prepared meal photo, unrelated"
+  },
+  {
+    "sku_id": "tra-xanh-khong-do-pet-455ml",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/tra-xanh-khong-do-pet-455ml/00_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "tuong-an-dau-cooking-1l",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/tuong-an-dau-cooking-1l/00_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "tuong-an-dau-cooking-1l",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/tuong-an-dau-cooking-1l/01_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "vinamilk-tuoi-co-duong-180ml",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/vinamilk-tuoi-co-duong-180ml/00_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "vinamilk-tuoi-co-duong-180ml",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/vinamilk-tuoi-co-duong-180ml/01_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "warrior-dau-can-325ml",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/warrior-dau-can-325ml/00.png",
+    "verdict": "wrong_product",
+    "note": "Warrior protein bar, not canned drink"
+  },
+  {
+    "sku_id": "warrior-dau-can-325ml",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/warrior-dau-can-325ml/01.png",
+    "verdict": "wrong_product",
+    "note": "Warrior protein flapjack bar"
+  },
+  {
+    "sku_id": "warrior-dau-can-325ml",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/warrior-dau-can-325ml/02.png",
+    "verdict": "wrong_product",
+    "note": "Warrior protein bar pack"
+  },
+  {
+    "sku_id": "warrior-dau-can-325ml",
+    "split": "seen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/warrior-dau-can-325ml/03.png",
+    "verdict": "wrong_product",
+    "note": "Warrior protein drink carton, not can"
+  },
+  {
+    "sku_id": "xuc-xich-cp-heo-40g",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/xuc-xich-cp-heo-40g/00_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "xuc-xich-cp-heo-40g",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/xuc-xich-cp-heo-40g/01_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "xuc-xich-vissan-heo-40g",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/xuc-xich-vissan-heo-40g/00_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "xuc-xich-vissan-heo-40g",
+    "split": "seen",
+    "source": "procedural_fallback",
+    "path": "cutouts/xuc-xich-vissan-heo-40g/01_fallback.png",
+    "verdict": "procedural",
+    "note": "Synthetic pack artwork; plausible match to labelled item."
+  },
+  {
+    "sku_id": "xylitol-lotte-hu-58g",
+    "split": "seen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/xylitol-lotte-hu-58g/00.png",
+    "verdict": "wrong_variant",
+    "note": "Lotte Xylitol tub, flavor/size differs"
+  },
+  {
+    "sku_id": "xylitol-lotte-hu-58g",
+    "split": "seen",
+    "source": "wikimedia_commons",
+    "path": "cutouts/xylitol-lotte-hu-58g/01.png",
+    "verdict": "correct",
+    "note": "Lotte Xylitol gum tub"
+  },
+  {
+    "sku_id": "7up-can-320ml",
+    "split": "unseen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/7up-can-320ml/00.png",
+    "verdict": "correct",
+    "note": "7UP cans"
+  },
+  {
+    "sku_id": "7up-can-320ml",
+    "split": "unseen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/7up-can-320ml/01.png",
+    "verdict": "correct",
+    "note": "7UP package/can fragment"
+  },
+  {
+    "sku_id": "7up-can-320ml",
+    "split": "unseen",
+    "source": "wikimedia_commons",
+    "path": "cutouts/7up-can-320ml/02.png",
+    "verdict": "not_a_product",
+    "note": "7UP logo on bottle cap only"
+  },
+  {
+    "sku_id": "7up-can-320ml",
+    "split": "unseen",
+    "source": "wikimedia_commons",
+    "path": "cutouts/7up-can-320ml/03.png",
+    "verdict": "wrong_variant",
+    "note": "7UP bottle, not can"
+  },
+  {
+    "sku_id": "aji-ngon-hat-nem-heo-400g",
+    "split": "unseen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/aji-ngon-hat-nem-heo-400g/00.png",
+    "verdict": "wrong_product",
+    "note": "OMO detergent, not Aji Ngon pork seasoning"
+  },
+  {
+    "sku_id": "aji-ngon-hat-nem-heo-400g",
+    "split": "unseen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/aji-ngon-hat-nem-heo-400g/01.png",
+    "verdict": "wrong_product",
+    "note": "OMO detergent, not Aji Ngon pork seasoning"
+  },
+  {
+    "sku_id": "aji-ngon-hat-nem-heo-400g",
+    "split": "unseen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/aji-ngon-hat-nem-heo-400g/02.png",
+    "verdict": "wrong_product",
+    "note": "OMO detergent, not Aji Ngon pork seasoning"
+  },
+  {
+    "sku_id": "ajinomoto-bot-ngot-454g",
+    "split": "unseen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/ajinomoto-bot-ngot-454g/00.png",
+    "verdict": "wrong_product",
+    "note": "Instant noodle bowl and 7UP bottle"
+  },
+  {
+    "sku_id": "ajinomoto-bot-ngot-454g",
+    "split": "unseen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/ajinomoto-bot-ngot-454g/01.png",
+    "verdict": "wrong_product",
+    "note": "OMO detergent, unrelated product"
+  },
+  {
+    "sku_id": "ajinomoto-bot-ngot-454g",
+    "split": "unseen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/ajinomoto-bot-ngot-454g/02.png",
+    "verdict": "wrong_product",
+    "note": "OMO detergent, unrelated product"
+  },
+  {
+    "sku_id": "ajinomoto-bot-ngot-454g",
+    "split": "unseen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/ajinomoto-bot-ngot-454g/03.png",
+    "verdict": "wrong_product",
+    "note": "OMO detergent, unrelated product"
+  },
+  {
+    "sku_id": "aquafina-water-pet-500ml",
+    "split": "unseen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/aquafina-water-pet-500ml/00.png",
+    "verdict": "correct",
+    "note": "Aquafina 500 ml bottle"
+  },
+  {
+    "sku_id": "aquafina-water-pet-500ml",
+    "split": "unseen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/aquafina-water-pet-500ml/01.png",
+    "verdict": "wrong_variant",
+    "note": "Aquafina smaller bottle multipack/wrapper"
+  },
+  {
+    "sku_id": "aquafina-water-pet-500ml",
+    "split": "unseen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/aquafina-water-pet-500ml/02.png",
+    "verdict": "wrong_variant",
+    "note": "Aquafina 333 ml bottle"
+  },
+  {
+    "sku_id": "aquafina-water-pet-500ml",
+    "split": "unseen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/aquafina-water-pet-500ml/03.png",
+    "verdict": "wrong_variant",
+    "note": "Aquafina package, size not 500 ml bottle"
+  },
+  {
+    "sku_id": "ban-chai-danh-rang-ps-long-to",
+    "split": "unseen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/ban-chai-danh-rang-ps-long-to/00.png",
+    "verdict": "wrong_product",
+    "note": "Packaged sausages, not toothbrush"
+  },
+  {
+    "sku_id": "banh-mi-tuoi-kinh-do-bo-sua-80g",
+    "split": "unseen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/banh-mi-tuoi-kinh-do-bo-sua-80g/00.png",
+    "verdict": "wrong_variant",
+    "note": "Kinh Do orange cake, not butter-milk bread"
+  },
+  {
+    "sku_id": "banh-mi-tuoi-kinh-do-bo-sua-80g",
+    "split": "unseen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/banh-mi-tuoi-kinh-do-bo-sua-80g/01.png",
+    "verdict": "wrong_variant",
+    "note": "Kinh Do egg/butter bread, flavor differs"
+  },
+  {
+    "sku_id": "banh-mi-tuoi-kinh-do-bo-sua-80g",
+    "split": "unseen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/banh-mi-tuoi-kinh-do-bo-sua-80g/02.png",
+    "verdict": "correct",
+    "note": "Kinh Do fresh milk bread"
+  },
+  {
+    "sku_id": "banh-mi-tuoi-kinh-do-bo-sua-80g",
+    "split": "unseen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/banh-mi-tuoi-kinh-do-bo-sua-80g/03.png",
+    "verdict": "not_a_product",
+    "note": "Kinh Do logo with burger text, no matching product"
+  },
+  {
+    "sku_id": "bia-saigon-special-can-330ml",
+    "split": "unseen",
+    "source": "wikimedia_commons",
+    "path": "cutouts/bia-saigon-special-can-330ml/00.png",
+    "verdict": "wrong_variant",
+    "note": "Saigon Special bottle/glass, not can"
+  },
+  {
+    "sku_id": "bia-saigon-special-can-330ml",
+    "split": "unseen",
+    "source": "wikimedia_commons",
+    "path": "cutouts/bia-saigon-special-can-330ml/01.png",
+    "verdict": "wrong_variant",
+    "note": "Saigon Special bottle, not can"
+  },
+  {
+    "sku_id": "bia-saigon-special-can-330ml",
+    "split": "unseen",
+    "source": "wikimedia_commons",
+    "path": "cutouts/bia-saigon-special-can-330ml/02.png",
+    "verdict": "wrong_variant",
+    "note": "Saigon Export bottle, different beer"
+  },
+  {
+    "sku_id": "bia-saigon-special-can-330ml",
+    "split": "unseen",
+    "source": "wikimedia_commons",
+    "path": "cutouts/bia-saigon-special-can-330ml/03.png",
+    "verdict": "wrong_variant",
+    "note": "Saigon Premium bottle, different beer"
+  },
+  {
+    "sku_id": "bo-bai-tay-52-la",
+    "split": "unseen",
+    "source": "openbeautyfacts",
+    "path": "cutouts/bo-bai-tay-52-la/00.png",
+    "verdict": "wrong_product",
+    "note": "Nivea deodorant"
+  },
+  {
+    "sku_id": "bo-bai-tay-52-la",
+    "split": "unseen",
+    "source": "openbeautyfacts",
+    "path": "cutouts/bo-bai-tay-52-la/01.png",
+    "verdict": "wrong_product",
+    "note": "Nivea deodorant"
+  },
+  {
+    "sku_id": "bo-bai-tay-52-la",
+    "split": "unseen",
+    "source": "openbeautyfacts",
+    "path": "cutouts/bo-bai-tay-52-la/02.png",
+    "verdict": "wrong_product",
+    "note": "Clarins serum"
+  },
+  {
+    "sku_id": "bo-bai-tay-52-la",
+    "split": "unseen",
+    "source": "openbeautyfacts",
+    "path": "cutouts/bo-bai-tay-52-la/03.png",
+    "verdict": "wrong_product",
+    "note": "Olay skincare"
+  },
+  {
+    "sku_id": "bot-giat-omo-400g",
+    "split": "unseen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/bot-giat-omo-400g/00.png",
+    "verdict": "wrong_variant",
+    "note": "OMO liquid detergent, not 400 g powder"
+  },
+  {
+    "sku_id": "chao-tuoi-sg-food-thit-bam-240g",
+    "split": "unseen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/chao-tuoi-sg-food-thit-bam-240g/00.png",
+    "verdict": "not_a_product",
+    "note": "Base organic-food logo only"
+  },
+  {
+    "sku_id": "chao-tuoi-sg-food-thit-bam-240g",
+    "split": "unseen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/chao-tuoi-sg-food-thit-bam-240g/01.png",
+    "verdict": "wrong_product",
+    "note": "Packaged food, not SG Food minced pork porridge"
+  },
+  {
+    "sku_id": "chao-tuoi-sg-food-thit-bam-240g",
+    "split": "unseen",
+    "source": "wikimedia_commons",
+    "path": "cutouts/chao-tuoi-sg-food-thit-bam-240g/02.png",
+    "verdict": "not_a_product",
+    "note": "Prepared crab photo, no matching package"
+  },
+  {
+    "sku_id": "chao-tuoi-sg-food-thit-bam-240g",
+    "split": "unseen",
+    "source": "wikimedia_commons",
+    "path": "cutouts/chao-tuoi-sg-food-thit-bam-240g/03.png",
+    "verdict": "not_a_product",
+    "note": "Storefront/scene, no matching product"
+  },
+  {
+    "sku_id": "cool-air-gum-bac-ha",
+    "split": "unseen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/cool-air-gum-bac-ha/00.png",
+    "verdict": "wrong_product",
+    "note": "Wrigley Extra gum, not Cool Air brand"
+  },
+  {
+    "sku_id": "cool-air-gum-bac-ha",
+    "split": "unseen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/cool-air-gum-bac-ha/01.png",
+    "verdict": "wrong_product",
+    "note": "Wrigley Extra gum, not Cool Air brand"
+  },
+  {
+    "sku_id": "cool-air-gum-bac-ha",
+    "split": "unseen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/cool-air-gum-bac-ha/02.png",
+    "verdict": "wrong_product",
+    "note": "Wrigley Extra gum, not Cool Air brand"
+  },
+  {
+    "sku_id": "cool-air-gum-bac-ha",
+    "split": "unseen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/cool-air-gum-bac-ha/03.png",
+    "verdict": "wrong_product",
+    "note": "Wrigley Extra gum, not Cool Air brand"
+  },
+  {
+    "sku_id": "cosy-marie-136g",
+    "split": "unseen",
+    "source": "openfoodfacts_vn",
+    "path": "cutouts/cosy-marie-136g/00.png",
+    "verdict": "correct",
+    "note": "Cosy Marie biscuit package"
+  },
+  {
+    "sku_id": "cosy-marie-136g",
+    "split": "unseen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/cosy-marie-136g/01.png",
+    "verdict": "not_a_product",
+    "note": "Grocery shelf/hand scene, product unclear"
+  },
+  {
+    "sku_id": "cosy-marie-136g",
+    "split": "unseen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/cosy-marie-136g/02.png",
+    "verdict": "wrong_variant",
+    "note": "Cosy biscuit pack, Marie identity unclear"
+  },
+  {
+    "sku_id": "cosy-marie-136g",
+    "split": "unseen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/cosy-marie-136g/03.png",
+    "verdict": "wrong_product",
+    "note": "Kinh Do pizza snack, not Cosy Marie biscuits"
+  },
+  {
+    "sku_id": "dau-phong-tan-tan-cot-dua-90g",
+    "split": "unseen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/dau-phong-tan-tan-cot-dua-90g/00.png",
+    "verdict": "wrong_product",
+    "note": "Welshcakes, unrelated product"
+  },
+  {
+    "sku_id": "dau-phong-tan-tan-cot-dua-90g",
+    "split": "unseen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/dau-phong-tan-tan-cot-dua-90g/01.png",
+    "verdict": "wrong_product",
+    "note": "Canned fish, unrelated product"
+  },
+  {
+    "sku_id": "dau-phong-tan-tan-cot-dua-90g",
+    "split": "unseen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/dau-phong-tan-tan-cot-dua-90g/02.png",
+    "verdict": "wrong_product",
+    "note": "Udon noodles, unrelated product"
+  },
+  {
+    "sku_id": "dau-phong-tan-tan-cot-dua-90g",
+    "split": "unseen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/dau-phong-tan-tan-cot-dua-90g/03.png",
+    "verdict": "wrong_product",
+    "note": "Nerds candy, unrelated product"
+  },
+  {
+    "sku_id": "hao-hao-mi-xao-tom-hanh-75g",
+    "split": "unseen",
+    "source": "openfoodfacts_world",
+    "path": "cutouts/hao-hao-mi-xao-tom-hanh-75g/00.png",
+    "verdict": "wrong_product",
+    "note": "Kinh Do pizza snack, not Hao Hao noodles"
+  },
+  {
+    "sku_id": "knorr-hat-nem-thit-than-400g",
+    "split": "unseen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/knorr-hat-nem-thit-than-400g/00.png",
+    "verdict": "wrong_variant",
+    "note": "Knorr French chicken bouillon, not pork seasoning granules"
+  },
+  {
+    "sku_id": "knorr-hat-nem-thit-than-400g",
+    "split": "unseen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/knorr-hat-nem-thit-than-400g/01.png",
+    "verdict": "wrong_variant",
+    "note": "Knorr Aromat seasoning, different product"
+  },
+  {
+    "sku_id": "knorr-hat-nem-thit-than-400g",
+    "split": "unseen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/knorr-hat-nem-thit-than-400g/02.png",
+    "verdict": "wrong_variant",
+    "note": "Knorr minestrone soup, different product"
+  },
+  {
+    "sku_id": "knorr-hat-nem-thit-than-400g",
+    "split": "unseen",
+    "source": "world_vn_filtered",
+    "path": "cutouts/knorr-hat-nem-thit-than-400g/03.png",
+    "verdict": "wrong_variant",
+    "note": "Knorr vegetable soup, different product"
+  }
+]
