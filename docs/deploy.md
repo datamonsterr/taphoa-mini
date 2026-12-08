@@ -129,6 +129,61 @@ cache mounts. Railway requires mount IDs prefixed `s/<service-id>-` and does not
 allow environment interpolation in those IDs. Ordinary layers work without
 service-specific Dockerfile edits.
 
+### Edge inference on Cloudflare
+
+The `taphoa-edge-infer` Worker proxies the binary `taphoa-infer` API in one
+`standard-4` Container (4 vCPU, 12 GiB RAM, 20 GB disk). It passes the original
+request and response bytes and uses a 9 s deadline within Railway's 10 s RPC
+budget. The container goes to sleep after 15 minutes without proxied traffic.
+`GET /healthz` returns only `{"state":"<container status>"}` and leaves the
+container asleep. It validates any bearer token supplied. An authenticated
+`GET /v2/capabilities` reaches the Rust worker and can wake the container.
+[Limits and instance types](https://developers.cloudflare.com/containers/platform/limits/).
+
+1. Enable Workers Paid and a `workers.dev` subdomain in the target Cloudflare
+   account. Set the following GitHub Actions repository secrets.
+
+   - `CLOUDFLARE_API_TOKEN` with Workers Scripts Edit and Containers Write on the target account.
+   - `CLOUDFLARE_ACCOUNT_ID` for that account.
+   - `HF_TOKEN` with read access to the private
+     `datamonsterr/taphoa-vn-recognition-models` repository.
+   - `EDGE_INFER_TOKEN` for Worker and container authentication. Generate it
+     with `openssl rand -hex 32` and keep the value for Railway.
+
+2. Ensure `ml/edge/models.json` names a full Hugging Face commit and includes
+   the detector and embedder SHA-256 hashes. `path` is relative to `MODEL_DIR`
+   and `hf_path` optionally selects a different file path in Hugging Face.
+   The Docker build downloads and verifies both models and installs the card
+   at `/opt/models/models.json`. It receives `HF_TOKEN` as a BuildKit secret.
+3. Run the **Edge inference** workflow from `main` with
+   `gh workflow run edge-infer.yml --ref main`, or let a matching push to
+   `main` trigger it. The workflow builds the Linux amd64 image, pushes it to
+   the account's Cloudflare registry and runs `wrangler deploy` with the
+   Worker secret. Pull requests use a stub card for the build check.
+   [Cloudflare image management](https://developers.cloudflare.com/containers/guides/image-management/).
+4. After Cloudflare provisions the container, check the Worker URL from the
+   deploy log. Public `/healthz` can report `stopped` before the first request.
+   To test readiness, send the bearer token to `/v2/capabilities` and expect
+   HTTP 200 with a binary response. Retry if the first call times out while
+   the container starts.
+5. In the target Railway environment, set `INFERENCE_URL` on the `backend`
+   service to the Worker's HTTPS base URL and `INFERENCE_TOKEN` to the same
+   value as `EDGE_INFER_TOKEN`. Redeploy the backend and verify a recognition
+   scan reaches the edge. To roll back to local inference, unset
+   `INFERENCE_URL` and remove its paired `INFERENCE_TOKEN` in the same Railway
+   change, then redeploy.
+
+The `primary` instance serves 1–10 stores. To scale, increase `max_instances`
+in `wrangler.jsonc` and route each store to a stable instance name using
+trusted store identity from the API. Stable routing keeps any process-local
+inference handles on their originating instance.
+
+Workers Paid starts at $5/month. Cloudflare includes monthly Container usage
+and bills additional active usage at per-second rates, metered in 10 ms
+increments. Memory and disk are charged while an instance is awake, CPU is
+charged by use, and egress is billed separately. The 15-minute idle window
+counts as awake time. [Cloudflare Containers pricing](https://developers.cloudflare.com/containers/platform/pricing/).
+
 ### Assistant
 
 Railway uses `ASSISTANT_MODEL_PROVIDER=zai` and `ASSISTANT_REASONING_EFFORT=low`

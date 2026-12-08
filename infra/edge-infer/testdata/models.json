@@ -1,0 +1,29 @@
+{
+  "version": "ci-stub",
+  "hf_revision": "0000000000000000000000000000000000000000",
+  "detector": {
+    "id": "stub-detector",
+    "path": "detector.onnx",
+    "hf_path": "model.txt",
+    "sha256": "4b071c9781a3414ce879696af00f21452ef67a3c1c05738fdecd75055275d630",
+    "input_side": 640,
+    "letterbox_fill": [114, 114, 114],
+    "mean": [0, 0, 0],
+    "std": [1, 1, 1],
+    "conf": 0.5,
+    "nms_iou": 0.3,
+    "max_detections": 24,
+    "output_layout": "xyxy_score"
+  },
+  "embedder": {
+    "id": "stub-embedder",
+    "path": "embedder.onnx",
+    "hf_path": "model.txt",
+    "sha256": "4b071c9781a3414ce879696af00f21452ef67a3c1c05738fdecd75055275d630",
+    "input_side": 224,
+    "letterbox_fill": "mean",
+    "mean": [0.5, 0.5, 0.5],
+    "std": [0.5, 0.5, 0.5],
+    "output_dim": 768
+  }
+}

@@ -1,0 +1,17 @@
+**
+!apps/
+!apps/backend/
+!apps/backend/Cargo.toml
+!apps/backend/Cargo.lock
+!apps/backend/crates/
+!apps/backend/crates/**
+!apps/backend/scripts/
+!apps/backend/scripts/fetch-onnxruntime.sh
+!infra/
+!infra/edge-infer/
+!infra/edge-infer/fetch-models.py
+!infra/edge-infer/testdata/
+!infra/edge-infer/testdata/**
+!ml/
+!ml/edge/
+!ml/edge/**/*.json
