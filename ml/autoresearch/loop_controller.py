@@ -148,7 +148,9 @@ def record(ledger: TextIO, rows: list[dict], args: argparse.Namespace, benchmark
     if status["stop"]:
         raise ValueError("Validation stopping rule reached")
     values = report_fields(json.loads(args.metrics.read_text(encoding="utf-8")), benchmark_sha256)
-    if rows and any(values[key] != rows[0][key] for key in GALLERY_DIGESTS):
+    if rows and not getattr(args, "rebaseline", False) and any(
+        values[key] != rows[0][key] for key in GALLERY_DIGESTS
+    ):
         raise ValueError("Evaluation reference SHA-256 differs from the baseline")
     commit = subprocess.check_output(
         ["git", "rev-parse", "--verify", "--end-of-options", f"{args.commit}^{{commit}}"],

@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -243,3 +244,33 @@ def test_rebaseline_restarts_best_and_plateau_tracking():
     rebased = loop_controller.status_for([*rows, row("baseline", 0.45), row("keep", 0.5)])
     assert rebased["best_f1"] == 0.5 and rebased["non_improving"] == 0
     assert rebased["iterations"] == 2 and rebased["best_iteration"] == "i0.5"
+
+
+def test_record_rebaseline_allows_gallery_digest_change(tmp_path, monkeypatch):
+    old_digest, new_digest = "a" * 64, "b" * 64
+    values = {key: 0.5 for key in loop_controller.FRACTIONS}
+    values.update({key: 1.0 for key in loop_controller.NONNEGATIVE})
+    values["unknown_auroc"] = 0.8
+    values.update({key: new_digest for key in loop_controller.DIGESTS})
+    baseline = values | {
+        "iteration": loop_controller.BASELINE,
+        "decision": "baseline",
+        "val_end_to_end_f1": "0.7",
+        "hypothesis": "old gallery",
+    }
+    baseline["seen_gallery_sha256"] = old_digest
+    baseline["unseen_gallery_sha256"] = old_digest
+    monkeypatch.setattr(loop_controller, "report_fields", lambda *_: values)
+    monkeypatch.setattr(loop_controller.subprocess, "check_output", lambda *_a, **_k: "c" * 40)
+    args = SimpleNamespace(
+        iteration="iter_014_gallery_v3_rebaseline", hypothesis="gallery v3 swap, models unchanged",
+        metrics=tmp_path / "metrics.json", commit="HEAD", rebaseline=True,
+    )
+    args.metrics.write_text("{}", encoding="utf-8")
+    ledger_path = tmp_path / "results.tsv"
+    ledger_path.touch()
+    with ledger_path.open("r+", encoding="utf-8") as ledger:
+        result = loop_controller.record(ledger, [baseline], args, "d" * 64)
+
+    assert result["decision"] == "baseline"
+    assert "gallery v3 swap" in ledger_path.read_text(encoding="utf-8")

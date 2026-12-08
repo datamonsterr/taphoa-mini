@@ -171,7 +171,12 @@ def plot_progress(rows: list[dict[str, str]], output_path: Path) -> None:
         if index in transitions:
             continue
         ax.axvline(index - 0.5, color="#475569", linestyle="-.", linewidth=1.0, zorder=2)
-        ax.text(index - 0.45, 0.02, "leakage-free rebaseline", rotation=90, fontsize=7,
+        boundary_label = (
+            "gallery v3 rebaseline"
+            if rows[index]["iteration"] == "iter_014_gallery_v3_rebaseline"
+            else "leakage-free rebaseline"
+        )
+        ax.text(index - 0.45, 0.02, boundary_label, rotation=90, fontsize=7,
                 color="#475569", transform=ax.get_xaxis_transform(), va="bottom")
 
     # Scatter markers for keep/baseline vs discard
@@ -307,6 +312,8 @@ def render_readme(rows: list[dict[str, str]], readme_path: Path, image_name: str
             "## Rebaselines",
             "",
             ("Each later `baseline` row restarts best-F1 and plateau tracking (`record --rebaseline`). "
+             "`iter_014_gallery_v3_rebaseline` adopts the corrected reference gallery; v2-era rows are "
+             "not comparable on identification or unseen-SKU metrics across this boundary. "
             "Rows `iter_001`–`iter_003` used V3 checkpoints that were trained on Banana families from "
             "`val_dev`, `locked_test` and `unseen_index_test`; they stay for history only. "
             "`train_iteration.py` now fails if any evaluation family reaches training or a V3 checkpoint "
