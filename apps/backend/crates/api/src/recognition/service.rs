@@ -143,6 +143,7 @@ pub(crate) fn block_pipeline(
             other => StageError::Inference(other.to_string()),
         })?
         .into_iter()
+        .filter(|(_, mask)| mask.is_some() || segmenter.supports_box_proposals())
         .collect();
     let segment_ms = started.elapsed().as_secs_f64() * 1000.0;
     let chosen = match mode {
@@ -1203,8 +1204,16 @@ impl RatedDetection {
         self.candidates
             .retain(|vision| vision.snapshot.product_id != candidate.snapshot.product_id);
         self.candidates.insert(0, candidate);
-        self.class = class;
         self.observation.presentation.system1_selected = true;
+        self.set_system1_class(class);
+    }
+
+    pub(super) fn ask_system1_confirmation(&mut self) {
+        self.set_system1_class(MatchClass::Ambiguous);
+    }
+
+    fn set_system1_class(&mut self, class: MatchClass) {
+        self.class = class;
         let presentation = &mut self.observation.presentation.decision;
         (presentation.executed_action, presentation.feasible_actions) =
             if class == MatchClass::Matched {
@@ -1930,6 +1939,130 @@ mod tests {
             partial_view_deadline(now, second_pass, None),
             request_deadline(350)
         );
+    }
+
+    #[test]
+    fn system1_foreground_veto_keeps_strong_local_match_and_drops_weak_evidence() {
+        use crate::recognition::system1::{Answer, scan::apply_answer};
+
+        let mut strong = system1_detection(0.9);
+        let mut weak = system1_detection(0.1);
+        let veto = || Answer {
+            choice: None,
+            foreground: 0.0,
+        };
+        assert!(apply_answer(&mut strong, vec![], veto(), &HashMap::new()));
+        assert_eq!(strong.class, MatchClass::Ambiguous);
+        assert_eq!(strong.candidates.len(), 1);
+        assert_eq!(
+            strong.observation.presentation.decision.executed_action,
+            PresentationAction::Ask
+        );
+        assert!(!apply_answer(&mut weak, vec![], veto(), &HashMap::new()));
+    }
+
+    #[test]
+    fn system1_ocr_only_choice_requires_confirmation() {
+        use crate::recognition::system1::{Answer, scan::apply_answer};
+
+        let mut detection = system1_detection(0.7);
+        let mut choice = detection.candidates[0].clone();
+        choice.snapshot.product_id = Uuid::new_v4();
+        choice.snapshot.similarity = 0.0;
+        let id = choice.snapshot.product_id;
+        let answer = Answer {
+            choice: Some(id),
+            foreground: 1.0,
+        };
+        assert!(apply_answer(
+            &mut detection,
+            vec![choice],
+            answer,
+            &HashMap::new()
+        ));
+        assert_eq!(detection.class, MatchClass::Ambiguous);
+        assert_eq!(detection.candidates[0].snapshot.product_id, id);
+        assert_eq!(
+            detection.observation.presentation.decision.executed_action,
+            PresentationAction::Ask
+        );
+    }
+
+    #[test]
+    fn block_pipeline_skips_sam_proposals_without_masks() {
+        struct SamWithoutMask;
+        impl Segmenter for SamWithoutMask {
+            fn segment(
+                &self,
+                _: &[u8],
+            ) -> Result<Vec<taphoa_recognition::Segment>, taphoa_recognition::SegmentError>
+            {
+                Ok(vec![taphoa_recognition::Segment {
+                    bbox: [0., 0., 8., 8.],
+                    score: 1.,
+                    area: 64,
+                }])
+            }
+        }
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        RgbImage::new(16, 16)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        let result = block_pipeline(
+            &SamWithoutMask,
+            &taphoa_recognition::MockEmbedder,
+            bytes.get_ref(),
+            ScanMode::Multi,
+            8,
+        )
+        .unwrap();
+        assert!(result.detections.is_empty());
+    }
+
+    fn system1_detection(similarity: f32) -> RatedDetection {
+        RatedDetection {
+            bbox: [0., 0., 50., 50.],
+            score: 0.9,
+            area: 2500,
+            embedding: vec![],
+            thumbnail: vec![],
+            class: if similarity >= 0.72 {
+                MatchClass::Matched
+            } else {
+                MatchClass::Unknown
+            },
+            system1_top_sim: similarity,
+            candidates: vec![CandidateDisplay {
+                snapshot: CandidateSnapshot {
+                    product_id: Uuid::new_v4(),
+                    similarity,
+                    name: None,
+                    price: 0,
+                    default_unit_id: None,
+                },
+                thumbnail_key: None,
+            }],
+            observation: ProposalObservation {
+                candidates: vec![],
+                presentation: PresentationMetadata {
+                    context: BanditContext {
+                        top_score: similarity,
+                        margin: 0.2,
+                        visibility: 1.0,
+                        proposal_quality: 0.9,
+                        basket_confidence: 0.0,
+                    },
+                    system1_selected: false,
+                    decision: BanditDecision {
+                        executed_action: PresentationAction::Accept,
+                        shadow_action: PresentationAction::Accept,
+                        propensity: 1.0,
+                        feasible_actions: &[PresentationAction::Accept],
+                    },
+                },
+            },
+            mask: None,
+        }
     }
 
     #[test]

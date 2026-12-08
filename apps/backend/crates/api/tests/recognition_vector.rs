@@ -532,64 +532,61 @@ async fn equal_similarities_tie_break_by_product_id_ascending() {
 
 #[tokio::test]
 #[ignore = "real Postgres with pgvector required"]
-async fn rejects_invalid_embeddings_and_wrong_dimension() {
+async fn rejects_invalid_embeddings_and_isolates_search_dimensions() {
     let Some(pool) = pool().await else { return };
     let _tidy = Tidy::start(pool.clone()).await;
     let index = PgVectorIndex::new(pool.clone());
-    let store = Uuid::new_v4();
+    let store = new_store(&pool).await;
+    let product = new_product(&pool, store).await;
+    let image = new_image(&pool, store).await;
     for vector in [
         vec![],
         vec![0.; DIM],
         vec![f32::NAN; DIM],
         vec![f32::INFINITY; DIM],
+        vec![0.5; taphoa_recognition::edge::MAX_EMBEDDING_DIM + 1],
     ] {
         assert!(
             index
-                .upsert(store, store, store, MODEL, vector.clone())
+                .upsert(store, product, image, MODEL, vector.clone())
                 .await
                 .is_err()
         );
         assert!(index.search(store, MODEL, &vector, 1).await.is_err());
     }
-    assert!(
-        index
-            .upsert(store, store, store, MODEL, vec![0.5; DIM - 1])
-            .await
-            .is_err()
-    );
-    assert!(
-        index
-            .upsert(store, store, store, MODEL, vec![0.5; DIM + 1])
-            .await
-            .is_err()
-    );
-    assert!(
-        index
-            .search(store, MODEL, &[0.5; DIM - 1], 1)
-            .await
-            .is_err()
-    );
+
+    let legacy = axis(0);
+    index
+        .upsert(store, product, image, MODEL, legacy.clone())
+        .await
+        .unwrap();
+
+    // Other supported dimensions share a column. Even under the same model ID,
+    // search can compare only vectors with the query's dimension.
+    let shorter_product = new_product(&pool, store).await;
+    let shorter = &legacy[..DIM - 1];
+    index
+        .upsert(
+            store,
+            shorter_product,
+            new_image(&pool, store).await,
+            MODEL,
+            shorter.to_vec(),
+        )
+        .await
+        .unwrap();
+
+    for (query, expected) in [(legacy.as_slice(), product), (shorter, shorter_product)] {
+        let hits = index.search(store, MODEL, query, 10).await.unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].product_id, expected);
+    }
     assert!(
         index
             .search(store, MODEL, &[0.5; DIM + 1], 1)
             .await
-            .is_err()
-    );
-    // A valid embedding roundtrips after all rejections.
-    let real_store = new_store(&pool).await;
-    let product = new_product(&pool, real_store).await;
-    let image = new_image(&pool, real_store).await;
-    index
-        .upsert(real_store, product, image, MODEL, axis(0))
-        .await
-        .unwrap();
-    assert_eq!(
-        index
-            .search(real_store, MODEL, &axis(0), 1)
-            .await
             .unwrap()
-            .len(),
-        1
+            .is_empty()
     );
 }
 

@@ -65,6 +65,7 @@ jobs:
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
+          test -f ml/edge/models.json || { echo "::error::Production model card ml/edge/models.json is required for edge deploy."; exit 1; }
           test -n "$HF_TOKEN" || { echo "::error::HF_TOKEN is required"; exit 1; }
           docker build --platform linux/amd64 --provenance=false --file infra/edge-infer/Dockerfile \
             --secret id=HF_TOKEN,env=HF_TOKEN --tag "taphoa-edge-infer:$GITHUB_SHA" .

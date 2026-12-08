@@ -8,10 +8,7 @@ use image::{Rgb, RgbImage, imageops};
 use reqwest::{Client, StatusCode, Url, header};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::{
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 use uuid::Uuid;
 
 const DEFAULT_HIGH: f32 = 0.72;
@@ -47,6 +44,7 @@ pub enum Provider {
 #[serde(rename_all = "snake_case")]
 pub enum Failure {
     BudgetExhausted,
+    BudgetUnavailable,
     RequestDeadline,
     PreparationFailed,
     Timeout,
@@ -65,32 +63,25 @@ pub struct ScanEscalation {
     pub fallback_reason: Option<Failure>,
 }
 
-struct DailyBudget {
+async fn reserve_budget(
+    pool: &sqlx::PgPool,
+    utc_day: chrono::NaiveDate,
     limit: u32,
-    state: Mutex<(i32, u32)>,
-}
-
-impl DailyBudget {
-    fn new(limit: u32) -> Self {
-        Self {
-            limit,
-            state: Mutex::new((i32::MIN, 0)),
-        }
+) -> Result<bool, sqlx::Error> {
+    if limit == 0 {
+        return Ok(false);
     }
-
-    fn reserve(&self, utc_day: i32) -> bool {
-        let Ok(mut state) = self.state.lock() else {
-            return false;
-        };
-        if utc_day > state.0 {
-            *state = (utc_day, 0);
-        }
-        if state.0 != utc_day || state.1 >= self.limit {
-            return false;
-        }
-        state.1 += 1;
-        true
-    }
+    let reservation = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO system1_daily_budget (utc_day, calls) VALUES ($1, 1)
+         ON CONFLICT (utc_day) DO UPDATE SET calls = system1_daily_budget.calls + 1
+         WHERE system1_daily_budget.calls < $2
+         RETURNING calls",
+    )
+    .bind(utc_day)
+    .bind(i64::from(limit))
+    .fetch_optional(pool)
+    .await?;
+    Ok(reservation.is_some())
 }
 
 #[derive(Clone)]
@@ -99,7 +90,7 @@ pub struct System1 {
     high: f32,
     card_high: Option<(String, f32)>,
     timeout: Duration,
-    budget: Arc<DailyBudget>,
+    daily_calls: u32,
     estimated_cost_usd: f64,
 }
 
@@ -122,7 +113,7 @@ impl System1 {
             high,
             card_high: None,
             timeout,
-            budget: Arc::new(DailyBudget::new(daily_calls)),
+            daily_calls,
             estimated_cost_usd,
         }
     }
@@ -143,6 +134,14 @@ impl System1 {
     }
 
     fn from_config(get: impl Fn(&str) -> Option<String>) -> anyhow::Result<Self> {
+        let card = get("EDGE_MODELS_CARD")
+            .map(|path| -> anyhow::Result<Value> {
+                let bytes = std::fs::read(&path)
+                    .with_context(|| format!("read EDGE_MODELS_CARD {path}"))?;
+                serde_json::from_slice(&bytes)
+                    .with_context(|| format!("parse EDGE_MODELS_CARD {path}"))
+            })
+            .transpose()?;
         let value = |key, default: &str| get(key).unwrap_or_else(|| default.into());
         let provider: Arc<dyn System1Provider> = match value("SYSTEM1_PROVIDER", "off").as_str() {
             "off" => return Ok(Self::default()),
@@ -187,19 +186,17 @@ impl System1 {
             cost,
         );
         // Read the optional API-side calibration without changing the shared infer card.
-        if let Some(path) = get("EDGE_MODELS_CARD") {
-            let card: Value = serde_json::from_slice(&std::fs::read(path)?)?;
-            if let Some(threshold) = card.pointer("/embedder/thresholds/system1_high") {
-                let high = threshold
-                    .as_f64()
-                    .filter(|high| (0.0..=1.0).contains(high))
-                    .context("invalid embedder.thresholds.system1_high")?
-                    as f32;
-                let id = card["embedder"]["id"]
-                    .as_str()
-                    .context("missing embedder.id")?;
-                system.card_high = Some((id.into(), high));
-            }
+        if let Some(card) = card
+            && let Some(threshold) = card.pointer("/embedder/thresholds/system1_high")
+        {
+            let high = threshold
+                .as_f64()
+                .filter(|high| (0.0..=1.0).contains(high))
+                .context("invalid embedder.thresholds.system1_high")? as f32;
+            let id = card["embedder"]["id"]
+                .as_str()
+                .context("missing embedder.id")?;
+            system.card_high = Some((id.into(), high));
         }
         Ok(system)
     }

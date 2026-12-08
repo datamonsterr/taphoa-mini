@@ -1,6 +1,9 @@
 import json
+import os
+import subprocess
 from pathlib import Path
 
+import numpy as np
 import pytest
 import yaml
 from PIL import Image
@@ -30,6 +33,8 @@ def test_shared_model_card_schema():
         ("detector", "conf", 1.1),
         ("detector", "max_detections", 65),
         ("embedder", "output_dim", 16001),
+        ("embedder", "max_batch", 0),
+        ("embedder", "max_batch", 65),
         ("embedder", "id", "fixture-detector@1"),
         ("embedder", "std", [1, 1, 0]),
         ("embedder", "letterbox_fill", [0, 256, 0]),
@@ -230,3 +235,60 @@ def test_latency_uses_one_detector_and_one_five_crop_batch_per_sample():
     assert elapsed > 0
     assert detector.calls == [("detect", (80, 40))] * 23
     assert embedder.calls == [("embed", 5)] * 23
+
+
+@pytest.mark.parametrize("score", [-0.01, 1.01, float("nan")])
+def test_detector_rejects_out_of_range_scores(score, monkeypatch):
+    detector = edge_gate.EdgeModel.__new__(edge_gate.EdgeModel)
+    detector.spec = {"conf": 0.5, "output_layout": "xyxy_score"}
+    monkeypatch.setattr(detector, "preprocess", lambda _: (None, (8, 8), (0, 0)))
+    rows = np.array([[[0, 0, 8, 8, score]]], dtype=np.float32)
+    monkeypatch.setattr(detector, "infer", lambda _: rows)
+    with pytest.raises(ValueError, match=r"score.*\[0, 1\]"):
+        detector.detect(Image.new("RGB", (8, 8)))
+
+
+def workflow_step(workflow, job, step):
+    steps = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text())["jobs"][job]["steps"]
+    return next(entry["run"] for entry in steps if entry.get("name") == step)
+
+
+@pytest.mark.parametrize(
+    ("workflow", "job", "step"),
+    [
+        ("ml-accuracy-gate.yml", "edge", "Check production card and Hugging Face access"),
+        ("edge-infer.yml", "deploy", "Build CPU image with pinned private models"),
+    ],
+)
+def test_edge_jobs_fail_clearly_when_production_card_is_missing(tmp_path, workflow, job, step):
+    result = subprocess.run(
+        ["bash", "-e", "-c", workflow_step(workflow, job, step)],
+        cwd=tmp_path,
+        env=dict(os.environ, HF_TOKEN="", EVENT_NAME="pull_request",
+                 GITHUB_OUTPUT=str(tmp_path / "output"), GITHUB_STEP_SUMMARY=str(tmp_path / "summary")),
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert "::error::" in result.stdout
+    assert "ml/edge/models.json" in result.stdout
+
+
+def test_edge_ci_exports_pinned_runtime_when_multiple_libraries_exist(tmp_path):
+    capi = tmp_path / "onnxruntime" / "capi"
+    capi.mkdir(parents=True)
+    (capi.parent / "__init__.py").touch()
+    expected = capi / "libonnxruntime.so.1.23.2"
+    expected.touch()
+    (capi / "libonnxruntime.so.1.24.0").touch()
+    output = tmp_path / "env"
+    result = subprocess.run(
+        ["bash", "-e", "-c", workflow_step("ml-accuracy-gate.yml", "edge",
+                                           "Export ONNX Runtime library for Rust")],
+        cwd=tmp_path,
+        env=dict(os.environ, GITHUB_ENV=str(output), RUNNER_TEMP=str(tmp_path)),
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert f"ORT_DYLIB_PATH={expected}" in output.read_text().splitlines()

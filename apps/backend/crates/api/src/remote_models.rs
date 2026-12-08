@@ -25,6 +25,7 @@ impl Drop for CallDeadline {
 }
 
 const HEALTH_INTERVAL: Duration = Duration::from_secs(15);
+const DETECTOR_IDENTITY_TTL: Duration = Duration::from_secs(600);
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
 const FINETUNE_RETRY_DELAY: Duration = Duration::from_secs(15);
 #[derive(Debug)]
@@ -128,7 +129,7 @@ pub struct RemoteModels {
     crop_fill: Option<[u8; 3]>,
     edge_detector: Option<taphoa_recognition::edge::ModelArtifact>,
     edge_embedder: bool,
-    detector_verified: std::sync::OnceLock<()>,
+    detector_verified: Mutex<Option<(u64, Instant)>>,
 }
 struct RemoteEncoding {
     image: Arc<[u8]>,
@@ -197,7 +198,7 @@ impl RemoteModels {
             crop_fill: None,
             edge_detector: None,
             edge_embedder: false,
-            detector_verified: std::sync::OnceLock::new(),
+            detector_verified: Mutex::new(None),
         })
     }
     fn client_builder() -> reqwest::ClientBuilder {
@@ -757,15 +758,18 @@ impl RemoteModels {
         struct EdgeHealth {
             state: String,
         }
-        let edge_state = serde_json::from_slice::<EdgeHealth>(&bytes)
-            .is_ok_and(|health| !health.state.trim().is_empty());
+        let edge_configured = self.edge_detector.is_some() || self.edge_embedder;
+        // A stopped container can cold-start on the next inference request.
+        let edge_state = edge_configured
+            && serde_json::from_slice::<EdgeHealth>(&bytes).is_ok_and(|health| {
+                matches!(health.state.as_str(), "running" | "healthy" | "stopped")
+            });
         let legacy_ready = serde_json::from_slice::<Health>(&bytes).is_ok_and(|h| {
             h.status == "ready"
                 && (["sam", "dinov2", "ocr"]
                     .iter()
                     .all(|f| h.loaded.iter().any(|x| x == f))
-                    || (self.edge_detector.is_some() || self.edge_embedder)
-                        && h.loaded.iter().any(|x| x == "edge"))
+                    || edge_configured && h.loaded.iter().any(|x| x == "edge"))
         });
         if edge_state || legacy_ready {
             Ok(())
@@ -777,7 +781,14 @@ impl RemoteModels {
         let Some(expected) = &self.edge_detector else {
             return Ok(());
         };
-        if self.detector_verified.get().is_none() {
+        let ticket = self.ticket()?;
+        let mut verified = self
+            .detector_verified
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if !verified.is_some_and(|(generation, checked)| {
+            generation == ticket.generation && checked.elapsed() < DETECTOR_IDENTITY_TTL
+        }) {
             let capabilities = self
                 .runtime
                 .block_on(self.v2_capabilities())
@@ -789,7 +800,7 @@ impl RemoteModels {
             }) {
                 return Err(CallError::Unavailable("worker_detector_model"));
             }
-            let _ = self.detector_verified.set(());
+            *verified = Some((ticket.generation, Instant::now()));
         }
         Ok(())
     }
@@ -843,6 +854,7 @@ fn embedding_request(crops: &[image::RgbImage], side: u32) -> CropsRequest {
 }
 
 fn transport_crops(crops: &[image::RgbImage], side: u32, fill: Option<[u8; 3]>) -> CropsRequest {
+    // Remote u8 letterboxing before worker normalization can slightly differ from local float preprocessing.
     CropsRequest {
         crops: crops
             .iter()
@@ -870,6 +882,10 @@ impl Segmenter for RemoteModels {
         self.edge_detector
             .as_ref()
             .map_or("mobilesam-onnx@1", |detector| detector.id.as_str())
+    }
+
+    fn supports_box_proposals(&self) -> bool {
+        self.edge_detector.is_some()
     }
 
     fn segment(&self, image: &[u8]) -> Result<Vec<Segment>, SegmentError> {
@@ -1175,6 +1191,120 @@ mod tests {
         ocr::{FakeReceiptOcr, FakeTextDetector},
     };
     const TOKEN: &str = "a-unit-test-token-at-least-32-characters";
+
+    #[tokio::test]
+    async fn worker_edge_health_only_accepts_runnable_states_on_edge() {
+        let app =
+            Router::new().route(
+                "/healthz",
+                get(
+                    |headers: axum::http::HeaderMap,
+                     axum::extract::State(state): axum::extract::State<
+                        Arc<Mutex<&'static str>>,
+                    >| async move {
+                        assert_eq!(headers[header::AUTHORIZATION], format!("Bearer {TOKEN}"));
+                        axum::Json(serde_json::json!({"state": *state.lock().unwrap()}))
+                    },
+                ),
+            );
+        let state = Arc::new(Mutex::new("running"));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let app = app.with_state(state.clone());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut remote = RemoteModels::new(&url, TOKEN, AppState::default()).unwrap();
+        assert!(
+            remote.probe_health().await.is_err(),
+            "edge state when edge is unconfigured"
+        );
+        remote.edge_embedder = true;
+        for (value, ready) in [
+            ("running", true),
+            ("healthy", true),
+            ("stopped", true),
+            ("stopping", false),
+            ("error", false),
+            ("", false),
+        ] {
+            *state.lock().unwrap() = value;
+            assert_eq!(remote.probe_health().await.is_ok(), ready, "{value}");
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn detector_identity_is_rechecked_after_circuit_recovery_and_ttl() {
+        let fixtures =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../recognition/tests/fixtures");
+        let expected = taphoa_recognition::edge::ModelCard::load(
+            &fixtures.join("edge-models.json"),
+            &fixtures,
+        )
+        .unwrap()
+        .detector
+        .model;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let identity = expected.clone();
+        let app = Router::new().route(
+            "/v2/capabilities",
+            get(move || {
+                let call = counter.fetch_add(1, Ordering::SeqCst);
+                let checksum = if call.is_multiple_of(2) {
+                    identity.sha256.clone()
+                } else {
+                    "0".repeat(64)
+                };
+                let model_key = identity.id.clone();
+                async move {
+                    (
+                        [(header::CONTENT_TYPE, CONTENT_TYPE_V2)],
+                        wire::encode(&CapabilitiesResponse {
+                            version: VERSION_V2.into(),
+                            provider: "cpu".into(),
+                            models: vec![ModelCapability {
+                                model_key,
+                                dim: 0,
+                                checksum,
+                                preprocessing: DETECTOR_CAPABILITY.into(),
+                            }],
+                        })
+                        .unwrap(),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut remote = RemoteModels::new(&url, TOKEN, AppState::default()).unwrap();
+        remote.edge_detector = Some(expected);
+        remote.set_health(0, Ok(()));
+        tokio::task::spawn_blocking(move || {
+            remote.check_edge_detector().unwrap();
+            remote.check_edge_detector().unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            remote.set_health(1, Err(FailureReason::new("unit_failure")));
+            remote.set_health(2, Ok(()));
+            assert!(matches!(
+                remote.check_edge_detector(),
+                Err(CallError::Unavailable("worker_detector_model"))
+            ));
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+            remote.check_edge_detector().unwrap();
+            let mut verified = remote.detector_verified.lock().unwrap();
+            *verified = Some((3, Instant::now() - DETECTOR_IDENTITY_TTL));
+            drop(verified);
+            assert!(matches!(
+                remote.check_edge_detector(),
+                Err(CallError::Unavailable("worker_detector_model"))
+            ));
+            assert_eq!(calls.load(Ordering::SeqCst), 4);
+        })
+        .await
+        .unwrap();
+        server.abort();
+    }
 
     #[tokio::test]
     async fn finetune_client_authenticates_validates_and_opens_its_circuit() {
@@ -1955,7 +2085,8 @@ mod security_tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let remote = ready_remote(&url, token, AppState::default()).unwrap();
+        let mut remote = RemoteModels::new(&url, token, AppState::default()).unwrap();
+        remote.edge_embedder = true;
         assert!(remote.probe_health().await.is_ok());
         server.abort();
     }

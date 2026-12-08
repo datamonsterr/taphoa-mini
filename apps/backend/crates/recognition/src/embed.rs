@@ -182,7 +182,7 @@ impl OnnxEmbedder {
         Ok(Self {
             session: Mutex::new(load_session(&model.path, threads)?),
             model: model.id.clone(),
-            batch: usize::MAX,
+            batch: card.max_batch,
             spec: ModelSpec {
                 side: model.input_side,
                 mean: model.mean,
@@ -412,6 +412,32 @@ impl Embedder for MockEmbedder768 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires ONNX Runtime; set ORT_DYLIB_PATH"]
+    fn edge_embedding_batch_defaults_to_eight_and_accepts_card_override() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let mut card: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(fixtures.join("edge-models.json")).unwrap())
+                .unwrap();
+        for (override_value, expected) in [(None, 8), (Some(3), 3)] {
+            if let Some(value) = override_value {
+                card["embedder"]["max_batch"] = value.into();
+            }
+            let spec =
+                crate::edge::ModelCard::parse(&serde_json::to_vec(&card).unwrap(), &fixtures)
+                    .unwrap();
+            let embedder = OnnxEmbedder::load_edge(&spec.embedder, 1).unwrap();
+            assert_eq!(embedder.batch, expected);
+            assert_eq!(
+                embedder
+                    .embed_crops(&vec![RgbImage::new(8, 8); 9])
+                    .unwrap()
+                    .len(),
+                9
+            );
+        }
+    }
+
     #[test]
     fn production_model_specs_have_distinct_preprocessing_output_and_identity() {
         let siglip = ModelSpec::siglip2();

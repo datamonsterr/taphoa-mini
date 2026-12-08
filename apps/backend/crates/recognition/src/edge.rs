@@ -5,10 +5,12 @@ use ort::{session::Session, value::Tensor};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     fs::File,
     io::{self, Read},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{LazyLock, Mutex},
+    time::SystemTime,
 };
 
 pub fn ort_threads(value: Option<&str>) -> io::Result<usize> {
@@ -21,6 +23,10 @@ pub fn ort_threads(value: Option<&str>) -> io::Result<usize> {
 }
 
 pub const MAX_EMBEDDING_DIM: usize = 16_000;
+
+fn default_max_batch() -> usize {
+    8
+}
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct ModelCard {
@@ -96,6 +102,8 @@ pub struct EmbedderSpec {
     #[serde(flatten)]
     pub model: ModelArtifact,
     pub output_dim: usize,
+    #[serde(default = "default_max_batch")]
+    pub(crate) max_batch: usize,
 }
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -127,6 +135,9 @@ impl ModelCard {
         {
             return Err(invalid("invalid edge model card"));
         }
+        if !(1..=64).contains(&card.embedder.max_batch) {
+            return Err(invalid("embedder.max_batch must be between 1 and 64"));
+        }
         for model in [&mut card.detector.model, &mut card.embedder.model] {
             if model.id.is_empty()
                 || model.id.len() > 128
@@ -153,6 +164,15 @@ impl ModelCard {
     }
 }
 
+struct ArtifactDigest {
+    size: u64,
+    modified: SystemTime,
+    sha256: String,
+}
+
+static VERIFIED_ARTIFACTS: LazyLock<Mutex<HashMap<PathBuf, ArtifactDigest>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
 impl ModelArtifact {
     pub fn fill(&self) -> [u8; 3] {
         match self.letterbox_fill {
@@ -162,8 +182,33 @@ impl ModelArtifact {
     }
 
     pub fn verify(&self) -> io::Result<()> {
-        let actual = artifact_sha256(&self.path)?;
-        if actual != self.sha256 {
+        let mut cache = VERIFIED_ARTIFACTS
+            .lock()
+            .map_err(|_| io::Error::other("artifact verification lock poisoned"))?;
+        let metadata = self.path.metadata()?;
+        let size = metadata.len();
+        let modified = metadata.modified()?;
+        let actual = match cache.get(&self.path) {
+            Some(entry) if entry.size == size && entry.modified == modified => entry,
+            _ => {
+                let sha256 = artifact_sha256(&self.path)?;
+                let metadata = self.path.metadata()?;
+                if metadata.len() != size || metadata.modified()? != modified {
+                    return Err(invalid(
+                        "model artifact changed during SHA-256 verification",
+                    ));
+                }
+                cache
+                    .entry(self.path.clone())
+                    .insert_entry(ArtifactDigest {
+                        size,
+                        modified,
+                        sha256,
+                    })
+                    .into_mut()
+            }
+        };
+        if actual.sha256 != self.sha256 {
             return Err(invalid(format!(
                 "SHA-256 mismatch for {} ({})",
                 self.id,
@@ -263,6 +308,10 @@ impl Segmenter for XyxyDetector {
         &self.spec.model.id
     }
 
+    fn supports_box_proposals(&self) -> bool {
+        true
+    }
+
     fn segment(&self, image: &[u8]) -> Result<Vec<Segment>, SegmentError> {
         self.detect(image, None)
     }
@@ -318,11 +367,17 @@ fn decode(
             "unexpected detector output shape {shape:?}"
         )));
     }
+    if data
+        .chunks_exact(fields)
+        .any(|row| !(0. ..=1.).contains(&row[4]))
+    {
+        return Err(inference("edge detector score must be in [0, 1]"));
+    }
     let mut candidates: Vec<_> = data
         .chunks_exact(fields)
         .filter_map(|row| {
             let score = row[4];
-            if !(post.conf..=1.).contains(&score) || !row[..4].iter().all(|v| v.is_finite()) {
+            if score < post.conf || !row[..4].iter().all(|v| v.is_finite()) {
                 return None;
             }
             let bbox = geom.unproject([row[0], row[1], row[2], row[3]]);

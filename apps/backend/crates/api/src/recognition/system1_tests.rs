@@ -36,22 +36,44 @@ fn basket_gate() {
     assert!(should_escalate([[Some(0.78), Some(0.5)]], 0.8, false));
 }
 
-#[test]
-fn budget_is_shared_atomic_and_resets_at_utc_day_boundary() {
-    let budget = DailyBudget::new(2);
-    let results = std::thread::scope(|s| {
-        (0..12)
-            .map(|_| s.spawn(|| budget.reserve(3)))
-            .collect::<Vec<_>>()
-            .into_iter()
-            .map(|result| usize::from(result.join().unwrap()))
-            .sum::<usize>()
-    });
-    assert_eq!(results, 2);
-    assert!(!budget.reserve(3));
-    assert!(budget.reserve(4));
-    assert!(!budget.reserve(3));
-    assert!(!DailyBudget::new(0).reserve(4));
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn budget_is_shared_atomic_and_resets_at_utc_day_boundary() {
+    let database = std::env::var("DATABASE_URL").expect("set DATABASE_URL for integration");
+    let first = sqlx::PgPool::connect(&database).await.unwrap();
+    let second = sqlx::PgPool::connect(&database).await.unwrap();
+    crate::MIGRATOR.run(&first).await.unwrap();
+    let day = chrono::NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+    let next = day.succ_opt().unwrap();
+    let reset = || {
+        sqlx::query("DELETE FROM system1_daily_budget WHERE utc_day IN ($1,$2)")
+            .bind(day)
+            .bind(next)
+            .execute(&first)
+    };
+    reset().await.unwrap();
+    let mut attempts = Vec::new();
+    for i in 0..12 {
+        let pool = if i % 2 == 0 {
+            first.clone()
+        } else {
+            second.clone()
+        };
+        attempts.push(tokio::spawn(async move {
+            reserve_budget(&pool, day, 2).await.unwrap()
+        }));
+    }
+    let mut accepted = 0;
+    for attempt in attempts {
+        accepted += usize::from(attempt.await.unwrap());
+    }
+    assert_eq!(accepted, 2);
+    second.close().await;
+    let restarted = sqlx::PgPool::connect(&database).await.unwrap();
+    assert!(!reserve_budget(&restarted, day, 2).await.unwrap());
+    assert!(!reserve_budget(&restarted, next, 0).await.unwrap());
+    assert!(reserve_budget(&restarted, next, 2).await.unwrap());
+    reset().await.unwrap();
 }
 
 fn basket() -> Basket {
@@ -200,5 +222,21 @@ async fn openrouter_posts_one_multimodal_batch_and_rejects_rate_limits() {
     assert_eq!(
         limited.rerank(&basket()).await.unwrap_err(),
         Failure::RateLimited
+    );
+}
+
+#[test]
+fn configured_edge_card_must_be_readable_even_with_provider_off() {
+    let result = System1::from_config(|key| match key {
+        "SYSTEM1_PROVIDER" => Some("off".into()),
+        "EDGE_MODELS_CARD" => Some("/nonexistent/taphoa-test-edge-card.json".into()),
+        _ => None,
+    });
+    assert!(
+        result
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("EDGE_MODELS_CARD")
     );
 }
