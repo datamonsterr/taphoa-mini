@@ -55,20 +55,65 @@ def test_pk_batches_pack_siblings_and_mix_reference_with_scene_views():
         assert set(i for i in batch if rows[i]["sku_id"] == "b") == {4, 5, 6}
 
 
-def test_backbone_loader_checks_resolution_and_uses_model_embedding_width(monkeypatch):
+@pytest.mark.parametrize(("backbone", "side", "width", "checkpointing"), [
+    ("google/siglip2-base-patch16-256", 256, 768, False),
+    ("google/siglip2-so400m-patch14-384", 384, 1152, True),
+])
+def test_backbone_loader_checks_resolution_and_uses_model_embedding_width(
+    monkeypatch, backbone, side, width, checkpointing,
+):
     torch = pytest.importorskip("torch")
     from ml.train import run_v3_embedder
 
-    vision = SimpleNamespace(config=SimpleNamespace(image_size=256, hidden_size=768))
-    model = SimpleNamespace(vision_model=SimpleNamespace(config=vision.config))
-    monkeypatch.setattr(run_v3_embedder, "build_siglip2_v3_model", lambda **kwargs: (model, [], True))
-    config = dict(backbone="google/siglip2-base-patch16-256", side=256, lora_rank=8,
-                  lora_alpha=16, unfreeze_last2=False, lora_lr=0.001, head_lr=0.001, block_lr=0.001)
-    assert train_iteration.build_embedder(config, torch.device("cpu")) == (model, [], 768)
-    with pytest.raises(ValueError, match="256"):
+    vision = SimpleNamespace(config=SimpleNamespace(image_size=side, hidden_size=width))
+    model = SimpleNamespace(vision_model=vision)
+
+    def build(**kwargs):
+        assert kwargs["model_name"] == backbone
+        assert kwargs["gradient_checkpointing"] == checkpointing
+        return model, [], True
+
+    monkeypatch.setattr(run_v3_embedder, "build_siglip2_v3_model", build)
+    config = dict(backbone=backbone, side=side, lora_rank=8, lora_alpha=16,
+                  unfreeze_last2=False, lora_lr=0.001, head_lr=0.001, block_lr=0.001)
+    if checkpointing:
+        config["gradient_checkpointing"] = True
+    assert train_iteration.build_embedder(config, torch.device("cpu")) == (model, [], width)
+    assert train_iteration.embedder_preprocessing(config) == {
+        "embedder_size": side,
+        "embedder_mean": [0.5] * 3,
+        "embedder_std": [0.5] * 3,
+        "embedder_letterbox": True,
+    }
+    with pytest.raises(ValueError, match=str(side)):
         train_iteration.build_embedder(config | {"side": 224}, torch.device("cpu"))
     with pytest.raises(ValueError, match="backbone"):
         train_iteration.build_embedder(config | {"backbone": "private/checkpoint"}, torch.device("cpu"))
+
+
+def test_checkpointed_siglip_vision_backpropagates_with_frozen_patch_embeddings(monkeypatch):
+    torch = pytest.importorskip("torch")
+    from transformers import SiglipConfig, SiglipModel
+
+    from ml.train import run_v3_embedder
+
+    tower = {"hidden_size": 16, "intermediate_size": 32, "num_attention_heads": 4}
+    model = SiglipModel(SiglipConfig(
+        vision_config=tower | {"num_hidden_layers": 3, "image_size": 16, "patch_size": 8},
+        text_config=tower | {"num_hidden_layers": 1, "vocab_size": 16},
+    ))
+    monkeypatch.setattr(run_v3_embedder.AutoModel, "from_pretrained", lambda _: model)
+    wrapper, groups, _ = run_v3_embedder.build_siglip2_v3_model(
+        "google/siglip2-so400m-patch14-384", 2, 4, True, 0.001, 0.001, 0.0001,
+        torch.device("cpu"), gradient_checkpointing=True,
+    )
+    layers = model.vision_model.encoder.layers
+    assert model.is_gradient_checkpointing
+    assert not model.vision_model.embeddings.patch_embedding.weight.requires_grad
+    assert not layers[0].mlp.fc1.weight.requires_grad
+    assert all(layer.mlp.fc1.weight.requires_grad for layer in layers[-2:])
+    wrapper.train()(torch.randn(2, 3, 16, 16)).square().mean().backward()
+    assert all(param.grad is not None for group in groups for param in group["params"])
 
 
 def test_metric_embedder_export_passes_locked_harness_with_multiple_crops(tmp_path):

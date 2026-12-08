@@ -640,7 +640,12 @@ def build_embedder(config: dict, device):
 
     if any(name in backbone for name in LEAKY_CHECKPOINTS):
         raise AssertionError(f"Backbone was trained on evaluation families: {backbone}")
-    if backbone not in {f"google/siglip2-base-patch16-{side}" for side in (224, 256, 384)}:
+    if backbone not in {
+        "google/siglip2-base-patch16-224",
+        "google/siglip2-base-patch16-256",
+        "google/siglip2-base-patch16-384",
+        "google/siglip2-so400m-patch14-384",
+    }:
         raise ValueError(f"Unsupported public embedder backbone: {backbone}")
     side = int(backbone.rsplit("-", 1)[-1])
     if config["side"] != side:
@@ -654,6 +659,7 @@ def build_embedder(config: dict, device):
         head_lr=config["head_lr"],
         block_lr=config["block_lr"],
         device=device,
+        gradient_checkpointing=config.get("gradient_checkpointing", False),
     )
     return model, param_groups, model.vision_model.config.hidden_size
 
@@ -780,11 +786,12 @@ def train_embedder(
 
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
     amp_type = (
-        torch.bfloat16 if cuda and torch.cuda.is_bf16_supported() else torch.float16
+        torch.bfloat16 if cuda and torch.cuda.is_bf16_supported(including_emulation=False) else torch.float16
     )
     scaler = torch.amp.GradScaler("cuda", enabled=cuda and amp_type == torch.float16)
 
-    for epoch in range(config["epochs"]):
+    checkpoint_epochs = set(config.get("checkpoint_epochs", []))
+    for epoch in range(1, config["epochs"] + 1):
         model.train()
         total_loss = 0.0
         total_background_loss = 0.0
@@ -822,9 +829,15 @@ def train_embedder(
             if background_count else ""
         )
         print(
-            f"Embedder epoch {epoch + 1} mean loss {total_loss / len(batches):.4f}{background_summary}",
+            f"Embedder epoch {epoch} mean loss {total_loss / len(batches):.4f}{background_summary}",
             flush=True,
         )
+        if epoch in checkpoint_epochs:
+            # Rebuild the public backbone and load these EMA weights over its trainable parameters.
+            torch.save(
+                {"epoch": epoch, "config": config, "ema": ema.shadow},
+                work_dir / f"checkpoint_epoch_{epoch:02d}.pt",
+            )
 
     ema.copy_to(model)
     return export_iteration_embedder(model.eval(), rows, work_dir, config, dim)

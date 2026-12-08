@@ -220,7 +220,7 @@ class BrandFamilyPKSampler(Sampler[list[int]]):
 
 
 class Siglip2VisionWrapper(nn.Module):
-    """Wraps SigLIP2 vision_model -> [B, 768] pooler_output (matches `embed.rs` output='output')."""
+    """Return the SigLIP2 vision pooler output at the backbone's embedding width."""
 
     def __init__(self, vision_model: nn.Module) -> None:
         super().__init__()
