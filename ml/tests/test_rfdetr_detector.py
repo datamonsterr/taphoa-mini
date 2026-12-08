@@ -103,23 +103,74 @@ def test_coco_rejects_protected_or_duplicate_image_bytes_before_writing(tmp_path
     assert not root.exists()
 
 
-def test_training_scope_rejects_shared_evaluation_skus(tmp_path):
-    from ml.autoresearch.train_rfdetr_retail import require_training_scope
+@pytest.fixture
+def training_scope(tmp_path, monkeypatch):
+    from ml.autoresearch import eval_harness as eh
+    from ml.autoresearch.train_rfdetr_retail import split_pool, write_coco
 
-    directory = tmp_path / "datasets"
-    directory.mkdir()
-    inventory = directory / "sku_scope.json"
+    rows = samples(tmp_path)
+    phase = "stage_b/0.20"
+    splits = split_pool(rows, seed=7)
+    write_coco(tmp_path / "datasets" / phase, splits, protected=set())
+    inventory = tmp_path / "datasets/sku_scope.json"
     inventory.write_text(
         json.dumps(
-            {"val_dev": ["shared-sku"], "locked_test": [], "unseen_index_test": []}
+            {
+                "val_dev": ["seen"],
+                "locked_test": ["seen"],
+                "unseen_index_test": ["seen"],
+            }
         )
     )
-    with pytest.raises(ValueError, match="val_dev=1"):
-        require_training_scope(tmp_path)
-    inventory.write_text(
-        json.dumps({"val_dev": [], "locked_test": [], "unseen_index_test": []})
+    protected = {
+        name: [
+            {
+                "image_sha256": str(index) * 64,
+                "items": [],
+                "planned_skus": ["unseen"] if name == "unseen_index_test" else ["seen"],
+            }
+        ]
+        for index, name in enumerate(("val_dev", "locked_test", "unseen_index_test"))
+    }
+    monkeypatch.setattr(eh, "verify_integrity", lambda **_: {"unseen_skus": ["unseen"]})
+    monkeypatch.setattr(
+        eh, "load_split", lambda _root, _manifest, name, **_: protected[name]
     )
-    require_training_scope(tmp_path)
+    return phase, inventory, protected, splits["train"][0][0]
+
+
+def test_training_scope_allows_shared_seen_skus(tmp_path, training_scope):
+    from ml.autoresearch.train_rfdetr_retail import require_training_scope
+
+    phase, *_ = training_scope
+    require_training_scope(tmp_path, (phase,), tmp_path)
+
+
+def test_training_scope_rejects_manifest_unseen_skus(tmp_path, training_scope):
+    from ml.autoresearch.train_rfdetr_retail import require_training_scope
+
+    phase, inventory, *_ = training_scope
+    for key in ("unseen_index_test", "training_skus"):
+        data = json.loads(inventory.read_text())
+        inventory.write_text(json.dumps(data | {key: ["unseen"]}))
+        with pytest.raises(ValueError, match="unseen"):
+            require_training_scope(tmp_path, (phase,), tmp_path)
+        inventory.write_text(json.dumps(data))
+
+
+@pytest.mark.parametrize("split", ["val_dev", "locked_test", "unseen_index_test"])
+def test_training_scope_rejects_protected_image_bytes(tmp_path, training_scope, split):
+    from ml.autoresearch.train_rfdetr_retail import require_training_scope
+
+    phase, _, protected, image = training_scope
+    folder = tmp_path / "datasets" / phase / "train"
+    # Replace image bytes while keeping its original digest in the COCO filename.
+    digest = hashlib.sha256(image.read_bytes()).hexdigest()
+    data = (tmp_path / "0.png").read_bytes() + b"protected"
+    (folder / f"{digest}.png").write_bytes(data)
+    protected[split][0]["image_sha256"] = hashlib.sha256(data).hexdigest()
+    with pytest.raises(ValueError, match="protected"):
+        require_training_scope(tmp_path, (phase,), tmp_path)
 
 
 def test_onnx_contract_and_parity(tmp_path):
@@ -188,3 +239,16 @@ def test_onnx_contract_and_parity(tmp_path):
     )
     boxes, _ = _detect(session, image, cfg)
     np.testing.assert_allclose(boxes, [[20, 0, 28, 16], [4, 0, 12, 16]], atol=1e-6)
+
+    screened = RFDETRDetectorONNX(MockRFDETR(), size=size, top_k=2, score_floor=0.8)
+    screened_path = tmp_path / "screened.onnx"
+    export_detector(screened, screened_path)
+    parity = verify_export(screened, screened_path, [image], threads=1)
+    assert parity["max_coordinate_error_px"] < 0.05
+    assert parity["score_floor"] == 0.8
+    screened_session = ort.InferenceSession(
+        str(screened_path), providers=["CPUExecutionProvider"]
+    )
+    (detections,) = screened_session.run(None, {"images": pixels[None]})
+    np.testing.assert_allclose(detections[0, 0], actual[0, 0], atol=1e-6)
+    np.testing.assert_array_equal(detections[0, 1], np.zeros(6))

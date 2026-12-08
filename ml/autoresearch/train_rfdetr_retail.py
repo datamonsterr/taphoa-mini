@@ -17,6 +17,7 @@ SOURCE = CACHE / "opus_w3_detr_pretrained"
 ARTIFACTS = CACHE / "pretrained_detectors/D6_rfdetr_retail_agnostic"
 CAPS = (0.20, 0.30, 0.40, 0.50, 0.60)
 SPLITS = ("train", "valid", "test")
+PROTECTED_SPLITS = tuple(name for name in eh.SPLITS if name != "photoreal_train")
 STAGE_B_EPOCHS = (2, 2, 2, 3, 3)
 
 
@@ -121,7 +122,7 @@ def prepare(root: Path, source: Path, benchmark: Path, seed: int) -> None:
     protected = {
         row["image_sha256"]
         for name, scenes in bench.items()
-        if name != "photoreal_train"
+        if name in PROTECTED_SPLITS
         for row in scenes
     }
     stage_a, _ = load_bundle(
@@ -171,8 +172,9 @@ def prepare(root: Path, source: Path, benchmark: Path, seed: int) -> None:
     sku_scope = {
         name: sorted(scene_skus(scenes) & training_skus)
         for name, scenes in bench.items()
-        if name != "photoreal_train"
+        if name in PROTECTED_SPLITS
     }
+    sku_scope["training_skus"] = sorted(training_skus)
 
     stage_a_splits = split_pool(stage_a, seed)
     stage_b = {
@@ -223,8 +225,8 @@ def prepare(root: Path, source: Path, benchmark: Path, seed: int) -> None:
         "checks Phase-3 annotations and seen-SKU membership, and rejects protected digests in every COCO split. "
         "Stage A inherits the audited W3 brand and perceptual-hash screening. The parity probes are kept "
         "separately from both training stages.\n\n"
-        "Known training and evaluation SKU intersections are recorded in `datasets/sku_scope.json`. "
-        "The training command requires those intersections to be empty.\n\n"
+        "The training command rejects any overlap with manifest unseen SKUs or protected image SHA-256 digests. "
+        "Known SKU memberships and their evaluation intersections are recorded in `datasets/sku_scope.json`.\n\n"
         "Stage A imagery uses CC BY 4.0. W3 masked the scene exterior. Phase-3 assets and photoreal scenes retain "
         "their source terms. [Iranian Snack and Chips Detection dataset]"
         "(https://www.kaggle.com/datasets/halfbloodhamed/iranian-snack-and-chips-detection-yolo-format)\n\n"
@@ -244,19 +246,68 @@ def scene_skus(scenes: list[dict]) -> set[str]:
     }
 
 
-def require_training_scope(root: Path) -> None:
+def require_training_scope(
+    root: Path, phases: tuple[Path, ...], benchmark: Path
+) -> None:
+    manifest = eh.verify_integrity(benchmark_root=benchmark)
+    unseen = set(manifest["unseen_skus"])
+    protected = [
+        scene
+        for name in PROTECTED_SPLITS
+        for scene in eh.load_split(benchmark, manifest, name, unlock_test=True)
+    ]
     scope = json.loads((root / "datasets/sku_scope.json").read_text())
-    if set(scope) != set(eh.SPLITS) - {"photoreal_train"}:
-        raise ValueError("Training requires an SKU audit for all evaluation splits")
-    shared = ", ".join(f"{name}={len(skus)}" for name, skus in scope.items() if skus)
+    if (
+        not isinstance(scope, dict)
+        or set(scope) - {"training_skus", *PROTECTED_SPLITS}
+        or set(PROTECTED_SPLITS) - scope.keys()
+        or any(
+            not isinstance(skus, list) or any(not isinstance(sku, str) for sku in skus)
+            for skus in scope.values()
+        )
+    ):
+        raise ValueError(
+            "Training requires a valid SKU audit for all evaluation splits"
+        )
+    # Older audits only recorded intersections with evaluation splits.
+    if "training_skus" not in scope and unseen - scene_skus(protected):
+        raise ValueError("Legacy SKU audit does not cover all manifest unseen SKUs")
+    shared = unseen.intersection(sku for skus in scope.values() for sku in skus)
     if shared:
         raise ValueError(
-            f"W3 training data contains protected evaluation SKUs ({shared})"
+            f"Training data contains manifest unseen SKUs: {sorted(shared)}"
         )
+
+    protected_digests = {row["image_sha256"] for row in protected}
+    for phase in phases:
+        for name in SPLITS:
+            folder = root / "datasets" / phase / name
+            images = json.loads((folder / "_annotations.coco.json").read_text())[
+                "images"
+            ]
+            for row in images:
+                path = eh._relative_path(folder, row["file_name"])
+                digest = eh.sha256_file(path)
+                if digest in protected_digests:
+                    raise ValueError(
+                        f"Training data contains a protected benchmark image: {path}"
+                    )
+                if digest != path.stem:
+                    raise ValueError(f"COCO image digest mismatch: {path}")
 
 
 def train(args) -> None:
-    require_training_scope(args.root)
+    bands = [
+        (index, Path("stage_b") / f"{cap:.2f}", epochs)
+        for index, (cap, epochs) in enumerate(zip(CAPS, STAGE_B_EPOCHS, strict=True))
+        if args.cap is None or cap == args.cap
+    ]
+    phases = (
+        (Path("stage_c"),)
+        if args.stage == "c"
+        else tuple(phase for _, phase, _ in bands)
+    )
+    require_training_scope(args.root, phases, args.benchmark)
     from rfdetr import RFDETRBase, RFDETRMedium
 
     root = args.root
@@ -270,9 +321,7 @@ def train(args) -> None:
             args.epochs or 10,
         )
         return
-    for index, (cap, epochs) in enumerate(zip(CAPS, STAGE_B_EPOCHS, strict=True)):
-        if args.cap is not None and cap != args.cap:
-            continue
+    for index, phase, epochs in bands:
         previous = (
             root / "stage_b" / f"{CAPS[index - 1]:.2f}" / "complete.pt"
             if index
@@ -281,7 +330,7 @@ def train(args) -> None:
         fit_phase(
             args,
             model_class,
-            Path("stage_b") / f"{cap:.2f}",
+            phase,
             previous,
             args.epochs or epochs,
         )
@@ -348,7 +397,7 @@ def fit_checkpoint(
     )
 
 
-def export(root: Path, threads: int) -> None:
+def export(root: Path, threads: int, score_floor: float = 0.0) -> None:
     import torch
     from rfdetr import RFDETR
 
@@ -361,7 +410,9 @@ def export(root: Path, threads: int) -> None:
     torch.set_num_threads(threads)
     checkpoint = root / "rfdetr_retail_stage_c.pt"
     model = RFDETR.from_checkpoint(checkpoint, device="cpu")
-    wrapper = RFDETRDetectorONNX(model.model.model, model.model_config.resolution)
+    wrapper = RFDETRDetectorONNX(
+        model.model.model, model.model_config.resolution, score_floor=score_floor
+    )
     probes = sorted((root / "datasets/parity_val_dev").iterdir())
 
     def images():
@@ -379,7 +430,7 @@ def export(root: Path, threads: int) -> None:
             probe_sha256=[path.stem for path in probes], detector_size=wrapper.size
         )
         path.replace(root / path.name)
-    (root / "onnx_parity.json").write_text(json.dumps(parity, indent=2) + "\n")
+    (root / "detector.parity.json").write_text(json.dumps(parity, indent=2) + "\n")
     print(json.dumps(parity, indent=2))
 
 
@@ -393,6 +444,7 @@ def main() -> None:
     convert.add_argument("--seed", type=int, default=5070)
     fit = commands.add_parser("train")
     fit.add_argument("stage", choices=["b", "c"])
+    fit.add_argument("--benchmark", type=Path, default=eh.BENCHMARK_ROOT)
     fit.add_argument(
         "--cap",
         type=float,
@@ -409,6 +461,7 @@ def main() -> None:
     fit.add_argument("--freeze-encoder", action="store_true")
     emit = commands.add_parser("export")
     emit.add_argument("--threads", type=int, default=4)
+    emit.add_argument("--score-floor", type=float, default=0.0)
     args = parser.parse_args()
     if args.command == "prepare":
         prepare(args.root, args.source, args.benchmark, args.seed)
@@ -417,7 +470,7 @@ def main() -> None:
             parser.error("--cap is only valid for Stage B")
         train(args)
     else:
-        export(args.root, args.threads)
+        export(args.root, args.threads, args.score_floor)
 
 
 if __name__ == "__main__":

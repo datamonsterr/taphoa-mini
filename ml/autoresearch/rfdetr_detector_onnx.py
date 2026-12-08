@@ -18,11 +18,16 @@ from ml.autoresearch.detr_detector_onnx import (
 
 
 class RFDETRDetectorONNX(nn.Module):
-    def __init__(self, detector: nn.Module, size: int, top_k: int = 300):
+    def __init__(
+        self, detector: nn.Module, size: int, top_k: int = 300, score_floor: float = 0.0
+    ):
         super().__init__()
+        if not 0 <= score_floor <= 1:
+            raise ValueError("Score floor must be between 0 and 1")
         self.detector = detector
         self.size = size
         self.top_k = top_k
+        self.score_floor = score_floor
         self.register_buffer(
             "mean",
             torch.tensor(IMAGENET_MEAN, dtype=torch.float32)[None, :, None, None],
@@ -46,9 +51,15 @@ class RFDETRDetectorONNX(nn.Module):
         xyxy = (
             torch.cat((centers - half_sizes, centers + half_sizes), dim=-1) * self.size
         )
-        return torch.cat(
+        detections = torch.cat(
             (xyxy, scores.unsqueeze(-1), torch.zeros_like(scores).unsqueeze(-1)), dim=-1
         )
+        if self.score_floor:
+            # Pad below-floor rows to preserve the static shape for fusion.
+            return torch.where(
+                scores.unsqueeze(-1) >= self.score_floor, detections, 0.0
+            )
+        return detections
 
 
 @torch.inference_mode()
@@ -131,4 +142,5 @@ def verify_export(
         "max_coordinate_error_px": maximum,
         "max_score_error": max(row["max_score_error"] for row in comparisons),
         "reordered_queries": sum(row["reordered_queries"] for row in comparisons),
+        "score_floor": wrapper.score_floor,
     }
