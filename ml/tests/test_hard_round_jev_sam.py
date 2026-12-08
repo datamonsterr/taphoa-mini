@@ -1,6 +1,7 @@
 import base64
 import io
 import json
+import urllib.error
 from email.parser import BytesParser
 from email.policy import default
 from pathlib import Path
@@ -179,10 +180,10 @@ def jev_response(count):
 
 def test_jev_multipart_order_and_fractional_geometry(tmp_path, monkeypatch):
     photo = tmp_path / "photo.jpg"
-    photo.write_bytes(b"scene fixture")
+    Image.new("RGB", (200, 100), "blue").save(photo)
     refs = {"skuB": tmp_path / "b.png", "skuA": tmp_path / "a.jpg"}
-    for sku, ref in refs.items():
-        ref.write_bytes(sku.encode())
+    Image.new("RGBA", (178, 304), "red").save(refs["skuB"])
+    Image.new("RGB", (400, 300), "green").save(refs["skuA"])
 
     def post(request, *, timeout):
         assert request.full_url == "https://api.typesafe.ai/v1/systemone"
@@ -199,17 +200,21 @@ def test_jev_multipart_order_and_fractional_geometry(tmp_path, monkeypatch):
         assert list(state["reference_products"]) == list(refs)
         assets = payload["assets"]
         assert assets["scene_img"] == {"type": "image", "part": "scene_file"}
-        assert parts["scene_file"] == ("image/jpeg", photo.read_bytes())
+        assert parts["scene_file"][0] == "image/jpeg"
+        with Image.open(io.BytesIO(parts["scene_file"][1])) as scene:
+            assert scene.size == (512, 256)
         for i, (sku, ref) in enumerate(refs.items()):
             ref_file = f"ref_file_{i}"
             assert assets[state["reference_products"][sku]] == {
                 "type": "image",
                 "part": ref_file,
             }
-            assert parts[ref_file] == (
-                "image/png" if ref.suffix == ".png" else "image/jpeg",
-                ref.read_bytes(),
-            )
+            assert parts[ref_file][0] == "image/jpeg"
+            with Image.open(io.BytesIO(parts[ref_file][1])) as normalized:
+                assert normalized.mode == "RGB"
+                if sku == "skuB":
+                    assert normalized.size == (384, 384)
+                    assert normalized.getpixel((0, 0)) == (240, 240, 240)
             for question, kind in (("present", "noul"), ("box", "box")):
                 row = payload["questions"][f"{question}_{i}"]
                 assert row["type"] == kind
@@ -223,6 +228,63 @@ def test_jev_multipart_order_and_fractional_geometry(tmp_path, monkeypatch):
         annotator.JevItem("skuB", 0.93, 0.85, [0, 25, 100, 80]),
         annotator.JevItem("skuA", 0.2, 0.85, [0, 25, 100, 80]),
     ]
+
+
+def test_http_retry_retries_transient_and_not_client_errors(monkeypatch):
+    calls = []
+
+    def flaky(request, *, timeout):
+        calls.append(request)
+        if len(calls) < 3:
+            raise urllib.error.HTTPError(request.full_url, 503, "busy", {}, None)
+        return "ok"
+
+    monkeypatch.setattr(annotator, "urlopen", flaky)
+    monkeypatch.setattr(annotator.time, "sleep", lambda _: None)
+    req = annotator.Request("https://example.test")
+    assert annotator.http_request(req, timeout=1) == "ok"
+    assert len(calls) == 3
+
+    calls.clear()
+    def bad(request, *, timeout):
+        calls.append(request)
+        raise urllib.error.HTTPError(request.full_url, 400, "bad", {}, None)
+    monkeypatch.setattr(annotator, "urlopen", bad)
+    with pytest.raises(urllib.error.HTTPError):
+        annotator.http_request(req, timeout=1)
+    assert len(calls) == 1
+
+
+def test_resume_and_scene_filter_ignore_unselected_missing_images(tmp_path, monkeypatch, capsys):
+    scenes = [
+        {"scene_id": sid, "skus": []} for sid in generator.scene_ids(2)
+    ]
+    folder = tmp_path / "round"
+    folder.mkdir()
+    monkeypatch.setattr(annotator, "round_directory", lambda *_: folder)
+    monkeypatch.setattr(
+        annotator, "read_json",
+        lambda path: {"benchmark_round": 2, "scenes": scenes}
+        if Path(path).name == "scene_plan.json" else json.loads(Path(path).read_text()),
+    )
+    image_path = folder / f"{scenes[0]['scene_id']}.jpg"
+    Image.new("RGB", (300, 300)).save(image_path)
+    digest = annotator.eh.sha256_file(image_path)
+    out_path = folder / "annotations" / f"{scenes[0]['scene_id']}.json"
+    annotator.write_json(out_path, {
+        "image_sha256": digest, "annotation_version": annotator.ANNOTATION_VERSION,
+        "qa_flags": [],
+    })
+    invoked = []
+    monkeypatch.setattr(annotator, "florence_onnx_backend", lambda *_: (
+        lambda *args: invoked.append(args), {"backend": "fixture"}
+    ))
+    assert annotator.main([
+        "--round", "2", "--root", str(tmp_path), "--backend", "florence-onnx",
+        "--resume", "--scene-ids", scenes[0]["scene_id"],
+    ]) == 0
+    assert invoked == []
+    assert "Annotated 1 scenes" in capsys.readouterr().out
 
 
 def test_credentials_use_env_then_parse_file(tmp_path, monkeypatch):
@@ -403,10 +465,9 @@ def test_default_backend_to_prepare_manifest(catalog, tmp_path, monkeypatch):
             payload = json.loads(parts["request"][1])
             skus = payload["state"]["reference_products"]
             for sku, key in skus.items():
-                assert (
-                    parts[payload["assets"][key]["part"]][1]
-                    == (refs / f"{sku}.jpg").read_bytes()
-                )
+                with Image.open(io.BytesIO(parts[payload["assets"][key]["part"]][1])) as image:
+                    assert image.size == (384, 384)
+                    assert image.mode == "RGB"
             return json_response(jev_response(len(skus)))
         assert request.get_header("Authorization") == "Bearer meta-fixture"
         if request.full_url == "https://api.meta.ai/v1/files":

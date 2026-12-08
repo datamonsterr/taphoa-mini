@@ -9,6 +9,10 @@ import os
 import re
 import shlex
 import sys
+import time
+import socket
+import io
+import urllib.error
 from dataclasses import dataclass
 from itertools import chain
 from pathlib import Path
@@ -112,8 +116,10 @@ def multipart_request(url, headers, fields, images):
                 b"\r\n",
             ]
         )
-    for name, path in images:
-        extension = path.suffix.lower()
+    for entry in images:
+        name, path = entry[:2]
+        data_override = entry[2] if len(entry) > 2 else None
+        extension = ".jpg" if data_override is not None else path.suffix.lower()
         content_type = {
             ".png": "image/png",
             ".jpg": "image/jpeg",
@@ -124,7 +130,7 @@ def multipart_request(url, headers, fields, images):
                 f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"; '
                 f'filename="{name}{extension if content_type.startswith("image/") else ""}"\r\n'
                 f"Content-Type: {content_type}\r\n\r\n".encode(),
-                path.read_bytes(),
+                data_override if data_override is not None else path.read_bytes(),
                 b"\r\n",
             ]
         )
@@ -137,16 +143,59 @@ def multipart_request(url, headers, fields, images):
     )
 
 
+def http_request(request, *, timeout):
+    for attempt in range(3):
+        try:
+            return urlopen(request, timeout=timeout)
+        except urllib.error.HTTPError as exc:
+            if exc.code not in {429, 500, 502, 503, 504} or attempt == 2:
+                raise
+        except (urllib.error.URLError, TimeoutError, socket.timeout):
+            if attempt == 2:
+                raise
+        time.sleep(0.2 * (2**attempt))
+
+
+def jpeg_bytes(image):
+    output = io.BytesIO()
+    image.save(output, format="JPEG", quality=92)
+    return output.getvalue()
+
+
+def jev_image_parts(photo, references):
+    with Image.open(photo) as source:
+        scene = source.convert("RGB")
+    if min(scene.size) < 256:
+        scale = 256 / min(scene.size)
+        scene = scene.resize((round(scene.width * scale), round(scene.height * scale)), Image.Resampling.LANCZOS)
+        scene_data = jpeg_bytes(scene)
+    else:
+        scene_data = None
+    ref_data = {}
+    for sku, path in references.items():
+        with Image.open(path) as source:
+            normalize = min(source.size) < 256 or source.format != "JPEG" or source.mode != "RGB"
+            image = source.convert("RGB")
+        if normalize:
+            side = max(384, image.width, image.height)
+            canvas = Image.new("RGB", (side, side), (240, 240, 240))
+            canvas.paste(image, ((side-image.width)//2, (side-image.height)//2))
+            image = canvas
+        ref_data[sku] = jpeg_bytes(image)
+    return scene_data, ref_data
+
+
 def jev_detect(photo, size, references, key):
+    scene_data, normalized_refs = jev_image_parts(photo, references)
     state = {"checkout_photo": "scene_img", "reference_products": {}}
     assets = {"scene_img": {"type": "image", "part": "scene_file"}}
-    images = [("scene_file", photo)]
+    images = [("scene_file", photo, scene_data)]
     questions = {}
     for i, (sku, ref) in enumerate(references.items()):
         ref_key, part = f"ref_img_{i}", f"ref_file_{i}"
         state["reference_products"][sku] = ref_key
         assets[ref_key] = {"type": "image", "part": part}
-        images.append((part, ref))
+        images.append((part, ref, normalized_refs[sku]))
         product = f"product on the counter in `checkout_photo` matching `reference_products[{sku}]`"
         questions[f"present_{i}"] = {
             "type": "noul",
@@ -168,7 +217,7 @@ def jev_detect(photo, size, references, key):
         [("request", "application/json", json.dumps(payload).encode())],
         images,
     )
-    with urlopen(request, timeout=180) as response:
+    with http_request(request, timeout=180) as response:
         answers = json.load(response)["answers"]
     width, height = size
     detections = []
@@ -252,7 +301,7 @@ def sam_detect(photo, size, key):
         [("purpose", "text/plain", b"user_data")],
         [("file", photo)],
     )
-    with urlopen(upload, timeout=180) as response:
+    with http_request(upload, timeout=180) as response:
         file_id = json.load(response)["id"]
     payload = {
         "model": SAM_MODEL,
@@ -276,7 +325,7 @@ def sam_detect(photo, size, key):
         | {"Content-Type": "application/json", "Accept": "text/event-stream"},
         data=json.dumps(payload).encode(),
     )
-    with urlopen(request, timeout=180) as response:
+    with http_request(request, timeout=180) as response:
         return parse_sam_stream(response, size)
 
 
@@ -731,6 +780,8 @@ def main(argv=None):
         help="Champion preprocessing config for eval_harness.load_config",
     )
     parser.add_argument("--min-similarity", type=float)
+    parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--scene-ids", help="Comma-separated scene IDs to annotate")
     parser.add_argument(
         "--visibility-review",
         type=Path,
@@ -744,6 +795,11 @@ def main(argv=None):
         row["scene_id"] for row in scenes
     ] != scene_ids(args.round):
         parser.error("Scene plan IDs do not match the selected round")
+    if args.scene_ids:
+        selected = {value.strip() for value in args.scene_ids.split(",") if value.strip()}
+        if not selected or selected - set(scene_ids(args.round)):
+            parser.error("--scene-ids must contain IDs from the selected round")
+        scenes = [scene for scene in scenes if scene["scene_id"] in selected]
     reviews = read_json(args.visibility_review) if args.visibility_review else {}
     if set(reviews) - set(scene_ids(args.round)):
         parser.error("Visibility review contains scene IDs outside the selected round")
@@ -753,10 +809,21 @@ def main(argv=None):
         annotate, provenance = jev_sam_backend(args.references, scenes)
 
     needs_review = 0
+    completed = 0
     for scene in scenes:
         key = scene["scene_id"]
         path = directory / f"{key}.jpg"
         digest = eh.sha256_file(path)
+        output_path = directory / "annotations" / f"{key}.json"
+        if args.resume and output_path.is_file():
+            existing = read_json(output_path)
+            if (
+                existing.get("image_sha256") == digest
+                and existing.get("annotation_version") == ANNOTATION_VERSION
+            ):
+                completed += 1
+                needs_review += bool(existing.get("qa_flags"))
+                continue
         review = reviews.get(key)
         fractions = None
         if review is not None:
@@ -775,7 +842,7 @@ def main(argv=None):
         output = annotate(path, image, scene, fractions)
         needs_review += bool(output["qa_flags"])
         write_json(
-            directory / "annotations" / f"{key}.json",
+            output_path,
             output
             | {
                 "scene_id": key,
@@ -785,7 +852,8 @@ def main(argv=None):
                 "models": provenance,
             },
         )
-    print(f"Annotated {len(scenes)} scenes. {needs_review} have QA flags.")
+        completed += 1
+    print(f"Annotated {completed} scenes. {needs_review} have QA flags.")
     return 0
 
 
