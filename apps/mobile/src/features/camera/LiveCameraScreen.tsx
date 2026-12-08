@@ -14,7 +14,7 @@ import { shouldOpenInventory } from '@/components/camera/SwipeHandle';
 import { useVoiceInput } from '@/features/assistant/voice/useVoiceInput';
 import { useCanEnroll } from '@/features/auth/useMembership';
 import { useWarmRecognition } from '@/features/recognition/useWarmRecognition';
-import { useUploadImage } from '@/lib/api';
+import { useLookupBarcode, useUploadImage } from '@/lib/api';
 import { createScan } from '@/lib/api/images';
 import { formatVnd } from '@/lib/format';
 import { useT } from '@/lib/i18n';
@@ -72,6 +72,7 @@ import { useLiveAgent } from './useLiveAgent';
 import { useOneTripCapture } from './useOneTripCapture';
 import { useQuickCapture } from './useQuickCapture';
 import { UndoToast } from './UndoToast';
+import { useBarcodeScanner } from './useBarcodeScanner';
 import { useScanFeedback } from './useScanFeedback';
 import {
   logScanTiming,
@@ -231,8 +232,15 @@ export function LiveCameraScreen({
     (state) => state.shots.filter((shot) => shot.status === 'accepted').length,
   );
   const dispatch = useQuickEnrollStore((state) => state.dispatch);
+  /** The swap sheet's barcode fallback owns the scanner while true. */
+  const [barcodeSwapOn, setBarcodeSwap] = useState(false);
+  const barcodeSwapScan = useRef<(result: BarcodeScanningResult) => void>(noop);
   const handleBarcodeScanned = useCallback((result: BarcodeScanningResult) => {
     if (!scanningRef.current) return;
+    if (barcodeSwapScan.current !== noop) {
+      barcodeSwapScan.current(result);
+      return;
+    }
     if (validBarcode(result.data)) {
       setScannedBarcode(result.data);
       scanningRef.current = false;
@@ -267,6 +275,7 @@ export function LiveCameraScreen({
   });
 
   const [search, setSearch] = useState<Search>();
+  const barcodeSwap = barcodeSwapOn && !!search;
   const language = useSettingsStore((state) => state.language);
   const lines = useCartStore((state) => state.lines);
   const count = useCartStore(selectCount);
@@ -392,9 +401,9 @@ export function LiveCameraScreen({
       setCartOpen(true);
     },
   });
-  const voicePurpose = useRef<'live' | 'catalog' | 'enroll' | undefined>(
-    undefined,
-  );
+  const voicePurpose = useRef<
+    'live' | 'catalog' | 'enroll' | 'swap' | undefined
+  >(undefined);
   const searchCatalog = (text: string) =>
     setSearch((current) =>
       current?.item || current?.detection ? current : { query: text },
@@ -417,6 +426,10 @@ export function LiveCameraScreen({
         const values = parseNamePrice(text);
         if (values.name || values.price) setSpoken(values);
       } else if (voicePurpose.current === 'catalog') searchCatalog(text);
+      else if (voicePurpose.current === 'swap') {
+        voicePurpose.current = undefined;
+        setSearch((current) => current && { ...current, query: text });
+      }
     },
   });
 
@@ -726,6 +739,34 @@ export function LiveCameraScreen({
     }
     setSearch(undefined);
   };
+  const lookupBarcode = useLookupBarcode();
+  const { scan: scanSwapBarcode } = useBarcodeScanner({
+    enabled: barcodeSwap,
+    lookup: lookupBarcode,
+    onResult: (code, product) => {
+      setBarcodeSwap(false);
+      if (product)
+        pick({
+          id: product.id,
+          name: product.name ?? '',
+          price: product.price,
+          ...(product.images[0]?.url
+            ? { imageUrl: product.images[0].url }
+            : {}),
+        });
+      else setSearch((current) => current && { ...current, query: code });
+    },
+    onError: () => setBarcodeSwap(false),
+  });
+  useEffect(() => {
+    barcodeSwapScan.current = barcodeSwap ? scanSwapBarcode : noop;
+    if (barcodeSwap) scanningRef.current = true;
+    else if (!scanningBarcode) scanningRef.current = false;
+  }, [barcodeSwap, scanSwapBarcode, scanningBarcode]);
+  const speakSwapQuery = () => {
+    voicePurpose.current = 'swap';
+    void startVoice();
+  };
   const requestSwap = useCallback((item: CartLine) => {
     setSearch({ query: '', item });
   }, []);
@@ -911,7 +952,7 @@ export function LiveCameraScreen({
             },
           }) => setViewSize({ width, height })}
         >
-          {focused && frozen ? (
+          {focused && frozen && !barcodeSwap ? (
             <PostHogMaskView style={styles.livePhoto}>
               <Image
                 testID="live-camera-photo"
@@ -1020,6 +1061,35 @@ export function LiveCameraScreen({
                   <Text style={styles.liveCancelText}>Hủy</Text>
                 </Pressable>
               </View>
+              {search.item || search.detection ? (
+                <View style={styles.liveSearchHeader}>
+                  <Pressable
+                    testID="swap-barcode"
+                    accessibilityRole="button"
+                    accessibilityLabel="Quét mã vạch"
+                    accessibilityState={{ selected: barcodeSwap }}
+                    style={styles.liveCancel}
+                    onPress={() => setBarcodeSwap((on) => !on)}
+                  >
+                    <Text style={styles.liveCancelText}>
+                      {barcodeSwap ? 'Đang quét mã…' : 'Quét mã vạch'}
+                    </Text>
+                  </Pressable>
+                  {voiceAvailable ? (
+                    <Pressable
+                      testID="swap-voice"
+                      accessibilityRole="button"
+                      accessibilityLabel="Nói tên sản phẩm"
+                      style={styles.liveCancel}
+                      onPress={speakSwapQuery}
+                    >
+                      <Text style={styles.liveCancelText}>
+                        {listening ? 'Đang nghe…' : 'Nói tên'}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              ) : null}
               <CatalogSearch
                 key={search.query}
                 initialQuery={search.query}

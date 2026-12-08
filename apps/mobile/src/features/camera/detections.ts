@@ -24,7 +24,7 @@ function toStripItem(c: Candidate, fallbackName: string): StripItem {
   };
 }
 
-/** Scan result in the shape `DetectionOverlay` draws; the chosen candidate leads the strip. */
+/** Scan result in the shape the cart rows are built from; the chosen candidate leads the strip. */
 export function toOverlayDetections(
   scan: Scan,
   chosen: Record<string, string>,

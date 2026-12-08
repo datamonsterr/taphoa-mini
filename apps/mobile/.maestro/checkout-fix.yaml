@@ -1,9 +1,9 @@
 appId: com.datamonsterr.taphoamini
 ---
-# One-tap fixes on the frozen checkout photo. The emulator's virtual camera cannot be steered, so
-# the flow enrolls two products, scans, and exercises whatever row recognition produced
-# (cart row or pending row). Every step is guarded by `when`, so a clean scan still passes.
-# Covers: swap chips, box <-> row highlight, dismiss + undo, tap-to-add a missed item.
+# One-tap fixes on the frozen checkout photo. Deterministic like quick-enroll.yaml: enroll the
+# emulator's virtualscene camera, scan the same scene so it matches, then fix the result in place.
+# Detection ids are UUIDs, so box testIDs are matched by the uuid regex (this excludes the overlay,
+# the dismiss button and the SAM box). Swap chips (needs 2+ candidates) are covered by Jest.
 - runFlow: subflows/launch.yaml
 - runFlow: subflows/sign-in.yaml
 - runFlow:
@@ -11,63 +11,119 @@ appId: com.datamonsterr.taphoamini
     env:
       STORE_NAME: 'Tạp hóa Sửa nhanh'
       OWNER_NAME: 'Cô Ba'
-- runFlow:
-    file: subflows/enroll-product.yaml
-    env:
-      PRODUCT_NAME: 'Kẹo dừa'
-- tapOn:
-    id: 'live-cart-bubble'
-- extendedWaitUntil:
-    visible: 'Thanh toán, 1 món, 15.000đ'
-    timeout: 10000
-# Scan the frozen photo.
-- tapOn: 'Chụp để quét'
-- extendedWaitUntil:
-    visible:
-      id: 'camera-segmentation-overlay'
-    timeout: 30000
-- takeScreenshot: checkout-fix-01-frozen
-# Box -> row: tapping a box highlights its row (selected) and the box.
-- tapOn:
-    id: 'camera-segmentation-.*'
-    index: 0
-- assertVisible:
-    id: 'camera-segmentation-highlight'
-# Row -> box: tapping a row name highlights the matching box.
-- tapOn: 'Chọn Kẹo dừa'
-- assertVisible:
-    id: 'camera-segmentation-highlight'
-# Swap: the swap icon opens the Top-5 chips (thumbnail + name + price) and a catalog search chip.
+- longPressOn: 'Chụp để quét'
 - runFlow:
     when:
-      visible: 'Đổi Kẹo dừa'
+      visible: '(While using the app|Only this time|Allow|Chỉ khi dùng ứng dụng|Cho phép).*'
     commands:
-      - tapOn: 'Đổi Kẹo dừa'
-      - assertVisible: 'Tìm sản phẩm khác'
-      - takeScreenshot: checkout-fix-02-swap-chips
-      - tapOn: 'Đổi Kẹo dừa'
-# Dismiss from the box (x), then Undo restores the row.
+      - tapOn: '(While using the app|Only this time|Allow|Chỉ khi dùng ứng dụng|Cho phép).*'
+- extendedWaitUntil:
+    visible:
+      id: 'inline-enroll-bar'
+    timeout: 35000
+- tapOn: 'Tên (không bắt buộc)'
+- inputText: 'Banh sua nhanh'
+- pressKey: Enter
+- tapOn: 'Giá bán'
+- inputText: '17000'
+- pressKey: Enter
+- assertVisible: '17000'
+- extendedWaitUntil:
+    visible:
+      text: 'Lưu sản phẩm'
+      enabled: true
+    timeout: 90000
+- tapOn: 'Lưu sản phẩm'
+- extendedWaitUntil:
+    visible: 'Đã thêm Banh sua nhanh'
+    timeout: 30000
+# Still scan adds the matched product once background indexing finishes.
+- repeat:
+    while:
+      notVisible: 'Thanh toán, 1 món, 17.000đ'
+    times: 6
+    commands:
+      - runFlow:
+          when:
+            visible: 'Chụp lại'
+          commands:
+            - tapOn: 'Chụp lại'
+            - extendedWaitUntil:
+                visible: 'Sẵn sàng quét'
+                timeout: 15000
+      - tapOn: 'Chụp để quét'
+      - extendedWaitUntil:
+          visible: 'Chụp lại'
+          timeout: 15000
+      - extendedWaitUntil:
+          notVisible: 'Đang nhận diện…'
+          timeout: 45000
+- assertVisible:
+    id: 'live-camera-photo'
+- takeScreenshot: checkout-fix-01-frozen
+# The cart rows sit in the list under the photo; open it when only the bubble shows.
+- runFlow:
+    when:
+      notVisible:
+        id: 'segmented-cart-list'
+    commands:
+      - tapOn:
+          id: 'live-cart-bubble'
+- assertVisible:
+    id: 'segmented-cart-list'
+
+# Box -> row: tapping the box selects its cart row and highlights the box.
+- tapOn:
+    id: 'camera-segmentation-[0-9a-f]{8}-[0-9a-f-]+'
+- assertVisible:
+    id: 'camera-segmentation-highlight'
+- assertVisible:
+    text: 'Chọn Banh sua nhanh'
+    selected: true
+# Row -> box: tapping the row's name keeps the matching box highlighted.
+- tapOn: 'Chọn Banh sua nhanh'
+- assertVisible:
+    id: 'camera-segmentation-highlight'
+- takeScreenshot: checkout-fix-02-highlight
+
+# Swap: the swap icon opens the fix sheet with catalog search plus barcode and voice fallbacks.
+- tapOn: 'Đổi Banh sua nhanh'
+- assertVisible:
+    id: 'swap-barcode'
+- assertVisible: 'Quét mã vạch'
+- takeScreenshot: checkout-fix-03-swap
+- tapOn: 'Hủy'
+- assertVisible:
+    id: 'segmented-cart-list'
+
+# Dismiss from the box (x), then Undo restores the cart line.
 - tapOn:
     id: 'camera-segmentation-dismiss-.*'
 - assertVisible:
     id: 'undo-toast'
-- takeScreenshot: checkout-fix-03-dismissed
+- assertNotVisible: 'Thanh toán, 1 món, 17.000đ'
+- takeScreenshot: checkout-fix-04-dismissed
 - tapOn: 'Hoàn tác'
+- assertVisible: 'Thanh toán, 1 món, 17.000đ'
 - assertNotVisible:
     id: 'undo-toast'
-- assertVisible: 'Kẹo dừa'
-# Dismiss from the row trash button, then Undo again.
-- tapOn: 'Xóa Kẹo dừa'
+# Dismiss from the row (trash), then Undo again.
+- tapOn: 'Xóa Banh sua nhanh'
 - assertVisible:
     id: 'undo-toast'
 - tapOn: 'Hoàn tác'
-- assertVisible: 'Kẹo dừa'
-# Tap-to-add a missed item: tap an unboxed point on the photo -> pending row with a product picker.
+- assertVisible: 'Thanh toán, 1 món, 17.000đ'
+
+# Tap-to-add a missed item: a tap outside every box adds a pending row to pick a product for.
 - tapOn:
-    id: 'camera-segmentation-overlay'
-    point: '8%,12%'
+    point: '8%,30%'
 - extendedWaitUntil:
-    visible: 'Chọn sản phẩm'
-    timeout: 20000
-- takeScreenshot: checkout-fix-04-tap-to-add
-- tapOn: 'Chọn sản phẩm'
+    visible: 'Chọn sản phẩm để thêm'
+    timeout: 30000
+- takeScreenshot: checkout-fix-05-tap-to-add
+- tapOn:
+    id: 'pending-dismiss:.*'
+- assertVisible:
+    id: 'undo-toast'
+- tapOn: 'Hoàn tác'
+- assertVisible: 'Chọn sản phẩm để thêm'

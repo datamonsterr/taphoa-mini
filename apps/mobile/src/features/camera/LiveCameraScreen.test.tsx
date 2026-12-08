@@ -6,6 +6,7 @@ import {
 } from 'react-native-gesture-handler/jest-utils';
 
 import * as images from '@/lib/api/images';
+import * as api from '@/lib/api/products';
 import { setApiTransport } from '@/lib/api/client';
 import type { Scan } from '@/lib/api/types';
 import * as speech from '@/lib/speech';
@@ -529,6 +530,51 @@ test('removing a cart row shows an undo toast; undo restores it and sends undo f
   expect(onFeedbackEdit).toHaveBeenCalledWith(
     expect.objectContaining({ type: 'undo' }),
   );
+});
+
+async function openSwapSearch() {
+  mockCanDetect = false;
+  jest.spyOn(images, 'createScan').mockResolvedValue(scanResult);
+  const onFeedbackEdit = jest.fn();
+  await renderCamera({ onFeedbackEdit });
+  await fireEvent(screen.getByTestId('live-camera-finder'), 'layout', {
+    nativeEvent: { layout: { width: 360, height: 480 } },
+  });
+  await fireEvent.press(screen.getByRole('button', { name: 'Chụp để quét' }));
+  await waitFor(() => expect(useCartStore.getState().lines).toHaveLength(1));
+  const name = useCartStore.getState().lines[0]!.name;
+  await fireEvent.press(screen.getByRole('button', { name: `Đổi ${name}` }));
+  await fireEvent.press(
+    screen.getByRole('button', { name: 'Tìm sản phẩm khác' }),
+  );
+  return onFeedbackEdit;
+}
+
+test('swap search has a barcode fallback that swaps in the scanned product', async () => {
+  await api.patchProduct(PRODUCT_IDS.pepsi, { barcode: '4006381333931' });
+  const onFeedbackEdit = await openSwapSearch();
+  await fireEvent.press(screen.getByRole('button', { name: 'Quét mã vạch' }));
+  const { onBarcodeScanned } = mockPreview.mock.lastCall![0];
+  await act(async () => {
+    await onBarcodeScanned({ data: '4006381333931', type: 'ean13' });
+  });
+  await waitFor(() =>
+    expect(useCartStore.getState().lines).toContainEqual(
+      expect.objectContaining({ productId: PRODUCT_IDS.pepsi }),
+    ),
+  );
+  expect(onFeedbackEdit).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: 'swap',
+      selectedProductId: PRODUCT_IDS.pepsi,
+    }),
+  );
+});
+
+test('swap search offers a voice fallback button when voice is available', async () => {
+  await openSwapSearch();
+  expect(screen.getByTestId('swap-barcode')).toBeOnTheScreen();
+  expect(screen.getByTestId('swap-voice')).toBeOnTheScreen();
 });
 
 test.each(['entry', 'mode'])(

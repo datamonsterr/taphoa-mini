@@ -1,19 +1,13 @@
 export { AddButton } from './AddButton';
 export { AlternativesStrip, type StripItem } from './AlternativesStrip';
 export { CartPill } from './CartPill';
-export { DetectionBox, type BoxState } from './DetectionBox';
-export {
-  DetectionOverlay,
-  type CaptureMode,
-  type Detection,
-} from './DetectionOverlay';
+export type { CaptureMode, Detection } from './detectionTypes';
 export { EnrollButton } from './EnrollButton';
 export {
   PointOverlay,
   viewToPhoto,
   type PointOverlayProps,
 } from './PointOverlay';
-export { PricePill } from './PricePill';
 export { Shutter } from './Shutter';
 export { StripChip } from './StripChip';
 export { SwipeHandle } from './SwipeHandle';
