@@ -10,11 +10,11 @@ Edit `train_iteration.py`, `synth_config.yaml`, and candidate synthesis or infer
 
 Keep `eval_harness.py`, `benchmark_manifest.json`, `benchmark_manifest.sha256`, all split manifests and their scene images, and the evaluation reference assets fixed. Keep `locked_test` sealed until the stopping rule fires. Use only the 85 seen SKUs and `photoreal_train` for fitting detector and embedder weights, plus seen-only deterministic cut-paste. Keep `val_dev`, `unseen_index_test`, and the 15 unseen SKUs out of weight training. Use the same evaluation reference assets for every candidate. Reserve the unseen-index results for reporting rather than hypothesis selection.
 
-The benchmark combines a stratified 100-scene Gemini Lite batch with 45 pre-existing Banana families. Banana scenes also include six-item baskets. The canonical V2 unseen SKUs occur in 25 Banana families, so those families belong to `unseen_index_test`. The Lite plan reserves one unseen family at each requested basket size. The manifest records actual family counts and item-count histograms. Use it to verify family membership and SHA-256 locks.
+The benchmark combines a stratified 100-scene Gemini Lite batch with 45 pre-existing Banana families. Banana scenes also include six-item baskets. The canonical V3 unseen SKUs occur in 25 Banana families, so those families belong to `unseen_index_test`. The Lite plan reserves one unseen family at each requested basket size. The manifest records actual family counts and item-count histograms. Use it to verify family membership and SHA-256 locks.
 
 ## Set up a run
 
-Run from the repository root with a Python environment containing Pillow, NumPy, ONNX Runtime, and PyYAML. The training runtime also needs PyTorch, Ultralytics, OpenCV, and the V2 embedder dependencies used by `ml/train/`. Reuse the local benchmark cache or download the archive from Hugging Face. On Colab, use a GPU runtime and set `benchmark` to its cache or mounted archive path. The extracted `references_100_v2/` directory supplies evaluation galleries.
+Run from the repository root with a Python environment containing Pillow, NumPy, ONNX Runtime, and PyYAML. The training runtime also needs PyTorch, Ultralytics, OpenCV, and the V2 embedder dependencies used by `ml/train/`. Reuse the local benchmark cache or download the archive from Hugging Face. On Colab, use a GPU runtime and set `benchmark` to its cache or mounted archive path. The Hugging Face benchmark archive still extracts `references_100_v2/`. Gallery v3 is internal-evaluation-only under [ADR 0014](../../docs/adr/0014-reference-gallery-v3.md); archive publication remains pending licensing review.
 
 ```bash
 cache="$HOME/.cache/taphoa-ml"
@@ -26,7 +26,7 @@ benchmark="$cache/autoresearch_benchmark"
 python ml/autoresearch/loop_controller.py --benchmark-root "$cache/autoresearch_benchmark" verify-integrity
 ```
 
-The archive also extracts `references_100_v2/` beside `autoresearch_benchmark/`; pass that directory as `--gallery` to `eval_harness.py`. CI uses the same pinned HF dataset revision and the model revision recorded in `hf_artifacts.json`.
+The archive extracts `references_100_v2/` beside `autoresearch_benchmark/`; CI remains on v2 pending licensing review. For local evaluation, pass `--gallery "$HOME/.cache/taphoa-ml/references_100_v3"` to `eval_harness.py`; Gallery v3 is for internal evaluation only. CI uses the pinned HF dataset and model revisions recorded in `hf_artifacts.json`.
 
 ## Run one hypothesis
 
@@ -79,7 +79,7 @@ Stop at **`val_end_to_end_f1 >= 0.95`** or **five consecutive non-improving iter
 ```bash
 python ml/autoresearch/eval_harness.py --benchmark-root "$benchmark" \
   --detector "$best_detector" --embedder "$best_embedder" \
-  --gallery "$cache/references_100_v2" --config "$best_config" \
+  --gallery "$HOME/.cache/taphoa-ml/references_100_v3" --config "$best_config" \
   --unlock-test --include-index-test --output "$run/final_metrics.json"
 ```
 
@@ -89,6 +89,10 @@ python ml/autoresearch/eval_harness.py --benchmark-root "$benchmark" \
 2. Detector. Slice precision, recall, and exact count by basket size. Try threshold and NMS changes, then resolution or tiling for small products, then detector architectures with class-agnostic ONNX export.
 3. Embedder. Inspect look-alike confusions. Try stronger backbones, balanced sampling, metric losses, and DoRA with unchanged evaluation enrollments.
 4. Post-processing. Compare crop TTA, cosine rejection, and Top-K re-ranking. Test OCR on the shortlist for near-identical Vietnamese variants after establishing an image-only baseline.
+
+**Jev top-5 reranker.** On synthetic `val_dev`, compare the incumbent ranking with a `jev-1.14.0` Choice on each accepted detector crop. Give Jev the crop, an instruction to identify the exact product, and five SKU names shuffled with a fixed seed. Omit the original ranks and confidence scores. Keep the detector, gallery, candidate set, and rejection thresholds fixed. Report end-to-end F1, top-1 on matched boxes, and added p50 and p95 latency per scene.
+
+The annotated-crop pilot improved top-1 from 93/134 (69.4%) to 104/134 (77.6%). The shortlist covered 117/134 (87.3%), and median Jev latency was 380 ms per crop. End-to-end F1 on detector-generated crops is pending.
 
 ## Phase 2 latency and Phase 3 Rust
 
