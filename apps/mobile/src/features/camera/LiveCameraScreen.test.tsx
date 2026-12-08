@@ -194,7 +194,9 @@ test('captures and freezes one still, opens the cart, and pays directly', async 
   expect(useCartStore.getState().lines[0]?.qty).toBe(2);
 
   await fireEvent.press(screen.getByRole('button', { name: 'Đổi Coca bàn' }));
-  await fireEvent.press(screen.getByRole('button', { name: 'Trà bàn' }));
+  await fireEvent.press(
+    screen.getByRole('button', { name: 'Đổi sang Trà bàn, 15.000đ' }),
+  );
   expect(screen.getByText('Trà bàn')).toBeOnTheScreen();
   expect(onFeedbackEdit).toHaveBeenLastCalledWith(
     expect.objectContaining({
@@ -506,6 +508,29 @@ test('double tapping an identified mask removes its cart item and emits remove_f
   );
 });
 
+test('removing a cart row shows an undo toast; undo restores it and sends undo feedback', async () => {
+  mockCanDetect = false;
+  jest.spyOn(images, 'createScan').mockResolvedValue(scanResult);
+  const onFeedbackEdit = jest.fn();
+  await renderCamera({ onFeedbackEdit });
+  await fireEvent(screen.getByTestId('live-camera-finder'), 'layout', {
+    nativeEvent: { layout: { width: 360, height: 480 } },
+  });
+  await fireEvent.press(screen.getByRole('button', { name: 'Chụp để quét' }));
+  await waitFor(() => expect(useCartStore.getState().lines).toHaveLength(1));
+  const name = useCartStore.getState().lines[0]!.name;
+  await fireEvent.press(screen.getByRole('button', { name: `Xóa ${name}` }));
+  expect(useCartStore.getState().lines).toHaveLength(0);
+  await fireEvent.press(screen.getByRole('button', { name: 'Hoàn tác' }));
+  expect(useCartStore.getState().lines).toHaveLength(1);
+  expect(onFeedbackEdit).toHaveBeenCalledWith(
+    expect.objectContaining({ type: 'remove_fp' }),
+  );
+  expect(onFeedbackEdit).toHaveBeenCalledWith(
+    expect.objectContaining({ type: 'undo' }),
+  );
+});
+
 test.each(['entry', 'mode'])(
   'explicit receipt %s takes precedence over live checkout',
   async (param) => {
@@ -700,7 +725,9 @@ test('a swapped cart line stays linked to detections from a later scan', async (
   await waitFor(() => expect(useCartStore.getState().lines[0]?.qty).toBe(2));
 
   await fireEvent.press(screen.getByRole('button', { name: 'Đổi Coca bàn' }));
-  await fireEvent.press(screen.getByRole('button', { name: 'Trà bàn' }));
+  await fireEvent.press(
+    screen.getByRole('button', { name: 'Đổi sang Trà bàn, 15.000đ' }),
+  );
   await fireEvent.press(
     screen.getByTestId('camera-segmentation-new-detection'),
   );

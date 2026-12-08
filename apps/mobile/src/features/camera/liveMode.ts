@@ -7,7 +7,8 @@ export type ClientFeedbackEvent = {
     | 'qty_change'
     | 'tap_add'
     | 'add_missed'
-    | 'voice_glm';
+    | 'voice_glm'
+    | 'undo';
   scanId?: string;
   detectionId?: string;
   proposalId?: string;

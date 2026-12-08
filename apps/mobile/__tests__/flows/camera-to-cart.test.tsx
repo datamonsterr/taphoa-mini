@@ -65,7 +65,9 @@ it.each([false, true])(
         screen.getByRole('button', { name: `Đổi ${top!.name}` }),
       );
       await fireEvent.press(
-        screen.getByRole('button', { name: second!.name! }),
+        screen.getByRole('button', {
+          name: new RegExp(`^Đổi sang ${second!.name!}`),
+        }),
       );
     }
     await fireEvent.press(

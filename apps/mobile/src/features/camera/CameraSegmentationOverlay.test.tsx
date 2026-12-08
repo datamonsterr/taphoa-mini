@@ -251,3 +251,21 @@ test('resolves browser click coordinates relative to the press target', async ()
     platform.restore();
   }
 });
+
+test('the highlighted box has a one-tap dismiss button', async () => {
+  const onDismiss = jest.fn();
+  await render(
+    overlay({
+      selectedDetectionId: 'juice',
+      onDismiss,
+      getLabel: () => 'Nước cam',
+    }),
+  );
+  await fireEvent.press(screen.getByRole('button', { name: 'Bỏ Nước cam' }));
+  expect(onDismiss).toHaveBeenCalledWith(scan.detections[0]);
+});
+
+test('no dismiss button on an unselected box', async () => {
+  await render(overlay({ onDismiss: jest.fn() }));
+  expect(screen.queryByTestId('camera-segmentation-dismiss-juice')).toBeNull();
+});
