@@ -99,6 +99,10 @@ async fn serve(analytics: Option<Arc<PostHogAnalytics>>) -> anyhow::Result<()> {
         .map(taphoa_api::decisions::OpenRouterDecisions::new)
         .transpose()?
         .map(|client| Arc::new(client) as Arc<dyn taphoa_api::decisions::DecisionClient>);
+    state.system1 = taphoa_api::recognition::system1::System1::from_env().unwrap_or_else(|error| {
+        tracing::warn!(%error, "System-1 configuration invalid; using local recognition");
+        Default::default()
+    });
     state.assistant.config = Arc::new(assistant_config);
     state.assistant.model = assistant_model;
     if state.assistant.config.model_provider == ModelProvider::Scripted {

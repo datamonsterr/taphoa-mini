@@ -541,6 +541,7 @@ pub(crate) struct RatedDetection {
     pub class: MatchClass,
     pub candidates: Vec<CandidateDisplay>,
     pub observation: ProposalObservation,
+    pub system1_top_sim: f32,
     mask: Option<GrayImage>,
 }
 
@@ -620,7 +621,7 @@ pub(crate) struct ScanCatalog {
     #[sqlx(json)]
     hits: Vec<ScanHit>,
     #[sqlx(skip)]
-    gallery_acceptance: HashMap<Uuid, GalleryAcceptance>,
+    pub(super) gallery_acceptance: HashMap<Uuid, GalleryAcceptance>,
 }
 
 impl ScanCatalog {
@@ -775,6 +776,8 @@ struct ObservedCandidate {
 #[derive(Debug, Clone, Serialize)]
 struct PresentationMetadata {
     context: BanditContext,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    system1_selected: bool,
     #[serde(flatten)]
     decision: BanditDecision,
 }
@@ -1005,10 +1008,15 @@ pub(crate) fn rate_detections(
                 thumbnail: detection.thumbnail,
                 mask: detection.mask,
                 class,
+                system1_top_sim: raw_hits.first().map_or(0.0, |hit| hit.similarity),
                 candidates: candidate_displays(&display_hits, &products),
                 observation: ProposalObservation {
                     candidates: observed,
-                    presentation: PresentationMetadata { context, decision },
+                    presentation: PresentationMetadata {
+                        context,
+                        decision,
+                        system1_selected: false,
+                    },
                 },
             }
         })
@@ -1191,6 +1199,22 @@ pub(crate) struct DetectionMaskJson {
 }
 
 impl RatedDetection {
+    pub(super) fn apply_system1_choice(&mut self, candidate: CandidateDisplay, class: MatchClass) {
+        self.candidates
+            .retain(|vision| vision.snapshot.product_id != candidate.snapshot.product_id);
+        self.candidates.insert(0, candidate);
+        self.class = class;
+        self.observation.presentation.system1_selected = true;
+        let presentation = &mut self.observation.presentation.decision;
+        (presentation.executed_action, presentation.feasible_actions) =
+            if class == MatchClass::Matched {
+                (PresentationAction::Accept, &[PresentationAction::Accept])
+            } else {
+                (PresentationAction::Ask, &[PresentationAction::Ask])
+            };
+        presentation.propensity = 1.0;
+    }
+
     pub(crate) fn encode_mask(&mut self) -> Result<Option<DetectionMaskJson>, ApiError> {
         let Some(mask) = self.mask.take() else {
             return Ok(None);
@@ -1352,6 +1376,7 @@ pub(crate) struct ScanDraft {
     pub timings_ms: serde_json::Value,
     pub gallery_epoch: i64,
     pub policy_id: Option<i64>,
+    pub system1: super::system1::ScanEscalation,
 }
 
 #[derive(sqlx::FromRow)]
@@ -1386,6 +1411,7 @@ pub(crate) async fn persist_scan(
         timings_ms,
         gallery_epoch,
         policy_id,
+        system1,
     } = draft;
     let scan_id = Uuid::new_v4();
     let match_class = detections.first().map_or(MatchClass::Unknown, |d| d.class);
@@ -1395,7 +1421,14 @@ pub(crate) async fn persist_scan(
         actor: Some(actor.event_actor()),
         typ: "scan.completed",
         version: 1,
-        data: json!({"scan_id":scan_id,"mode":mode.as_str(),"detections":detections.len(),"timings":timings_ms,"model":embedder_model,"purpose":purpose.as_str(),"match_class":match_class,"latency_ms":latency_ms}),
+        data: json!({
+            "scan_id": scan_id, "mode": mode.as_str(), "detections": detections.len(),
+            "timings": timings_ms, "model": embedder_model, "purpose": purpose.as_str(),
+            "match_class": match_class, "latency_ms": latency_ms,
+            "escalated": system1.escalated, "api_provider": system1.api_provider,
+            "api_latency_ms": system1.api_latency_ms, "estimated_cost_usd": system1.estimated_cost_usd,
+            "fallback_reason": system1.fallback_reason,
+        }),
         change: None,
     };
     let payload = crate::events::envelope(&event, String::new(), DateTime::<Utc>::UNIX_EPOCH);
@@ -1916,6 +1949,7 @@ mod tests {
             embedding: vec![],
             thumbnail: vec![],
             class: MatchClass::Ambiguous,
+            system1_top_sim: 0.7,
             candidates: vec![CandidateDisplay {
                 snapshot: CandidateSnapshot {
                     product_id,
@@ -1930,6 +1964,7 @@ mod tests {
                 candidates: vec![],
                 presentation: PresentationMetadata {
                     context,
+                    system1_selected: false,
                     decision: BanditDecision {
                         executed_action,
                         shadow_action: PresentationAction::Ask,
@@ -2046,6 +2081,7 @@ mod tests {
                 timings_ms: json!({}),
                 gallery_epoch: 0,
                 policy_id: None,
+                system1: Default::default(),
             },
             &[384, 768, 3].map(|dim| PersistDetection {
                 id: Uuid::new_v4(),
@@ -2070,6 +2106,7 @@ mod tests {
                         candidates: vec![],
                         presentation: PresentationMetadata {
                             context,
+                            system1_selected: false,
                             decision: BanditPolicy::shadow_default()
                                 .decide(context, PresentationAction::Unknown),
                         },

@@ -93,6 +93,7 @@ fn map_inner(envelope: &Value, members: &MemberLookup) -> Option<CaptureEvent> {
                 _ => return None,
             },
             latency_ms: read(data, "latency_ms")?,
+            system1: serde_json::from_value(data.clone()).ok(),
         },
         "sale.created" => {
             let payment_method = read(data, "payment_method")?;
@@ -299,6 +300,12 @@ mod tests {
                 json!({"purpose":"checkout","match_class":"ambiguous","latency_ms":25}),
                 "scan_completed",
                 json!({"purpose":"checkout","match_class":"ambiguous","latency_ms":25}),
+            ),
+            (
+                "scan.completed",
+                json!({"purpose":"checkout","match_class":"ambiguous","latency_ms":25,"escalated":true,"api_provider":"typesafe","api_latency_ms":18,"estimated_cost_usd":0.001,"fallback_reason":"timeout","ocr_hint":"excluded"}),
+                "scan_completed",
+                json!({"purpose":"checkout","match_class":"ambiguous","latency_ms":25,"escalated":true,"api_provider":"typesafe","api_latency_ms":18,"estimated_cost_usd":0.001,"fallback_reason":"timeout"}),
             ),
             (
                 "sale.created",
