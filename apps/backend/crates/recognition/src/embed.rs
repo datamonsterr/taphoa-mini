@@ -136,6 +136,7 @@ pub struct OnnxEmbedder {
     model: String,
     batch: usize,
     spec: ModelSpec,
+    fill: Option<[u8; 3]>,
 }
 
 /// Compatibility name for callers explicitly requesting the DINOv2 model.
@@ -146,12 +147,15 @@ impl OnnxEmbedder {
     pub const DEFAULT_SIDE: u32 = 112;
 
     pub fn load(model: &Path, threads: usize) -> Result<Self, EmbedError> {
-        let side = std::env::var("EMBED_SIDE")
+        Self::load_with_side(model, threads, Self::configured_side())
+    }
+
+    pub fn configured_side() -> u32 {
+        std::env::var("EMBED_SIDE")
             .ok()
             .and_then(|v| v.parse().ok())
             .filter(|s: &u32| *s >= 56 && *s <= EMBED_SIDE && s.is_multiple_of(14))
-            .unwrap_or(Self::DEFAULT_SIDE);
-        Self::load_with_side(model, threads, side)
+            .unwrap_or(Self::DEFAULT_SIDE)
     }
 
     pub fn load_with_side(model: &Path, threads: usize, side: u32) -> Result<Self, EmbedError> {
@@ -163,34 +167,59 @@ impl OnnxEmbedder {
         threads: usize,
         spec: ModelSpec,
     ) -> Result<Self, EmbedError> {
-        let environment = crate::ort_environment().map_err(inference)?;
-        let threads = if threads > 0 {
-            threads
-        } else {
-            std::thread::available_parallelism().map_or(2, |n| n.get())
-        };
-        let provider = crate::provider::Provider::from_env().map_err(inference)?;
-        let threads = provider.threads(threads);
-        let session = provider
-            .configure(Session::builder(&environment).map_err(inference)?)
-            .map_err(inference)?
-            .with_optimization_level(GraphOptimizationLevel::All)
-            .map_err(inference)?
-            .with_intra_threads(threads)
-            .map_err(inference)?
-            .with_intra_op_spinning(crate::ort_spinning())
-            .map_err(inference)?
-            .with_inter_op_spinning(crate::ort_spinning())
-            .map_err(inference)?
-            .commit_from_file(model)
-            .map_err(inference)?;
         Ok(Self {
-            session: Mutex::new(session),
+            session: Mutex::new(load_session(model, threads)?),
             model: spec.model_id(),
             batch: 8,
             spec,
+            fill: None,
         })
     }
+
+    pub fn load_edge(card: &crate::edge::EmbedderSpec, threads: usize) -> Result<Self, EmbedError> {
+        card.model.verify().map_err(inference)?;
+        let model = &card.model;
+        Ok(Self {
+            session: Mutex::new(load_session(&model.path, threads)?),
+            model: model.id.clone(),
+            batch: usize::MAX,
+            spec: ModelSpec {
+                side: model.input_side,
+                mean: model.mean,
+                std: model.std,
+                output: "output",
+                pooling: Pooling::Pooled,
+                dim: card.output_dim,
+                letterbox: true,
+                identity: "",
+            },
+            fill: Some(model.fill()),
+        })
+    }
+}
+
+pub(crate) fn load_session(model: &Path, threads: usize) -> Result<Session, EmbedError> {
+    let environment = crate::ort_environment().map_err(inference)?;
+    let threads = if threads > 0 {
+        threads
+    } else {
+        std::thread::available_parallelism().map_or(2, |n| n.get())
+    };
+    let provider = crate::provider::Provider::from_env().map_err(inference)?;
+    let threads = provider.threads(threads);
+    provider
+        .configure(Session::builder(&environment).map_err(inference)?)
+        .map_err(inference)?
+        .with_optimization_level(GraphOptimizationLevel::All)
+        .map_err(inference)?
+        .with_intra_threads(threads)
+        .map_err(inference)?
+        .with_intra_op_spinning(crate::ort_spinning())
+        .map_err(inference)?
+        .with_inter_op_spinning(crate::ort_spinning())
+        .map_err(inference)?
+        .commit_from_file(model)
+        .map_err(inference)
 }
 
 impl Embedder for OnnxEmbedder {
@@ -259,20 +288,39 @@ impl OnnxEmbedder {
                 if crop.width() == 0 || crop.height() == 0 {
                     return Err(EmbedError::InvalidImage("empty crop".into()));
                 }
-                if spec.letterbox {
+                if let Some(fill) = self.fill {
+                    crate::crop::normalize_letterbox(
+                        crop,
+                        slot,
+                        spec.side,
+                        spec.mean,
+                        spec.std,
+                        fill,
+                        image::imageops::FilterType::CatmullRom,
+                    );
+                } else if spec.letterbox {
                     normalize_with_stats(crop, slot, spec.side, spec.mean, spec.std);
                 } else {
                     crate::crop::normalize_into(crop, slot, spec.side);
                 }
             }
-            let outputs = session
-                .run(ort::inputs![
-                    "pixel_values" => Tensor::from_array(([chunk.len(), 3, side, side], input)).map_err(inference)?
-                ])
-                .map_err(inference)?;
-            let output = outputs
-                .get(spec.output)
-                .ok_or_else(|| inference(format!("missing output {}", spec.output)))?;
+            let tensor =
+                Tensor::from_array(([chunk.len(), 3, side, side], input)).map_err(inference)?;
+            let outputs = if self.fill.is_some() {
+                session.run(ort::inputs![tensor])
+            } else {
+                session.run(ort::inputs!["pixel_values" => tensor])
+            }
+            .map_err(inference)?;
+            let output = if self.fill.is_some() {
+                outputs.iter().next().map(|(_, tensor)| tensor)
+            } else {
+                outputs
+                    .iter()
+                    .find(|(name, _)| *name == spec.output)
+                    .map(|(_, tensor)| tensor)
+            }
+            .ok_or_else(|| inference(format!("missing output {}", spec.output)))?;
             let (shape, data) = output.try_extract_tensor::<f32>().map_err(inference)?;
             let tokens = match (spec.pooling, shape.len()) {
                 (Pooling::Pooled, 2) if shape[1] == dim as i64 => 1,
@@ -287,7 +335,13 @@ impl OnnxEmbedder {
                 if !v.iter().all(|x| x.is_finite()) || !v.iter().any(|x| *x != 0.) {
                     return Err(inference("model returned non-finite or zero embedding"));
                 }
-                l2_normalize(&mut v);
+                if self.fill.is_some() {
+                    let norm = v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>().sqrt();
+                    v.iter_mut()
+                        .for_each(|x| *x = (f64::from(*x) / norm) as f32);
+                } else {
+                    l2_normalize(&mut v);
+                }
                 out.push(v);
             }
         }

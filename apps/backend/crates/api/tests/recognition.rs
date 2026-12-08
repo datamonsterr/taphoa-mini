@@ -2158,3 +2158,130 @@ async fn scan_persist_waits_for_the_store_lock_and_allocates_its_outbox_id_after
         .await
         .unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires CI Postgres, Redis, S3 and ONNX Runtime"]
+async fn edge_scan_reindexes_references_and_excludes_same_dim_legacy_vectors() {
+    use taphoa_api::{
+        catalog::index_jobs::{self, WorkerConfig},
+        config::Config,
+        models::LazyModels,
+        recognition::pgvector::PgVectorIndex,
+    };
+    if std::env::var_os("ORT_DYLIB_PATH").is_none() {
+        eprintln!("SKIP edge scan fixture: set ORT_DYLIB_PATH");
+        return;
+    }
+    let (_, mut state, in_memory) = build_state(vec![]).await.expect("CI services");
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../recognition/tests/fixtures");
+    let config = Config::from_lookup(|key| match key {
+        "CLERK_ISSUER" => Some("https://test.clerk.accounts.dev".into()),
+        "EDGE_MODELS_CARD" => Some(fixtures.join("edge-models.json").display().to_string()),
+        "MODEL_DIR" => Some(fixtures.display().to_string()),
+        "EMBEDDER" | "SEGMENTER" => Some("edge".into()),
+        _ => None,
+    })
+    .unwrap();
+    state.embedder = None;
+    state.segmenter = None;
+    state.models = LazyModels::from_config(&config).unwrap();
+    let pool = state.postgres.as_ref().unwrap();
+    let index = Arc::new(PgVectorIndex::new(pool.clone()));
+    state.vector_index = Some(index.clone());
+    let app = router(state.clone());
+    let (store, member, token) = create_store(&app).await;
+    let (product, legacy_product) = seed_products(pool, store, member, &in_memory).await;
+    let photo = encode_png(image::RgbImage::from_pixel(80, 40, image::Rgb(RED)));
+    let storage = state.storage.as_ref().unwrap();
+    let image = Uuid::new_v4();
+    let key = format!("tests/{image}.png");
+    storage.put(&key, "image/png", photo.clone()).await.unwrap();
+    sqlx::query(
+        "INSERT INTO images (id, store_id, object_key, content_type, byte_size)
+                 VALUES ($1, $2, $3, 'image/png', $4)",
+    )
+    .bind(image)
+    .bind(store)
+    .bind(&key)
+    .bind(photo.len() as i64)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO product_images (product_id, image_id, position) VALUES ($1, $2, 0)")
+        .bind(product)
+        .bind(image)
+        .execute(pool)
+        .await
+        .unwrap();
+    let embedder = state.model_embedder().await.unwrap().unwrap();
+    let vector = embedder.embed(&photo).unwrap();
+    index
+        .upsert(
+            store,
+            legacy_product,
+            image,
+            "same-dimension-legacy",
+            vector.clone(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        index
+            .search(store, embedder.model(), &vector, 5)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    assert_eq!(
+        index_jobs::enqueue_model_backfill(pool, embedder.model(), Some(store))
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        index_jobs::enqueue_model_backfill(pool, embedder.model(), Some(store))
+            .await
+            .unwrap(),
+        0
+    );
+    assert!(
+        index_jobs::process_next_for_store(
+            pool,
+            state.embedding_holder().unwrap(),
+            storage.clone(),
+            state.inference_slots.clone(),
+            &WorkerConfig::default(),
+            &state,
+            store
+        )
+        .await
+        .unwrap()
+    );
+    assert_eq!(
+        index_jobs::enqueue_model_backfill(pool, embedder.model(), Some(store))
+            .await
+            .unwrap(),
+        0
+    );
+    let hits = index
+        .search(store, embedder.model(), &vector, 5)
+        .await
+        .unwrap();
+    assert_eq!(
+        hits.iter().map(|hit| hit.product_id).collect::<Vec<_>>(),
+        [product]
+    );
+
+    let (status, body, _) = post_scan(&app, &token, Some(&photo), &[]).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let detections = body["detections"].as_array().unwrap();
+    assert_eq!(detections.len(), 2, "{body}");
+    assert!(detections.iter().all(|d| d["mask"].is_null()));
+    assert!(body.to_string().contains(&product.to_string()), "{body}");
+    assert!(
+        !body.to_string().contains(&legacy_product.to_string()),
+        "{body}"
+    );
+}

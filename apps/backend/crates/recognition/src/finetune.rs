@@ -31,7 +31,7 @@ impl PrototypeFitter {
         mut request: FinetuneStoreRequest,
     ) -> Result<FinetuneStoreResponse, FinetuneError> {
         let dim = request.dim;
-        if !matches!(dim, 384 | 768)
+        if !(1..=crate::edge::MAX_EMBEDDING_DIM).contains(&dim)
             || !(3..=15).contains(&request.positives.len())
             || request.negatives.len() > 20
             || !(0.0..=1.0).contains(&request.min_threshold)

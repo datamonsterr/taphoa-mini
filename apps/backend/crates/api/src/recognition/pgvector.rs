@@ -63,6 +63,10 @@ const BATCH_SEARCH_768: &str = "SELECT q.ordinality, hit.product_id, hit.similar
     FROM unnest($3::vector[]) WITH ORDINALITY AS q(embedding, ordinality)
     CROSS JOIN LATERAL scan_search_products_768(q.embedding, $1, $2, $4, $5, $6) AS hit";
 
+const BATCH_SEARCH_OTHER: &str = "SELECT q.ordinality, hit.product_id, hit.similarity
+    FROM unnest($3::vector[]) WITH ORDINALITY AS q(embedding, ordinality)
+    CROSS JOIN LATERAL scan_search_products_other(q.embedding, $1, $2, $4, $5) AS hit";
+
 pub struct PgVectorIndex {
     pool: PgPool,
 }
@@ -210,6 +214,7 @@ impl VectorIndex for PgVectorIndex {
 }
 
 struct SearchBatch {
+    dim: usize,
     vectors: Vec<Vector>,
     fetch: i64,
     limit: i64,
@@ -231,6 +236,7 @@ impl SearchBatch {
             (fetch, None)
         };
         Ok(Self {
+            dim,
             vectors: embeddings
                 .iter()
                 .map(|embedding| Vector::from(embedding.to_vec()))
@@ -242,10 +248,10 @@ impl SearchBatch {
     }
 
     fn sql(&self) -> &'static str {
-        if self.votes.is_some() {
-            BATCH_SEARCH_768
-        } else {
-            BATCH_SEARCH_384
+        match self.dim {
+            384 => BATCH_SEARCH_384,
+            768 => BATCH_SEARCH_768,
+            _ => BATCH_SEARCH_OTHER,
         }
     }
 }

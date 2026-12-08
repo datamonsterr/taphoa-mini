@@ -664,7 +664,7 @@ impl Fitter {
         let embedder = self.embedder.get().await?;
         let model_key = embedder.model().to_owned();
         let dim = embedder.dim();
-        ensure!(matches!(dim, 384 | 768), "invalid embedder dimension");
+        embedding_column(dim)?;
         let segmenter = self
             .state
             .model_point_segmenter()
