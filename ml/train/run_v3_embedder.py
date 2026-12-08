@@ -359,10 +359,19 @@ def build_siglip2_v3_model(
     head_lr: float,
     block_lr: float,
     device: torch.device,
+    *,
+    gradient_checkpointing: bool = False,
 ) -> tuple[Siglip2VisionWrapper, list[dict[str, Any]], bool]:
     """Build SigLIP2 + DoRA/LoRA + unfrozen MAP head + lightly tuned last-2 vision blocks."""
     full_siglip = AutoModel.from_pretrained(model_name)
     vision = full_siglip.vision_model
+    if gradient_checkpointing:
+        # Non-reentrant checkpointing also backpropagates through frozen patch embeddings.
+        checkpoint_kwargs = {"use_reentrant": False}
+        if hasattr(full_siglip, "activation_checkpointing_enable"):
+            full_siglip.activation_checkpointing_enable(activation_checkpointing_kwargs=checkpoint_kwargs)
+        else:
+            full_siglip.gradient_checkpointing_enable(gradient_checkpointing_kwargs=checkpoint_kwargs)
     used_dora = True
     try:
         lora_cfg = LoraConfig(
@@ -389,10 +398,12 @@ def build_siglip2_v3_model(
         peft_vision = get_peft_model(vision, lora_cfg)
 
     if unfreeze_last2:
+        depth = vision.config.num_hidden_layers
+        last_layers = tuple(f"encoder.layers.{layer}." for layer in range(max(0, depth - 2), depth))
         for n, p in peft_vision.named_parameters():
             # Lightly adapt MLP & LayerNorms in last 2 blocks (avoid double-tuning LoRA q/k/v/out weights)
             if (
-                ("encoder.layers.10." in n or "encoder.layers.11." in n or "post_layernorm." in n)
+                (any(layer in n for layer in last_layers) or "post_layernorm." in n)
                 and "lora_" not in n
                 and not any(k in n for k in ("q_proj.base_layer", "k_proj.base_layer", "v_proj.base_layer", "out_proj.base_layer"))
             ):
