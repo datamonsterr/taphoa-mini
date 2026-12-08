@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -243,3 +244,67 @@ def test_rebaseline_restarts_best_and_plateau_tracking():
     rebased = loop_controller.status_for([*rows, row("baseline", 0.45), row("keep", 0.5)])
     assert rebased["best_f1"] == 0.5 and rebased["non_improving"] == 0
     assert rebased["iterations"] == 2 and rebased["best_iteration"] == "i0.5"
+
+
+def test_record_checks_gallery_against_active_rebaseline(tmp_path, monkeypatch):
+    old_digest, new_digest = "a" * 64, "b" * 64
+
+    def row(iteration, decision, f1, gallery):
+        return {
+            "iteration": iteration,
+            "decision": decision,
+            "val_end_to_end_f1": str(f1),
+            "seen_gallery_sha256": gallery,
+            "unseen_gallery_sha256": gallery,
+        }
+
+    def values(gallery, f1=0.8):
+        result = {key: 0.5 for key in loop_controller.FRACTIONS}
+        result.update({key: 1.0 for key in loop_controller.NONNEGATIVE})
+        result.update({key: "c" * 64 for key in loop_controller.DIGESTS})
+        result["val_end_to_end_f1"] = f1
+        result["unknown_auroc"] = 0.8
+        result["seen_gallery_sha256"] = gallery
+        result["unseen_gallery_sha256"] = gallery
+        return result
+
+    def record(rows, report, iteration, rebaseline=False):
+        monkeypatch.setattr(loop_controller, "report_fields", lambda *_: report)
+        args = SimpleNamespace(
+            iteration=iteration, hypothesis="gallery rebaseline test", metrics=tmp_path / "metrics.json",
+            commit="HEAD", rebaseline=rebaseline,
+        )
+        args.metrics.write_text("{}", encoding="utf-8")
+        ledger_path = tmp_path / f"{iteration}.tsv"
+        ledger_path.touch()
+        with ledger_path.open("r+", encoding="utf-8") as ledger:
+            return loop_controller.record(ledger, rows, args, "c" * 64)
+
+    monkeypatch.setattr(loop_controller.subprocess, "check_output", lambda *_a, **_k: "c" * 40)
+    v2 = row(loop_controller.BASELINE, "baseline", 0.72, old_digest)
+    v3 = row("iter_014_gallery_v3_rebaseline", "baseline", 0.78, new_digest)
+
+    assert record([v2], values(new_digest), "iter_014_gallery_v3_rebaseline", True)["decision"] == "baseline"
+    assert record([v2, v3], values(new_digest), "iter_015_v3_keep")["decision"] == "keep"
+    with pytest.raises(ValueError, match="reference SHA-256 differs"):
+        record([v2, v3], values(old_digest), "iter_015_v2_rejected")
+    assert record([v2], values(old_digest), "iter_001_existing")["decision"] == "keep"
+    with pytest.raises(ValueError, match="reference SHA-256 differs"):
+        record([v2], values(new_digest), "iter_001_changed")
+
+
+def test_verify_locked_checks_only_active_benchmark_segment(tmp_path, monkeypatch):
+    active_digest = "b" * 64
+    monkeypatch.setattr(loop_controller, "sha256_file", lambda *_: active_digest)
+    monkeypatch.setattr(loop_controller, "verify_integrity", lambda **_: {})
+    rows = [
+        {"decision": "baseline", "benchmark_manifest_sha256": "a" * 64},
+        {"decision": "keep", "benchmark_manifest_sha256": "a" * 64},
+        {"decision": "baseline", "benchmark_manifest_sha256": active_digest},
+    ]
+
+    assert loop_controller.verify_locked(Path("manifest"), tmp_path, rows) == active_digest
+    rows[-1]["benchmark_manifest_sha256"] = "a" * 64
+    with pytest.raises(ValueError, match="manifest SHA-256 differs"):
+        loop_controller.verify_locked(Path("manifest"), tmp_path, rows)
+    assert loop_controller.verify_locked(Path("manifest"), tmp_path, rows, rebaseline=True) == active_digest

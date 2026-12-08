@@ -95,18 +95,26 @@ def read_rows(ledger: TextIO) -> list[dict]:
     return rows
 
 
+def active_segment(rows: list[dict]) -> list[dict]:
+    """Return rows from the latest baseline onward."""
+    starts = [i for i, row in enumerate(rows) if row["decision"] == "baseline"]
+    return rows[starts[-1]:] if starts else rows
+
+
 def status_for(rows: list[dict]) -> dict:
     # A later baseline row (record --rebaseline) restarts best-F1 and plateau tracking.
-    starts = [i for i, row in enumerate(rows) if row["decision"] == "baseline"]
-    rows = rows[starts[-1]:] if starts else rows
-    status = loop_status(float(row["val_end_to_end_f1"]) for row in rows)
-    winner = max(rows, key=lambda row: float(row["val_end_to_end_f1"]), default=None)
+    segment = active_segment(rows)
+    status = loop_status(float(row["val_end_to_end_f1"]) for row in segment)
+    winner = max(segment, key=lambda row: float(row["val_end_to_end_f1"]), default=None)
     return status | {"best_iteration": winner["iteration"] if winner else None}
 
 
-def verify_locked(manifest: Path, benchmark_root: Path, rows: list[dict]) -> str:
+def verify_locked(
+    manifest: Path, benchmark_root: Path, rows: list[dict], *, rebaseline: bool = False
+) -> str:
     digest = sha256_file(manifest)
-    if any(row["benchmark_manifest_sha256"] != digest for row in rows):
+    segment = active_segment(rows)
+    if not rebaseline and any(row["benchmark_manifest_sha256"] != digest for row in segment):
         raise ValueError("Benchmark manifest SHA-256 differs from the recorded ledger")
     verify_integrity(manifest_path=manifest, benchmark_root=benchmark_root)
     return digest
@@ -148,7 +156,10 @@ def record(ledger: TextIO, rows: list[dict], args: argparse.Namespace, benchmark
     if status["stop"]:
         raise ValueError("Validation stopping rule reached")
     values = report_fields(json.loads(args.metrics.read_text(encoding="utf-8")), benchmark_sha256)
-    if rows and any(values[key] != rows[0][key] for key in GALLERY_DIGESTS):
+    segment = active_segment(rows)
+    if segment and not getattr(args, "rebaseline", False) and any(
+        values[key] != segment[0][key] for key in GALLERY_DIGESTS
+    ):
         raise ValueError("Evaluation reference SHA-256 differs from the baseline")
     commit = subprocess.check_output(
         ["git", "rev-parse", "--verify", "--end-of-options", f"{args.commit}^{{commit}}"],
@@ -336,7 +347,13 @@ def main() -> int:
             fcntl.flock(ledger, fcntl.LOCK_EX if writing else fcntl.LOCK_SH)
             rows = read_real_rows(ledger) if real else read_rows(ledger)
             verify = verify_locked_real if real else verify_locked
-            manifest_sha256 = verify(args.manifest, args.benchmark_root, rows)
+            if real:
+                manifest_sha256 = verify(args.manifest, args.benchmark_root, rows)
+            else:
+                manifest_sha256 = verify(
+                    args.manifest, args.benchmark_root, rows,
+                    rebaseline=writing and getattr(args, "rebaseline", False),
+                )
             if writing:
                 status = record(ledger, rows, args, manifest_sha256)
             elif args.command == "verify-integrity":
