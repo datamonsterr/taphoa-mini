@@ -9,7 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -20,6 +20,10 @@ from onnx import TensorProto, checker, compose, defs, external_data_helper, help
 
 OPSET = 17
 EXTERNAL_DATA_THRESHOLD = 1_800_000_000
+MAX_ONNX_BYTES = 2_147_483_647
+FP16_MIN_ELEMENTS = 1024
+FP16_MAX_ABS = 65000
+WEIGHT_INPUTS = {"Conv": (1,), "ConvTranspose": (1,), "Gemm": (0, 1), "MatMul": (0, 1)}
 EPSILON = 1e-12
 MIN_COSINE = 0.999
 PARITY_REPORT = "onnx_parity.json"
@@ -36,6 +40,15 @@ class ModelSpec:
         _positive_size(self.size, "model size")
         if not math.isfinite(self.weight) or self.weight <= 0:
             raise ValueError("model weight must be finite and positive")
+
+
+@dataclass
+class _WeightCandidate:
+    graph: onnx.GraphProto
+    tensor: onnx.TensorProto
+    consumers: list[tuple[onnx.NodeProto, int]] = field(default_factory=list)
+    value_info: list[onnx.ValueInfoProto] = field(default_factory=list)
+    exported: bool = False
 
 
 def _positive_size(size: int, label: str) -> None:
@@ -152,6 +165,67 @@ def _import_branch(model: onnx.ModelProto, imports: dict[str, int]) -> None:
             raise ValueError(f"conflicting opset versions for domain {domain!r}")
 
 
+def _store_fp16_weights(graph: onnx.GraphProto) -> set[str]:
+    names: set[str] = set()
+    initializer_names: set[str] = set()
+    candidates: list[_WeightCandidate] = []
+
+    def collect(scope: onnx.GraphProto, inherited: dict[str, _WeightCandidate]) -> None:
+        inputs = {value.name for value in scope.input}
+        initializers = {tensor.name for tensor in scope.initializer}
+        local = inputs | initializers | {name for node in scope.node for name in node.output}
+        names.update(local)
+        initializer_names.update(initializers)
+        visible = {name: use for name, use in inherited.items() if name not in local}
+        for tensor in scope.initializer:
+            if (tensor.name not in inputs and tensor.data_type == TensorProto.FLOAT
+                    and len(tensor.dims) >= 2 and math.prod(tensor.dims) >= FP16_MIN_ELEMENTS):
+                use = _WeightCandidate(scope, tensor)
+                visible[tensor.name] = use
+                candidates.append(use)
+        for value in scope.output:
+            names.add(value.name)
+            if value.name in visible:
+                visible[value.name].exported = True
+        for value in scope.value_info:
+            names.add(value.name)
+            if value.name in visible:
+                visible[value.name].value_info.append(value)
+        for node in scope.node:
+            for index, name in enumerate(node.input):
+                names.add(name)
+                if name in visible:
+                    visible[name].consumers.append((node, index))
+            for attribute in node.attribute:
+                if attribute.HasField("g"):
+                    collect(attribute.g, visible)
+
+    collect(graph, {})
+    for candidate in candidates:
+        if candidate.exported or not any(
+            not node.domain and index in WEIGHT_INPUTS.get(node.op_type, ())
+            for node, index in candidate.consumers
+        ):
+            continue
+        tensor = candidate.tensor
+        values = numpy_helper.to_array(tensor)
+        if not (-FP16_MAX_ABS <= values.min() and values.max() <= FP16_MAX_ABS):
+            continue
+        cast_output = f"{tensor.name}_fp32"
+        while cast_output in names:
+            cast_output += "_"
+        names.add(cast_output)
+        tensor.raw_data = numpy_helper.from_array(values.astype(np.float16)).raw_data
+        tensor.ClearField("float_data")
+        tensor.data_type = TensorProto.FLOAT16
+        for value in candidate.value_info:
+            value.type.tensor_type.elem_type = TensorProto.FLOAT16
+        for node, index in candidate.consumers:
+            node.input[index] = cast_output
+        candidate.graph.node.insert(0, helper.make_node("Cast", [tensor.name], [cast_output], to=TensorProto.FLOAT))
+    return initializer_names
+
+
 def _constant(graph: onnx.GraphProto, name: str, value, dtype=np.float32) -> str:
     graph.initializer.append(numpy_helper.from_array(np.asarray(value, dtype=dtype), name))
     return name
@@ -195,11 +269,14 @@ def _append_branch(
     return weighted
 
 
-def _save_model(model: onnx.ModelProto, output: Path, external_data_threshold: int) -> None:
+def _save_model(model: onnx.ModelProto, output: Path, external_data_threshold: int | None) -> None:
+    size = model.ByteSize()
+    if external_data_threshold is None and size > MAX_ONNX_BYTES:
+        raise ValueError("fused model exceeds the single-file ONNX limit after FP16 weight storage")
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output.parent) as temporary:
         staged = Path(temporary) / output.name
-        if model.ByteSize() >= external_data_threshold:
+        if external_data_threshold is not None and size >= external_data_threshold:
             # Publish a new sidecar before replacing the protobuf that refers to it.
             location = f"{output.name}.{uuid4().hex}.data"
             first_weight = next(tensor for tensor in model.graph.initializer if tensor.name == "fusion_weight_0")
@@ -226,8 +303,9 @@ def _save_model(model: onnx.ModelProto, output: Path, external_data_threshold: i
 def fuse_embedders(
     specs: list[ModelSpec], input_size: int, output: Path, *,
     external_data_threshold: int = EXTERNAL_DATA_THRESHOLD,
+    fp16_weights: bool = False,
 ) -> Path:
-    """Write an opset-17 ensemble of already-normalized SigLIP2 pixel models."""
+    """Write an opset-17 ensemble, embedding all data when fp16_weights is set."""
     _positive_size(input_size, "input size")
     if len(specs) < 2:
         raise ValueError("at least two model specs are required")
@@ -253,7 +331,12 @@ def fuse_embedders(
         except ValueError as exc:
             raise ValueError(f"{spec.path}: {exc}") from exc
         model.ir_version = max(model.ir_version, branch.ir_version)
-        compose.add_prefix(branch, f"b{index}_", inplace=True)
+        prefix = f"b{index}_"
+        initializer_names = _store_fp16_weights(branch.graph) if fp16_weights else ()
+        # Prefix captured initializers even when compose visits their subgraphs first.
+        compose.add_prefix_graph(
+            branch.graph, prefix, inplace=True, name_map={name: prefix + name for name in initializer_names},
+        )
         parts.append(_append_branch(graph, branch.graph, index, input_size, spec.size, weight_scale))
         del branch
     graph.node.append(helper.make_node("Concat", parts, ["fusion_concat"], axis=-1))
@@ -261,7 +344,7 @@ def fuse_embedders(
     graph.output.append(helper.make_tensor_value_info("embedding", TensorProto.FLOAT, ["batch", width]))
     del model.opset_import[:]
     model.opset_import.extend(helper.make_opsetid(domain, version) for domain, version in imports.items())
-    _save_model(model, output, external_data_threshold)
+    _save_model(model, output, None if fp16_weights else external_data_threshold)
     return output
 
 
@@ -371,11 +454,12 @@ def main() -> int:
     parser.add_argument("--models", nargs="+", required=True, metavar="PATH:SIZE:WEIGHT")
     parser.add_argument("--input-size", type=int, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--fp16-weights", action="store_true", help="Store eligible weights as FP16 in one ONNX file")
     parser.add_argument("--verify-images", nargs="+", type=Path, metavar="PATH")
     args = parser.parse_args()
     try:
         specs = parse_model_specs(args.models)
-        output = fuse_embedders(specs, args.input_size, args.output)
+        output = fuse_embedders(specs, args.input_size, args.output, fp16_weights=args.fp16_weights)
         report = verify_parity(specs, args.input_size, output, args.verify_images)
     except (OSError, ValueError, checker.ValidationError) as exc:
         parser.error(str(exc))

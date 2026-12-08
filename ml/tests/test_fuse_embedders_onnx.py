@@ -3,6 +3,7 @@
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -104,6 +105,141 @@ def test_fused_cpu_parity_and_dynamic_shapes(tmp_path, input_size, second_size, 
         assert np.all((actual * expected).sum(axis=1) / norms >= 0.99999)
 
 
+def test_fp16_weights_single_file_size_and_cpu_parity(tmp_path, monkeypatch):
+    from ml.autoresearch import fuse_embedders_onnx as fusion
+
+    first, second = tmp_path / "a.onnx", tmp_path / "b.onnx"
+    _model(first, 32, 32)
+    _model(second, 40, 32, external=True)
+    source = onnx.load(first)
+    graph = source.graph
+    graph.node[1].output[0] = "projected"
+    graph.node.extend([
+        onnx.helper.make_node("MatMul", ["flat", "weights"], ["shared"], name="shared_projection"),
+        onnx.helper.make_node("Add", ["projected", "shared"], ["pooled"]),
+    ])
+    graph.value_info.append(onnx.helper.make_tensor_value_info("weights", onnx.TensorProto.FLOAT, [3072, 32]))
+    onnx.save_model(source, first)
+    specs = fusion.parse_model_specs([f"{first}:32:1", f"{second}:40:1"])
+    fp32 = fusion.fuse_embedders(specs, 32, tmp_path / "fp32.onnx", fp16_weights=False)
+
+    checked = []
+    original_check_model = onnx.checker.check_model
+
+    def check_by_path(path):
+        assert isinstance(path, str)
+        checked.append(Path(path).name)
+        original_check_model(path)
+
+    monkeypatch.setattr(onnx.checker, "check_model", check_by_path)
+    fp16 = fusion.fuse_embedders(
+        specs, 32, tmp_path / "fp16" / "model.onnx", fp16_weights=True, external_data_threshold=1,
+    )
+    assert checked == [fp16.name]
+    assert list(fp16.parent.iterdir()) == [fp16]
+    assert fp16.stat().st_size < 0.6 * fp32.stat().st_size
+
+    model = onnx.load(fp16, load_external_data=False)
+    assert {item.domain: item.version for item in model.opset_import}[""] == 17
+    assert all(not tensor.external_data for tensor in model.graph.initializer)
+    assert all(value.type.tensor_type.elem_type == onnx.TensorProto.FLOAT
+               for value in (*model.graph.input, *model.graph.output))
+    initializers = {tensor.name: tensor for tensor in model.graph.initializer}
+    assert {name for name, tensor in initializers.items() if tensor.data_type == onnx.TensorProto.FLOAT16} == {
+        "b0_weights", "b1_weights",
+    }
+    for index in range(2):
+        name = f"b{index}_weights"
+        cast, = [node for node in model.graph.node if list(node.input) == [name]]
+        assert cast.op_type == "Cast"
+        assert {attr.name: attr.i for attr in cast.attribute} == {"to": onnx.TensorProto.FLOAT}
+        consumers = [node for node in model.graph.node if cast.output[0] in node.input]
+        assert [node.op_type for node in consumers] == ["MatMul"] * (2 if index == 0 else 1)
+
+    reference, compressed = _session(fp32), _session(fp16)
+    rng = np.random.default_rng(42)
+    cosines = []
+    for batch in (1, 4):
+        inputs = {"pixel_values": rng.normal(size=(batch, 3, 32, 32)).astype(np.float32)}
+        expected, = reference.run(None, inputs)
+        actual, = compressed.run(None, inputs)
+        assert actual.shape == (batch, 64)
+        assert actual.dtype == np.float32
+        expected, actual = expected.astype(np.float64), actual.astype(np.float64)
+        cosine = (expected * actual).sum(axis=1) / (np.linalg.norm(expected, axis=1) * np.linalg.norm(actual, axis=1))
+        cosines.extend(cosine)
+    assert min(cosines) >= 0.9999
+    print(f"FP32={fp32.stat().st_size} bytes, FP16={fp16.stat().st_size} bytes, min cosine={min(cosines):.10f}")
+
+
+def test_fp16_weights_preserves_nonweights_small_and_unsafe_initializers(tmp_path):
+    from ml.autoresearch import fuse_embedders_onnx as fusion
+
+    first, second = tmp_path / "a.onnx", tmp_path / "b.onnx"
+    _model(first, 16, 32)
+    _model(second, 4, 21)  # 1,008 elements
+    source = onnx.load(first)
+    eligible = np.full((32, 32), 65000, dtype=np.float32)
+    matrices = {
+        "threshold": eligible,
+        "out_of_range": np.full((32, 32), -65001, dtype=np.float32),
+        "nonfinite": np.full((32, 32), np.nan, dtype=np.float32),
+        "infinite": np.full((32, 32), np.inf, dtype=np.float32),
+        "double": np.full((32, 32), 1, dtype=np.float64),
+        "bias": np.full(1024, 1e-9, dtype=np.float32),
+        "constant": np.full((32, 32), 0.12345, dtype=np.float32),
+    }
+    graph = source.graph
+    for name, array in matrices.items():
+        graph.initializer.append(onnx.numpy_helper.from_array(array, name=name))
+        left = name if name in {"double", "bias", "constant"} else "pooled"
+        op = "Add" if name in {"bias", "constant"} else "MatMul"
+        graph.node.append(onnx.helper.make_node(op, [left, name], [f"unused_{name}"]))
+    onnx.save_model(source, first)
+    specs = fusion.parse_model_specs([f"{first}:16:1", f"{second}:4:1"])
+    baseline = fusion.fuse_embedders(specs, 16, tmp_path / "fp32.onnx")
+    output = fusion.fuse_embedders(specs, 16, tmp_path / "fp16.onnx", fp16_weights=True)
+
+    original = {tensor.name: tensor for tensor in onnx.load(baseline).graph.initializer}
+    actual = {tensor.name: tensor for tensor in onnx.load(output).graph.initializer}
+    converted = {"b0_weights", "b0_threshold"}
+    assert actual.keys() == original.keys()
+    for name, tensor in actual.items():
+        if name in converted:
+            assert tensor.data_type == onnx.TensorProto.FLOAT16
+        else:
+            assert tensor == original[name], name
+
+
+def test_fp16_weights_casts_initializers_captured_by_subgraphs(tmp_path):
+    from ml.autoresearch import fuse_embedders_onnx as fusion
+
+    helper = onnx.helper
+    first, second = tmp_path / "a.onnx", tmp_path / "b.onnx"
+    _model(first, 16, 32)
+    _model(second, 16, 32)
+    source = onnx.load(first)
+    graph = source.graph
+    del graph.node[1]
+    graph.initializer.append(onnx.numpy_helper.from_array(np.array(True), name="condition"))
+    subgraphs = {
+        key: helper.make_graph(
+            [helper.make_node("MatMul", ["flat", "weights"], [key])],
+            key, [], [helper.make_tensor_value_info(key, onnx.TensorProto.FLOAT, ["N", 32])],
+        ) for key in ("then_branch", "else_branch")
+    }
+    graph.node.append(helper.make_node("If", ["condition"], ["pooled"], **subgraphs))
+    onnx.save_model(source, first)
+    specs = fusion.parse_model_specs([f"{first}:16:1", f"{second}:16:1"])
+    output = fusion.fuse_embedders(specs, 16, tmp_path / "fp16.onnx", fp16_weights=True)
+
+    fused = onnx.load(output).graph
+    cast, = [node for node in fused.node if node.op_type == "Cast" and list(node.input) == ["b0_weights"]]
+    if_node, = [node for node in fused.node if node.op_type == "If"]
+    assert all(attribute.g.node[0].input[1] == cast.output[0] for attribute in if_node.attribute)
+    assert json.loads(fusion.verify_parity(specs, 16, output).read_text())["passed"]
+
+
 @pytest.mark.parametrize("bad", ["missing", ":16:1", "b:0:1", "b:16.5:1", "b:16:0", "b:16:-1", "b:16:nan", "b:16:inf", "b:16:"])
 def test_invalid_model_specs_raise_value_error(bad):
     from ml.autoresearch import fuse_embedders_onnx as fusion
@@ -172,7 +308,8 @@ def test_parity_report_path_collision_is_rejected_before_saving(tmp_path, report
 
 
 @pytest.mark.parametrize("use_images", [False, True])
-def test_cli_verifies_both_batches_and_writes_report(tmp_path, use_images):
+@pytest.mark.parametrize("fp16_weights", [False, True])
+def test_cli_verifies_both_batches_and_writes_report(tmp_path, use_images, fp16_weights):
     first, second, output = (tmp_path / f"{name}.onnx" for name in ("a", "b", "fused"))
     _model(first, 16, 8)
     _model(second, 24, 9)
@@ -180,6 +317,8 @@ def test_cli_verifies_both_batches_and_writes_report(tmp_path, use_images):
         sys.executable, "-m", "ml.autoresearch.fuse_embedders_onnx",
         "--models", f"{first}:16:3", f"{second}:24:1", "--input-size", "16", "--output", str(output),
     ]
+    if fp16_weights:
+        args += ["--fp16-weights"]
     if use_images:
         images = tmp_path / "images"
         images.mkdir()
@@ -189,6 +328,8 @@ def test_cli_verifies_both_batches_and_writes_report(tmp_path, use_images):
         Image.fromarray(pixels[::-1]).save(extra)
         args += ["--verify-images", str(images), str(extra)]
     subprocess.run(args, check=True, capture_output=True, text=True)
+    initializer_types = {tensor.data_type for tensor in onnx.load(output).graph.initializer}
+    assert (onnx.TensorProto.FLOAT16 in initializer_types) == fp16_weights
     report = json.loads((tmp_path / "onnx_parity.json").read_text())
     assert report["source"] == ("images" if use_images else "random")
     assert report["passed"] is True
