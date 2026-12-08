@@ -10,12 +10,15 @@ import json
 import math
 import os
 import random
+import re
 import shlex
 import sys
 import time
+import unicodedata
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from importlib.metadata import version
 from itertools import islice
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -30,6 +33,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from ml.autoresearch import eval_harness as eh
+from ml.autoresearch.postproc_sweep import detect_all, select
 
 STORAGE = Path("/media/storage/cache/taphoa-ml")
 OUTPUT = STORAGE / "hybrid_vision_jev"
@@ -52,6 +56,26 @@ SIGLIP_SNAPSHOT = (
     / SIGLIP_REVISION
 )
 CACHE_FORMAT = 1
+DUAL_HEAD = "dual_head_scene_batch"
+OCR_UNITS = re.compile(r"\b(\d+(?:[.,]\d+)?)\s*(cai|kg|mg|ml|cl|dl|oz|g|l)\b")
+OCR_TOKEN = re.compile(r"\d+(?:\.\d+)?[a-z]+|[a-z0-9]+")
+
+
+@dataclass(frozen=True)
+class DualHeadConfig:
+    base_fg_min: float = 0.20
+    relaxed_conf_min: float = 0.25
+    relaxed_bg_min: float = 0.35
+    relaxed_fg_min: float = 0.50
+    lam: float = 0.60
+    temperature: float = 0.02
+
+    def foreground_min(self, det_conf, bg_sim):
+        if det_conf >= 0.50 and bg_sim >= 0.48:
+            return self.base_fg_min
+        if det_conf >= self.relaxed_conf_min and bg_sim >= self.relaxed_bg_min:
+            return self.relaxed_fg_min
+        return None
 
 
 def read_json(path):
@@ -79,11 +103,11 @@ def write_json(path, value):
     file_put(path, lambda handle: handle.write(json_bytes(value)))
 
 
-def letterbox_jpeg(image: Image.Image) -> bytes:
+def letterbox_jpeg(image: Image.Image, size: int = 384) -> bytes:
     backdrop = Image.new("RGBA", image.size, (240, 240, 240, 255))
     backdrop.alpha_composite(image.convert("RGBA"))
     canvas, _, _ = eh._resize_canvas(
-        backdrop.convert("RGB"), 384, 384, (240, 240, 240), Image.Resampling.LANCZOS
+        backdrop.convert("RGB"), size, size, (240, 240, 240), Image.Resampling.LANCZOS
     )
     output = io.BytesIO()
     canvas.save(output, format="JPEG", quality=92)
@@ -102,6 +126,7 @@ class ChoiceRequest:
     request: Request = field(repr=False)
     options: dict[str, dict[str, str]]
     digest: str
+    foreground: dict[str, str] = field(default_factory=dict)
 
 
 def typesafe_key(path):
@@ -123,6 +148,22 @@ def typesafe_key(path):
     return value
 
 
+def add_image_asset(payload, images, part, path, size=384):
+    with Image.open(path) as image:
+        if (image.format, image.mode, image.size) != ("JPEG", "RGB", (size, size)):
+            raise ValueError(f"TypeSafe image parts must be {size}×{size} RGB JPEGs")
+    payload["assets"][part] = {"type": "image", "part": part}
+    images.append((part, path))
+    return part
+
+
+def choice_options(candidates):
+    options = dict(zip("abcdefgh", shuffled_candidates(candidates)))
+    if not options or len(options) != len(candidates):
+        raise ValueError("A choice request requires one to eight distinct candidates")
+    return options
+
+
 def build_choice_request(key, crops, names, *, packshots=None, abstain=False):
     """Build one multipart call using already letterboxed JPEG paths."""
     if not crops:
@@ -133,23 +174,14 @@ def build_choice_request(key, crops, names, *, packshots=None, abstain=False):
     options = {}
 
     def asset(part, path):
-        with Image.open(path) as image:
-            if (image.format, image.mode, image.size) != ("JPEG", "RGB", (384, 384)):
-                raise ValueError("TypeSafe image parts must be 384×384 RGB JPEGs")
-        payload["assets"][part] = {"type": "image", "part": part}
-        images.append((part, path))
-        return part
+        return add_image_asset(payload, images, part, path)
 
     crop_assets = [asset(f"crop_{i}", path) for i, (path, _) in enumerate(crops)]
     refs = {}
     for i, ((_, candidates), part) in enumerate(zip(crops, crop_assets, strict=True)):
         question = f"item_{i}"
         payload["state"][question] = part
-        options[question] = dict(zip("abcdefgh", shuffled_candidates(candidates)))
-        if not candidates or len(options[question]) != len(candidates):
-            raise ValueError(
-                "A choice request requires one to eight distinct candidates"
-            )
+        options[question] = choice_options(candidates)
         criteria = {}
         for option, sku in options[question].items():
             name = names[sku]
@@ -173,6 +205,64 @@ def build_choice_request(key, crops, names, *, packshots=None, abstain=False):
             "criteria": criteria,
         }
 
+    return multipart_choice_request(key, payload, images, options)
+
+
+def build_dual_head_request(key, scene, names, indices=None):
+    predictions = scene["predictions"]
+    if indices is None:
+        indices = range(len(predictions))
+    if not indices:
+        raise ValueError("A dual-head request needs at least one crop")
+    width, height = scene["image_size"]
+    if not (width > 0 and height > 0):
+        raise ValueError("Invalid basket photo dimensions")
+    state = {"full_basket_photo": "full_basket_photo", "items": {}}
+    payload = {"model": JEV_MODEL, "state": state, "assets": {}, "questions": {}}
+    images, options, foreground = [], {}, {}
+    add_image_asset(
+        payload, images, "full_basket_photo", Path(scene["full_basket_photo"]), 512
+    )
+    for i in indices:
+        prediction = predictions[i]
+        part = add_image_asset(payload, images, f"crop_{i}", Path(prediction["crop"]))
+        x1, y1, x2, y2 = prediction["bbox"]
+        if not (0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height):
+            raise ValueError("Invalid proposal bounding box")
+        item = f"item_{i}"
+        state["items"][item] = {
+            "crop_image": part,
+            "norm_bbox": [x1 / width, y1 / height, x2 / width, y2 / height],
+            "ocr_hint": prediction["ocr_hint"],
+        }
+        sku, fg = f"sku_{i}", f"fg_{i}"
+        options[sku] = choice_options(prediction["top8"])
+        foreground[sku] = fg
+        payload["questions"][sku] = {
+            "type": "choice",
+            "instructions": (
+                f"Identify the product in `items.{item}.crop_image`. Match visible brand, "
+                f"packaging and variant to one candidate. `items.{item}.ocr_hint` is OCR text "
+                "from the crop and may contain recognition errors."
+            ),
+            "criteria": {
+                option: names[candidate] for option, candidate in options[sku].items()
+            },
+        }
+        payload["questions"][fg] = {
+            "type": "noul",
+            "instructions": (
+                f"Is `items.{item}.crop_image` at `items.{item}.norm_bbox` in `full_basket_photo` "
+                "a distinct, complete foreground product placed on the checkout counter for "
+                "purchase, as opposed to a blurry background shelf item, empty surface, "
+                "non-product object, or partial fragment/duplicate crop? The box coordinates "
+                "are normalized to the photo before letterboxing."
+            ),
+        }
+    return multipart_choice_request(key, payload, images, options, foreground)
+
+
+def multipart_choice_request(key, payload, images, options, foreground=None):
     raw = json_bytes(payload)
     digest = hashlib.sha256(raw)
     boundary = uuid4().hex
@@ -204,7 +294,7 @@ def build_choice_request(key, crops, names, *, packshots=None, abstain=False):
         },
         method="POST",
     )
-    return ChoiceRequest(request, options, digest.hexdigest())
+    return ChoiceRequest(request, options, digest.hexdigest(), foreground or {})
 
 
 def request_jev(request):
@@ -231,7 +321,7 @@ def request_jev(request):
         time.sleep(delay)
 
 
-def decode_answers(raw, options):
+def decode_answers(raw, options, foreground=None):
     if not isinstance(raw, dict) or raw.get("model") != EXPECTED_MODEL:
         raise ValueError("System-1 returned an unexpected model version")
     answers = raw.get("answers")
@@ -261,6 +351,14 @@ def decode_answers(raw, options):
                 },
             }
         )
+        if foreground and qid in foreground:
+            fg = answers.get(foreground[qid])
+            probability = fg.get("noul") if isinstance(fg, dict) else None
+            if type(probability) not in (int, float) or not 0 <= probability <= 1:
+                raise ValueError(
+                    "System-1 returned a missing or invalid foreground probability"
+                )
+            decoded[-1]["fg_noul"] = probability
     return decoded
 
 
@@ -274,13 +372,13 @@ class ResponseCache:
         path = self.root / f"{slot}-{built.digest}.json"
         if path.exists():
             stored = read_json(path)
-            return decode_answers(stored["response"], built.options), stored[
-                "elapsed_ms"
-            ]
+            return decode_answers(
+                stored["response"], built.options, built.foreground
+            ), stored["elapsed_ms"]
         if self.offline:
             raise FileNotFoundError(f"No cached Jev response for {slot}")
         raw, elapsed = self.transport(built.request)
-        decoded = decode_answers(raw, built.options)
+        decoded = decode_answers(raw, built.options, built.foreground)
         write_json(
             path, {"response": raw, "elapsed_ms": elapsed, "options": built.options}
         )
@@ -317,12 +415,90 @@ def expand_shortlist(visual, text_ranked):
     return list(islice(dict.fromkeys([*visual, *text_ranked]), len(visual) + 3))
 
 
-def visual_predictions(boxes, embeddings, gallery, cfg):
+def ocr_tokens(text):
+    text = unicodedata.normalize("NFKD", text.casefold().replace("đ", "d"))
+    text = "".join(char for char in text if not unicodedata.combining(char))
+    text = OCR_UNITS.sub(lambda match: match[1].replace(",", ".") + match[2], text)
+    return set(OCR_TOKEN.findall(text))
+
+
+class OcrCatalog:
+    def __init__(self, names):
+        self.tokens = {sku: ocr_tokens(name) for sku, name in names.items()}
+        frequencies = Counter(
+            token for tokens in self.tokens.values() for token in tokens
+        )
+        self.idf = {
+            token: 1 + math.log((1 + len(self.tokens)) / (1 + frequency))
+            for token, frequency in frequencies.items()
+        }
+
+    def rank(self, text):
+        tokens = ocr_tokens(text)
+        matches = [
+            (sum(self.idf[t] for t in sorted(tokens & document)), sku)
+            for sku, document in self.tokens.items()
+        ]
+        return [
+            sku
+            for score, sku in sorted(matches, key=lambda hit: (-hit[0], hit[1]))
+            if score > 0
+        ]
+
+
+def load_ocr():
+    """Load RapidOCR lazily so the visual and legacy modes need no OCR dependency."""
+    try:
+        from rapidocr_onnxruntime import RapidOCR
+    except ImportError:
+        try:
+            from rapidocr import RapidOCR
+        except ImportError:
+            return "none", None
+        package = "rapidocr"
+    else:
+        package = "rapidocr-onnxruntime"
+
+    engine = None
+
+    def read(image):
+        nonlocal engine
+        if engine is None:
+            engine = RapidOCR()
+        result = engine(
+            np.ascontiguousarray(np.asarray(image.convert("RGB"))[:, :, ::-1])
+        )
+        if package == "rapidocr-onnxruntime":
+            lines, _ = result
+            return " ".join(line[1] for line in (lines or []))
+        return " ".join(getattr(result, "txts", None) or ())
+
+    return f"{package}:{version(package)}", read
+
+
+def ocr_hint(image, read):
+    if read is None:
+        return ""
+    shortest = min(image.size)
+    if shortest < 220:
+        size = tuple(round(side * 220 / shortest) for side in image.size)
+        image = image.resize(size, Image.Resampling.LANCZOS)
+    return " ".join(sorted(ocr_tokens(read(image))))
+
+
+def hybrid_shortlist(visual, ocr_ranked, text_ranked):
+    ocr_hit = islice((sku for sku in ocr_ranked if sku not in visual), 1)
+    return list(islice(dict.fromkeys([*visual, *ocr_hit, *text_ranked]), 8))
+
+
+def visual_predictions(boxes, embeddings, gallery, cfg, *, confidences=None):
     ranks = gallery.rank(embeddings, cfg)
     threshold = cfg["background_threshold"]
     lookup = {sku: i for i, sku in enumerate(gallery.skus)}
     output = []
-    for box, vector, (ranking, best) in zip(boxes, embeddings, ranks, strict=True):
+    for index, (box, vector, (ranking, best)) in enumerate(
+        zip(boxes, embeddings, ranks, strict=True)
+    ):
         if threshold is not None and best < threshold:
             continue
         head = ranking[:5]
@@ -335,19 +511,34 @@ def visual_predictions(boxes, embeddings, gallery, cfg):
                     (gallery.refs[sku] @ vector).max()
                 )
             scores.append(cosine)
-        output.append(
-            {
-                "bbox": list(box),
-                "ranked_skus": head,
-                "scores": scores,
-                "top1_sim": best,
-                "gap": scores[0] - scores[1] if len(scores) > 1 else 2.0,
-            }
-        )
+        prediction = {
+            "bbox": list(box),
+            "ranked_skus": head,
+            "scores": scores,
+            "top1_sim": best,
+            "gap": scores[0] - scores[1] if len(scores) > 1 else 2.0,
+        }
+        if confidences is not None:
+            candidate_scores = dict(
+                zip(gallery.skus, (gallery.centroids @ vector).tolist(), strict=True)
+            )
+            weight = cfg["rerank_weight"]
+            if cfg["rerank_top_k"] > 5 and weight > 0:
+                for sku in ranking[5 : cfg["rerank_top_k"]]:
+                    candidate_scores[sku] = (1 - weight) * candidate_scores[
+                        sku
+                    ] + weight * float((gallery.refs[sku] @ vector).max())
+            candidate_scores.update(zip(head, scores, strict=True))
+            prediction.update(
+                det_conf=float(confidences[index]), candidate_scores=candidate_scores
+            )
+        output.append(prediction)
     return output
 
 
-def observe(scene, mode, names, key, cache, *, packshots=None, gate=AMBIGUOUS):
+def observe(
+    scene, mode, names, key, cache, *, packshots=None, gate=AMBIGUOUS, dual_head=None
+):
     """Collect one mode's per-crop answers, associating each timed call with its crops."""
     if mode not in (
         "names_top5",
@@ -355,12 +546,28 @@ def observe(scene, mode, names, key, cache, *, packshots=None, gate=AMBIGUOUS):
         "scene_batch",
         "packshot_top5_gated",
         "names_top8_text",
+        DUAL_HEAD,
     ):
         raise ValueError(f"No standalone Jev request for {mode}")
     packshots = packshots or {}
     predictions = scene["predictions"]
     calls = []
     answers = [None] * len(predictions)
+
+    if mode == DUAL_HEAD:
+        config = dual_head or DualHeadConfig()
+        indices = [
+            i
+            for i, p in enumerate(predictions)
+            if config.foreground_min(p["det_conf"], p["top1_sim"]) is not None
+        ]
+        if indices:
+            built = build_dual_head_request(key, scene, names, indices)
+            decoded, elapsed = cache.call(f"{scene['scene_id']}/{mode}/0", built)
+            for i, answer in zip(indices, decoded, strict=True):
+                answers[i] = answer
+            calls.append({"indices": indices, "elapsed_ms": elapsed})
+        return {"answers": answers, "calls": calls}
 
     def call(indices, refs=None):
         crops = [
@@ -408,14 +615,20 @@ def score(
     observations=None,
     *,
     gate=AMBIGUOUS,
-    fusion=(0.5, 0.08),
+    fusion=None,
     focus_skus=None,
     names_observations=None,
+    dual_head=None,
 ):
     """Compute locked micro metrics and hypothetical sequential serving latency."""
     counts = Counter()
     comparison = Counter()
     latencies, logs = [], []
+    dual = mode == DUAL_HEAD
+    config = (dual_head or DualHeadConfig()) if dual else None
+    if fusion is None:
+        fusion = (config.lam, config.temperature) if dual else (0.5, 0.08)
+    top8 = dual or mode == "names_top8_text"
     for scene_number, scene in enumerate(scenes):
         predictions = scene["predictions"]
         items = scene["items"]
@@ -445,37 +658,70 @@ def score(
             for i in fallback:
                 answers[i] = names["answers"][i]
         elapsed = sum(call["elapsed_ms"] for call in calls)
-        if mode == "names_top8_text":
+        if top8:
             elapsed += scene["text_retrieval_ms"]
+        if dual:
+            elapsed += scene["ocr_ms"]
         latencies.append(elapsed)
         comparison["calls"] += len(calls)
         if mode == "packshot_top5_gated":
             comparison["packshot_calls"] += len(selected) - len(fallback)
+        kept = list(range(len(predictions)))
+        if dual:
+            kept = []
+            for i, (prediction, answer) in enumerate(
+                zip(predictions, answers, strict=True)
+            ):
+                minimum = config.foreground_min(
+                    prediction["det_conf"], prediction["top1_sim"]
+                )
+                if (
+                    minimum is not None
+                    and answer is not None
+                    and answer["fg_noul"] >= minimum
+                ):
+                    kept.append(i)
         ious = eh._iou_matrix(
-            np.array([p["bbox"] for p in predictions], dtype=float),
+            np.array([predictions[i]["bbox"] for i in kept], dtype=float),
             np.array([item["bbox"] for item in items], dtype=float),
         )
-        localized = dict(eh._match(ious, ious >= eh.MATCH_IOU))
+        localized = {kept[p]: t for p, t in eh._match(ious, ious >= eh.MATCH_IOU)}
+        kept = set(kept)
         outputs = []
         for i, prediction in enumerate(predictions):
             visual = prediction["ranked_skus"]
-            candidates = prediction["top8"] if mode == "names_top8_text" else visual
+            candidates = prediction["top8"] if top8 else visual
             jev = answers[i] if i in selected else None
-            sku = visual[0]
-            if jev is not None:
-                if mode == "prob_fusion":
-                    sku = fused_choice(prediction, jev, *fusion)
-                elif jev["choice"] in candidates:
-                    sku = jev["choice"]
-            outputs.append(
-                {
-                    "bbox": prediction["bbox"],
-                    "ranked_skus": [
-                        sku,
-                        *(candidate for candidate in candidates if candidate != sku),
-                    ],
-                }
-            )
+            sku = None
+            if i in kept:
+                sku = visual[0]
+                if jev is not None:
+                    if dual:
+                        sku = fused_choice(
+                            {
+                                "ranked_skus": candidates,
+                                "scores": prediction["top8_scores"],
+                            },
+                            jev,
+                            *fusion,
+                        )
+                    elif mode == "prob_fusion":
+                        sku = fused_choice(prediction, jev, *fusion)
+                    elif jev["choice"] in candidates:
+                        sku = jev["choice"]
+                outputs.append(
+                    {
+                        "bbox": prediction["bbox"],
+                        "ranked_skus": [
+                            sku,
+                            *(
+                                candidate
+                                for candidate in candidates
+                                if candidate != sku
+                            ),
+                        ],
+                    }
+                )
             truth = items[localized[i]]["sku_id"] if i in localized else None
             if truth is not None and (focus_skus is None or truth in focus_skus):
                 comparison["shortlist_hits"] += truth in candidates
@@ -509,6 +755,15 @@ def score(
                     ),
                     "used_packshots": mode == "packshot_top5_gated"
                     and i in selected - fallback,
+                    **(
+                        {
+                            "det_conf": prediction["det_conf"],
+                            "ocr_hint": prediction["ocr_hint"],
+                            "shortlist_visual_scores": prediction["top8_scores"],
+                        }
+                        if dual
+                        else {}
+                    ),
                 }
             )
         counts.update(eh._scene_counts(items, outputs, focus_skus=focus_skus))
@@ -517,7 +772,7 @@ def score(
     summary.update(
         fixed=comparison["fixed"],
         broken=comparison["broken"],
-        shortlist_k=8 if mode == "names_top8_text" else 5,
+        shortlist_k=8 if top8 else 5,
         shortlist_recall=eh._ratio(
             comparison["shortlist_hits"], counts["localized_focus"]
         ),
@@ -527,6 +782,16 @@ def score(
         added_scene_p95_ms=p95,
         added_scene_ms=latencies,
     )
+    if dual:
+        summary["foreground_gate"] = {
+            "base_det_conf_min": 0.50,
+            "base_bg_min": 0.48,
+            "base_fg_min": config.base_fg_min,
+            "relaxed_det_conf_min": config.relaxed_conf_min,
+            "relaxed_bg_min": config.relaxed_bg_min,
+            "relaxed_fg_min": config.relaxed_fg_min,
+        }
+        summary["fusion"] = {"lambda": fusion[0], "temperature": fusion[1]}
     if mode == "packshot_top5_gated":
         summary["packshot_calls"] = comparison["packshot_calls"]
         for cohort in ("ambiguous", "covered"):
@@ -670,11 +935,25 @@ class VisualCache:
         refs = cached_arrays(cache_root / f"enrollment-{cohort}.npz", calculate)
         return refs, str(refs.pop("fingerprint"))
 
-    def scene_embeddings(self, split, row):
+    def scene_embeddings(self, split, row, *, relaxed_conf=None):
+        stem = self.root / split / row["scene_id"]
+        if relaxed_conf is not None:
+            stem = self.root / DUAL_HEAD / str(relaxed_conf) / split / row["scene_id"]
+
         def calculate():
             detector, embedder = self.sessions()
             scene = eh.read_scene(self.args.benchmark_root, row)
-            boxes, detector_ms = eh._detect(detector, scene, self.cfg)
+            metadata = {}
+            if relaxed_conf is None:
+                boxes, detector_ms = eh._detect(detector, scene, self.cfg)
+            else:
+                cfg = self.cfg | {"detector_conf": relaxed_conf}
+                boxes, confidences, detector_ms = detect_all(detector, scene, cfg)
+                kept = select(boxes, confidences, cfg)
+                boxes = boxes[kept]
+                photo = letterbox_jpeg(scene, 512)
+                file_put(stem / "basket.jpg", lambda handle: handle.write(photo))
+                metadata = {"confidences": confidences[kept], "image_size": scene.size}
             vectors, embedder_ms = (
                 eh._embed_boxes(embedder, scene, boxes, self.cfg)
                 if len(boxes)
@@ -687,9 +966,8 @@ class VisualCache:
                 "boxes": boxes,
                 "vectors": vectors,
                 "vision_ms": detector_ms + embedder_ms,
+                **metadata,
             }
-
-        stem = self.root / split / row["scene_id"]
 
         def crop_paths(count):
             return [stem / f"crop-{i}.jpg" for i in range(count)]
@@ -697,9 +975,23 @@ class VisualCache:
         data = cached_arrays(stem / "embeddings.npz", calculate)
         return data, crop_paths(len(data["boxes"]))
 
-    def split(self, name, gallery_root, fingerprint, split):
+    def split(self, name, gallery_root, fingerprint, split, *, dual_head=None):
         gallery_cache = self.root / "galleries" / name / fingerprint
         path = gallery_cache / f"{split}.json"
+        relaxed_conf = None
+        cfg = self.cfg
+        if dual_head is not None:
+            relaxed_conf = min(0.50, dual_head.relaxed_conf_min)
+            path = (
+                gallery_cache
+                / DUAL_HEAD
+                / (
+                    f"{split}-{dual_head.relaxed_conf_min}-{dual_head.relaxed_bg_min}.json"
+                )
+            )
+            cfg = self.cfg | {
+                "background_threshold": min(0.48, dual_head.relaxed_bg_min)
+            }
         if path.exists():
             return read_json(path)
         rows = eh.load_split(self.args.benchmark_root, self.manifest, split)
@@ -712,13 +1004,24 @@ class VisualCache:
         gallery = eh.Gallery(seen)
         scenes = []
         for row in rows:
-            data, jpeg_paths = self.scene_embeddings(split, row)
+            data, jpeg_paths = self.scene_embeddings(
+                split, row, relaxed_conf=relaxed_conf
+            )
             boxes, vectors = data["boxes"], data["vectors"]
             predictions = (
-                visual_predictions(boxes, vectors, gallery, self.cfg)
+                visual_predictions(
+                    boxes, vectors, gallery, cfg, confidences=data.get("confidences")
+                )
                 if len(boxes)
                 else []
             )
+            if dual_head is not None:
+                predictions = [
+                    p
+                    for p in predictions
+                    if dual_head.foreground_min(p["det_conf"], p["top1_sim"])
+                    is not None
+                ]
             # Predictions preserve detector order and may omit rejected boxes.
             paths = {
                 tuple(box): str(path)
@@ -726,14 +1029,23 @@ class VisualCache:
             }
             for pred in predictions:
                 pred["crop"] = paths[tuple(pred["bbox"])]
-            scenes.append(
-                {
-                    "scene_id": row["scene_id"],
-                    "items": row["items"],
-                    "predictions": predictions,
-                    "visual_ms": float(data["vision_ms"]),
-                }
-            )
+            scene = {
+                "scene_id": row["scene_id"],
+                "items": row["items"],
+                "predictions": predictions,
+                "visual_ms": float(data["vision_ms"]),
+            }
+            if dual_head is not None:
+                stem = (
+                    self.root / DUAL_HEAD / str(relaxed_conf) / split / row["scene_id"]
+                )
+                scene.update(
+                    full_basket_photo=str(stem / "basket.jpg"),
+                    image_size=np.asarray(data["image_size"]).tolist(),
+                    image_path=row["image_path"],
+                    image_sha256=row["image_sha256"],
+                )
+            scenes.append(scene)
         visual = {"scenes": scenes, **fingerprints}
         write_json(path, visual)
         return visual
@@ -830,29 +1142,43 @@ class TextRetriever:
         return ranks, (time.perf_counter() - start) * 1000
 
 
-def expand_scenes(args, scenes, names, group_root, get_retriever):
+def expand_scenes(
+    args, scenes, names, group_root, get_retriever, *, ocr=None, crop_pad=0.0
+):
     snapshot = args.siglip_snapshot
     snapshot_id = (
         {p.name: eh.sha256_file(p) for p in sorted(snapshot.iterdir()) if p.is_file()}
         if snapshot
         else SIGLIP_REVISION
     )
-    identity = hashlib.sha256(
-        json_bytes([CACHE_FORMAT, names, snapshot_id, args.text_device])
-    ).hexdigest()
+    inputs = [CACHE_FORMAT, names, snapshot_id, args.text_device]
+    if ocr is not None:
+        backend, reader = ocr
+        catalog = OcrCatalog(names)
+        inputs.extend((DUAL_HEAD, backend, crop_pad))
+    identity = hashlib.sha256(json_bytes(inputs)).hexdigest()
     for scene in scenes:
-        digest = hashlib.sha256(
-            json_bytes(
-                [
-                    scene["scene_id"],
-                    [(p["crop"], p["ranked_skus"]) for p in scene["predictions"]],
-                ]
-            )
-        ).hexdigest()
+        inputs = [
+            scene["scene_id"],
+            [(p["crop"], p["ranked_skus"]) for p in scene["predictions"]],
+        ]
+        if ocr is not None:
+            inputs.append(scene["image_sha256"])
+        digest = hashlib.sha256(json_bytes(inputs)).hexdigest()
         path = group_root / "text" / identity / f"{digest}.json"
         if path.exists():
             entry = read_json(path)
         else:
+            if ocr is not None:
+                hints, ocr_ms = [""] * len(scene["predictions"]), 0.0
+                if reader is not None and hints:
+                    photo = eh.read_scene(args.benchmark_root, scene)
+                    start = time.perf_counter()
+                    hints = [
+                        ocr_hint(eh._crop(photo, p["bbox"], crop_pad), reader)
+                        for p in scene["predictions"]
+                    ]
+                    ocr_ms = (time.perf_counter() - start) * 1000
             crops = []
             for prediction in scene["predictions"]:
                 with Image.open(prediction["crop"]) as image:
@@ -861,10 +1187,26 @@ def expand_scenes(args, scenes, names, group_root, get_retriever):
                 get_retriever().rank(crops, names) if crops else ([], 0.0)
             )
             entry = {"ranked": ranked, "elapsed_ms": milliseconds}
+            if ocr is not None:
+                entry.update(hints=hints, ocr_ms=ocr_ms)
             write_json(path, entry)
         scene["text_retrieval_ms"] = entry["elapsed_ms"]
-        for p, ranked in zip(scene["predictions"], entry["ranked"], strict=True):
-            p["top8"] = expand_shortlist(p["ranked_skus"], ranked)
+        if ocr is None:
+            for p, ranked in zip(scene["predictions"], entry["ranked"], strict=True):
+                p["top8"] = expand_shortlist(p["ranked_skus"], ranked)
+        else:
+            scene["ocr_ms"] = entry["ocr_ms"]
+            for p, ranked, hint in zip(
+                scene["predictions"], entry["ranked"], entry["hints"], strict=True
+            ):
+                shortlist = hybrid_shortlist(
+                    p["ranked_skus"], catalog.rank(hint), ranked
+                )
+                p.update(
+                    ocr_hint=hint,
+                    top8=shortlist,
+                    top8_scores=[p["candidate_scores"][sku] for sku in shortlist],
+                )
 
 
 def pareto(rows):
@@ -884,7 +1226,16 @@ def pareto(rows):
 
 
 def evaluate_group(
-    args, scenes, names, group_root, packshots, focus_skus, get_retriever
+    args,
+    scenes,
+    names,
+    group_root,
+    packshots,
+    focus_skus,
+    get_retriever,
+    *,
+    dual_head=None,
+    crop_pad=0.0,
 ):
     scores, logs = {}, {}
 
@@ -905,14 +1256,20 @@ def evaluate_group(
             return list(
                 pool.map(
                     lambda scene: observe(
-                        scene, mode, names, key, cache, packshots=packshots
+                        scene,
+                        mode,
+                        names,
+                        key,
+                        cache,
+                        packshots=packshots,
+                        dual_head=dual_head,
                     ),
                     scenes,
                 )
             )
 
-    record("visual", "visual")
     if args.stage == "vision":
+        record("visual", "visual")
         return scores, logs
     key = (
         ""
@@ -920,6 +1277,15 @@ def evaluate_group(
         else typesafe_key(Path.home() / ".config/typesafe/typesafe.env")
     )
     cache = ResponseCache(group_root / "responses", offline=args.offline)
+    if dual_head is not None:
+        ocr = load_ocr()
+        expand_scenes(
+            args, scenes, names, group_root, get_retriever, ocr=ocr, crop_pad=crop_pad
+        )
+        record(DUAL_HEAD, DUAL_HEAD, collect(DUAL_HEAD), dual_head=dual_head)
+        scores[DUAL_HEAD]["ocr_backend"] = ocr[0]
+        return scores, logs
+    record("visual", "visual")
     names_obs = collect("names_top5")
     record("names_top5", "names_top5", names_obs)
     for gate in GATES:
@@ -985,6 +1351,18 @@ def main(argv=None):
     parser.add_argument("--split", choices=("val_dev", "unseen_index_test"))
     parser.add_argument("--stage", choices=("vision", "full"), default="full")
     parser.add_argument(
+        "--mode", choices=(DUAL_HEAD,), help="Run only the selected Jev mode"
+    )
+    defaults = DualHeadConfig()
+    parser.add_argument("--base-fg-min", type=float, default=defaults.base_fg_min)
+    parser.add_argument(
+        "--relaxed-conf-min", type=float, default=defaults.relaxed_conf_min
+    )
+    parser.add_argument("--relaxed-bg-min", type=float, default=defaults.relaxed_bg_min)
+    parser.add_argument("--relaxed-fg-min", type=float, default=defaults.relaxed_fg_min)
+    parser.add_argument("--lam", type=float, default=defaults.lam)
+    parser.add_argument("--temperature", type=float, default=defaults.temperature)
+    parser.add_argument(
         "--offline", action="store_true", help="Use cached Jev responses exclusively"
     )
     parser.add_argument(
@@ -1001,6 +1379,24 @@ def main(argv=None):
     )
     parser.add_argument("--text-device", default="cpu")
     args = parser.parse_args(argv)
+    dual_head = None
+    if args.mode == DUAL_HEAD:
+        if args.stage != "full":
+            parser.error(f"{DUAL_HEAD} requires --stage full")
+        for name in (
+            "base_fg_min",
+            "relaxed_conf_min",
+            "relaxed_bg_min",
+            "relaxed_fg_min",
+            "lam",
+        ):
+            if not 0 <= getattr(args, name) <= 1:
+                parser.error(f"--{name.replace('_', '-')} must be in [0, 1]")
+        if not math.isfinite(args.temperature) or args.temperature <= 0:
+            parser.error("--temperature must be positive and finite")
+        dual_head = DualHeadConfig(
+            **{name: getattr(args, name) for name in vars(defaults)}
+        )
     if args.workers < 1:
         parser.error("--workers must be positive")
     if args.gallery == "v2" and args.split == "unseen_index_test":
@@ -1039,7 +1435,9 @@ def main(argv=None):
                 continue
             group = f"{name}/{split}"
             print(f"Running {group} ({args.stage})", file=sys.stderr, flush=True)
-            visual = vision.split(name, gallery_root, fingerprint, split)
+            visual = vision.split(
+                name, gallery_root, fingerprint, split, dual_head=dual_head
+            )
             scenes = visual["scenes"]
             focus = (
                 set(manifest["unseen_skus"]) if split == "unseen_index_test" else None
@@ -1047,11 +1445,13 @@ def main(argv=None):
             enrolled = set(manifest["seen_skus"]) | (focus or set())
             eligible_names = {sku: catalog[sku] for sku in sorted(enrolled)}
             group_root = args.output / "runs" / name / fingerprint / split
+            if dual_head is not None:
+                group_root /= DUAL_HEAD
             packshots = (
                 verified_packshots(
                     gallery_root, references, args.audit, group_root / "packshots"
                 )
-                if args.stage == "full"
+                if args.stage == "full" and dual_head is None
                 else {}
             )
             metrics, logs = evaluate_group(
@@ -1062,6 +1462,8 @@ def main(argv=None):
                 packshots,
                 focus,
                 get_retriever,
+                dual_head=dual_head,
+                crop_pad=vision.cfg["crop_pads"][0],
             )
             if gallery_fingerprint(gallery_root, references) != fingerprint:
                 raise RuntimeError(
@@ -1092,7 +1494,7 @@ def main(argv=None):
         "jev_model": EXPECTED_MODEL if args.stage == "full" else None,
         "catalog_sha256": eh.sha256_file(args.catalog),
         "packshot_audit_sha256": eh.sha256_file(args.audit)
-        if args.stage == "full"
+        if args.stage == "full" and dual_head is None
         else None,
         "siglip_model": SIGLIP_MODEL,
         "siglip_revision": SIGLIP_REVISION,
@@ -1103,13 +1505,16 @@ def main(argv=None):
             "shortlist_recall": "GT identity in the shortlist among IoU-matched detections",
             "fixed_broken": "Visual baseline correctness transitions on identical IoU matches",
             "latency": "Measured request-response time summed over sequential calls per basket, "
-            "including zero-call baskets; top-8 also includes online text retrieval",
+            "including zero-call baskets; top-8 also includes online text retrieval"
+            + (" and crop OCR" if dual_head is not None else ""),
             "packshots": "Only visually audited v2 references or real v3 front packshots; "
             "ambiguous crops without verified references use the matched names-only response",
         },
         "groups": groups,
     }
     stem = f"{args.stage}_{args.gallery}" + (f"_{args.split}" if args.split else "")
+    if dual_head is not None:
+        stem += f"_{DUAL_HEAD}"
     write_json(args.output / f"{stem}_results.json", report)
     write_json(args.output / f"{stem}_crops.json", all_logs)
     table = render_table(groups)

@@ -1,5 +1,7 @@
 import io
 import json
+import math
+import sys
 from email.parser import BytesParser
 from email.policy import default
 from types import SimpleNamespace
@@ -14,6 +16,14 @@ from ml.autoresearch import hybrid_jev_reranker as hybrid
 
 NAMES = {sku: f"Tên {sku} / English {sku}" for sku in "abcdefgh"}
 CANDIDATES = list("abcde")
+
+
+@pytest.fixture(autouse=True)
+def block_live_jev(monkeypatch):
+    def fail(*args, **kwargs):
+        pytest.fail("live API attempted")
+
+    monkeypatch.setattr(hybrid, "urlopen", fail)
 
 
 def test_seeded_order_is_repeatable_and_independent_of_visual_rank():
@@ -354,4 +364,423 @@ def test_gallery_reuses_only_enrollment_with_identical_reference_inputs(
     assert (refs["a"].item(), refs["b"].item()) == (1, 2)
     assert digest == hybrid.enrollment_digest(
         hybrid.enrolled_inputs(v3, v3_refs, ["a", "b"])
+    )
+
+
+def test_ocr_tokens_idf_and_novel_top8():
+    assert hybrid.ocr_tokens("Đậu phộng rang 75 G, 390mL / 500 ml; 6 cái (1,5 L)") == {
+        "dau",
+        "phong",
+        "rang",
+        "75g",
+        "390ml",
+        "500ml",
+        "6cai",
+        "1.5l",
+    }
+    catalog = hybrid.OcrCatalog(
+        {
+            "a": "Mì cay 75g",
+            "b": "Mì cay 75g",
+            "c": "Mì cay 90g",
+            "d": "Mì cay 90g",
+            "e": "Mì cay 100g",
+            "f": "Mì gà 75g",
+            "g": "Nước ngọt 390ml",
+            "h": "Mì cay 500ml",
+        }
+    )
+    ranks = catalog.rank("MÌ cay + 390 mL")
+    assert ranks[0] == "g"  # One rare unit outranks two common words.
+    assert catalog.rank("xyz 250ml") == []
+    assert hybrid.hybrid_shortlist(CANDIDATES, ["a", *ranks], "aagffheb") == list(
+        "abcdegfh"
+    )
+    assert hybrid.hybrid_shortlist(CANDIDATES, [], "aafeb") == list("abcdef")
+    assert hybrid.hybrid_shortlist(CANDIDATES, [], "fghijkl") == list("abcdefgh")
+
+
+@pytest.mark.parametrize(
+    "size, expected", [((60, 90), (220, 330)), ((240, 230), (240, 230))]
+)
+def test_ocr_reads_original_crop_with_minimum_side(size, expected):
+    def read(image):
+        assert image.size == expected
+        return "Đậu phộng 75 g"
+
+    assert hybrid.ocr_hint(Image.new("RGB", size), read) == "75g dau phong"
+    assert hybrid.ocr_hint(Image.new("RGB", size), None) == ""
+
+
+@pytest.mark.parametrize("package", ["rapidocr_onnxruntime", "rapidocr", None])
+def test_optional_rapidocr_adapter(monkeypatch, package):
+    def recognize(image):
+        assert image[0, 0].tolist() == [30, 20, 10]
+        if package == "rapidocr_onnxruntime":
+            return [(None, "75 g", 0.99)], 0.01
+        return SimpleNamespace(txts=("75 g",))
+
+    for module in ("rapidocr_onnxruntime", "rapidocr"):
+        monkeypatch.setitem(sys.modules, module, None)
+    if package:
+        monkeypatch.setitem(
+            sys.modules, package, SimpleNamespace(RapidOCR=lambda: recognize)
+        )
+        monkeypatch.setattr(hybrid, "version", lambda distribution: "test")
+    backend, read = hybrid.load_ocr()
+    if package:
+        assert backend == f"{package.replace('_', '-')}:test"
+        assert (
+            hybrid.ocr_hint(Image.new("RGB", (220, 220), (10, 20, 30)), read) == "75g"
+        )
+    else:
+        assert (backend, read) == ("none", None)
+
+
+def test_dual_head_multipart_blinds_choice_and_includes_scene_context(tmp_path):
+    source = Image.new("RGB", (100, 50), (210, 25, 30))
+    photo = tmp_path / "photo.jpg"
+    photo.write_bytes(hybrid.letterbox_jpeg(source, 512))
+    crop = tmp_path / "crop.jpg"
+    crop.write_bytes(hybrid.letterbox_jpeg(source))
+    predictions = [
+        {
+            "crop": str(crop),
+            "bbox": [25, 10, 75, 40],
+            "ocr_hint": "75g mi",
+            "top8": list("abcdefgh"),
+        },
+        {
+            "crop": str(crop),
+            "bbox": [0, 0, 100, 50],
+            "ocr_hint": "",
+            "top8": list("hgfedcba"),
+        },
+    ]
+    scene = {
+        "full_basket_photo": str(photo),
+        "image_size": source.size,
+        "predictions": predictions,
+    }
+    built = hybrid.build_dual_head_request("test-token", scene, NAMES)
+    assert built.request.full_url == hybrid.JEV_URL
+    assert built.request.get_method() == "POST"
+    parts = multipart(built.request)
+    assert [key for key, _ in parts] == [
+        "request",
+        "full_basket_photo",
+        "crop_0",
+        "crop_1",
+    ]
+    assert parts[0][1].get_content_type() == "application/json"
+    payload = json.loads(parts[0][1].get_payload(decode=True))
+    assert payload["model"] == hybrid.JEV_MODEL
+    for (name, part), size in zip(parts[1:], [512, 384, 384], strict=True):
+        assert payload["assets"][name] == {"type": "image", "part": name}
+        assert part.get_content_type() == "image/jpeg"
+        with Image.open(io.BytesIO(part.get_payload(decode=True))) as image:
+            assert (image.format, image.mode, image.size) == (
+                "JPEG",
+                "RGB",
+                (size, size),
+            )
+            assert image.getpixel((size // 2, 5)) == (240, 240, 240)
+    assert payload["state"] == {
+        "full_basket_photo": "full_basket_photo",
+        "items": {
+            "item_0": {
+                "crop_image": "crop_0",
+                "norm_bbox": [0.25, 0.2, 0.75, 0.8],
+                "ocr_hint": "75g mi",
+            },
+            "item_1": {
+                "crop_image": "crop_1",
+                "norm_bbox": [0, 0, 1, 1],
+                "ocr_hint": "",
+            },
+        },
+    }
+    assert list(payload["questions"]) == ["sku_0", "fg_0", "sku_1", "fg_1"]
+    for i in range(2):
+        sku = payload["questions"][f"sku_{i}"]
+        fg = payload["questions"][f"fg_{i}"]
+        assert sku["type"] == "choice"
+        assert list(sku["criteria"]) == list("abcdefgh")
+        assert list(sku["criteria"].values()) == [
+            NAMES[k] for k in hybrid.shuffled_candidates(NAMES)
+        ]
+        assert list(sku["criteria"].values()) != list(NAMES.values())
+        assert fg["type"] == "noul"
+        assert "criteria" not in fg
+        assert f"items.item_{i}.crop_image" in fg["instructions"]
+        assert (
+            "norm_bbox" in fg["instructions"]
+            and "full_basket_photo" in fg["instructions"]
+        )
+        assert "duplicate" in fg["instructions"] and "background" in fg["instructions"]
+    assert "test-token" not in repr(built)
+
+
+def test_dual_head_relaxed_recovery_and_fusion_match_official_metrics(tmp_path):
+    photo = tmp_path / "photo.jpg"
+    crop = tmp_path / "crop.jpg"
+    image = Image.new("RGB", (100, 50))
+    photo.write_bytes(hybrid.letterbox_jpeg(image, 512))
+    crop.write_bytes(hybrid.letterbox_jpeg(image))
+    boxes = [[x, 0, x + 10, 10] for x in range(0, 100, 12)]
+    conf_bg_fg = [
+        (0.50, 0.48, 0.20),  # Base threshold: keep a despite Jev preferring b.
+        (0.25, 0.35, 0.50),  # Both relaxed thresholds: recover OCR-only h.
+        (0.90, 0.80, 0.19),  # Base background FP.
+        (0.49, 0.80, 0.49),  # Confidence borderline, foreground too weak.
+        (0.80, 0.47, 0.49),  # Background borderline, foreground too weak.
+        (0.24, 0.90, 1.00),  # Below the confidence floor.
+        (0.90, 0.34, 1.00),  # Below the similarity floor.
+    ]
+    items = [{"bbox": boxes[0], "sku_id": "a"}, {"bbox": boxes[1], "sku_id": "h"}]
+    scene = {
+        "scene_id": "basket",
+        "items": items,
+        "full_basket_photo": str(photo),
+        "image_size": image.size,
+        "text_retrieval_ms": 4.0,
+        "ocr_ms": 6.0,
+        "predictions": [
+            {
+                "bbox": box,
+                "crop": str(crop),
+                "ocr_hint": "",
+                "top8": list("abcdefgh"),
+                "ranked_skus": CANDIDATES,
+                "scores": [0.58, 0.43, 0.41, 0.40, 0.39],
+                "top8_scores": [0.58, 0.43, 0.41, 0.40, 0.39, 0.35, 0.33, 0.31],
+                "top1_sim": bg,
+                "gap": 0.15,
+                "det_conf": conf,
+            }
+            for box, (conf, bg, _) in zip(boxes[:7], conf_bg_fg, strict=True)
+        ],
+    }
+    sent = []
+
+    def mock_jev(request):
+        sent.append(request)
+        questions = json.loads(multipart(request)[0][1].get_payload(decode=True))[
+            "questions"
+        ]
+        answers = {}
+        for i, (_, _, fg) in enumerate(conf_bg_fg[:5]):
+            criteria = questions[f"sku_{i}"]["criteria"]
+            preferred = next(
+                k for k, v in criteria.items() if v == NAMES["b" if i == 0 else "h"]
+            )
+            answers[f"sku_{i}"] = {
+                "choice": preferred,
+                "probabilities": {
+                    k: (0.60 if i == 0 else 0.99)
+                    if k == preferred
+                    else (0.40 if i == 0 and v == NAMES["a"] else 0)
+                    for k, v in criteria.items()
+                },
+            }
+            answers[f"fg_{i}"] = {"noul": fg}
+        assert len(questions) == 10  # Proposals outside both paths never reach the API.
+        return {"model": hybrid.EXPECTED_MODEL, "answers": answers}, 30.0
+
+    mode = "dual_head_scene_batch"
+    cache = hybrid.ResponseCache(tmp_path / "responses", mock_jev)
+    observed = hybrid.observe(scene, mode, NAMES, "mock", cache)
+    assert len(sent) == 1
+    assert observed["answers"][1]["fg_noul"] == 0.50
+    assert observed["answers"][5:] == [None, None]
+    assert (
+        hybrid.observe(
+            scene, mode, NAMES, "", hybrid.ResponseCache(cache.root, offline=True)
+        )
+        == observed
+    )
+    summary, logs = hybrid.score([scene], mode, [observed])
+    expected = eh.scene_metrics(
+        items,
+        [
+            {"bbox": boxes[0], "ranked_skus": ["a"]},
+            {"bbox": boxes[1], "ranked_skus": ["h"]},
+        ],
+    )
+    assert {key: summary[key] for key in expected} == expected
+    assert [row["selected_sku"] for row in logs] == [
+        "a",
+        "h",
+        None,
+        None,
+        None,
+        None,
+        None,
+    ]
+    assert summary["shortlist_k"] == 8
+    assert summary["shortlist_recall"] == summary["calls_per_basket"] == 1
+    assert summary["added_scene_p95_ms"] == 40.0
+    pure_jev, _ = hybrid.score([scene], mode, [observed], fusion=(1.0, 0.02))
+    assert pure_jev["top1"] == pure_jev["end_to_end_f1"] == 0.5
+    tightened, _ = hybrid.score(
+        [scene], mode, [observed], dual_head=hybrid.DualHeadConfig(relaxed_fg_min=0.51)
+    )
+    assert tightened["predicted_items"] == 1
+    assert tightened["exact_count_rate"] == 0
+
+    empty = scene | {"predictions": [], "text_retrieval_ms": 0, "ocr_ms": 0}
+    skipped = hybrid.observe(empty, mode, NAMES, "mock", cache)
+    assert skipped == {"answers": [], "calls": []}
+    empty_metrics, _ = hybrid.score([empty], mode, [skipped])
+    assert empty_metrics["calls"] == empty_metrics["predicted_items"] == 0
+
+
+@pytest.mark.parametrize(
+    "foreground", [None, {}, {"noul": True}, {"noul": -0.1}, {"noul": float("nan")}]
+)
+def test_dual_head_rejects_missing_or_invalid_foreground(foreground):
+    raw = {"model": hybrid.EXPECTED_MODEL, "answers": {"sku_0": {"choice": "a"}}}
+    if foreground is not None:
+        raw["answers"]["fg_0"] = foreground
+    with pytest.raises(ValueError, match="foreground"):
+        hybrid.decode_answers(raw, {"sku_0": {"a": "sku"}}, {"sku_0": "fg_0"})
+
+
+def test_dual_head_cli_wires_relaxed_detector_ocr_and_cached_single_call(
+    tmp_path, monkeypatch
+):
+    image = Image.new("RGB", (200, 200))
+    box = [50, 50, 90, 100]
+    rows = [
+        {
+            "scene_id": "basket",
+            "items": [{"bbox": box, "sku_id": "h"}],
+            "image_path": "test.jpg",
+            "image_sha256": "mock",
+        }
+    ]
+    gallery = tmp_path / "gallery"
+    gallery.mkdir()
+    hybrid.write_json(gallery / "references_index.json", {"references": []})
+    catalog = tmp_path / "catalog.json"
+    hybrid.write_json(
+        catalog,
+        {
+            "skus": [
+                {
+                    "id": sku,
+                    "name_vi": "Đậu phộng 75g" if sku == "h" else f"Tên {sku}",
+                    "name_en": f"English {sku}",
+                }
+                for sku in NAMES
+            ]
+        },
+    )
+    artifact = tmp_path / "model.onnx"
+    artifact.touch()
+    cfg = tmp_path / "vision.json"
+    hybrid.write_json(cfg, {"detector_conf": 0.50, "background_threshold": 0.48})
+    manifest = {"seen_skus": list(NAMES)}
+    monkeypatch.setattr(hybrid, "OUTPUT", tmp_path)
+    monkeypatch.setattr(hybrid, "SIGLIP_SNAPSHOT", tmp_path / "absent")
+    monkeypatch.setattr(eh, "verify_integrity", lambda **kwargs: manifest)
+    monkeypatch.setattr(eh, "load_split", lambda *args: rows)
+    monkeypatch.setattr(eh, "read_scene", lambda *args: image)
+
+    class Detector:
+        def get_inputs(self):
+            return [
+                SimpleNamespace(name="x", shape=[1, 3, 200, 200], type="tensor(float)")
+            ]
+
+        def run(self, *args):
+            return [np.array([[[70, 75, 40, 50, 0.30], [160, 160, 20, 20, 0.20]]])]
+
+    monkeypatch.setattr(hybrid.VisualCache, "sessions", lambda self: (Detector(), None))
+    monkeypatch.setattr(eh, "_embed_boxes", lambda *args: (np.array([[1.0, 0.0]]), 2.0))
+    monkeypatch.setattr(
+        hybrid.VisualCache,
+        "enroll",
+        lambda *args: (
+            {
+                sku: np.array([[math.cos(angle), math.sin(angle)]])
+                for sku, angle in zip(NAMES, np.arange(8) / 10 + 1.05, strict=True)
+            },
+            "test-gallery",
+        ),
+    )
+    invocations = []
+
+    def read_ocr(crop):
+        assert min(crop.size) == 220
+        invocations.append("ocr")
+        return "Đậu phộng 75 g"
+
+    def rank(crops, names):
+        assert len(crops) == 1 and crops[0].size == (384, 384)
+        invocations.append("text")
+        return [list("abcdefg")], 3.0
+
+    def send(request, **kwargs):
+        payload = json.loads(multipart(request)[0][1].get_payload(decode=True))
+        assert list(payload["questions"]) == ["sku_0", "fg_0"]
+        item = payload["state"]["items"]["item_0"]
+        assert item["norm_bbox"] == [0.25, 0.25, 0.45, 0.5]
+        assert item["ocr_hint"] == "75g dau phong"
+        criteria = payload["questions"]["sku_0"]["criteria"]
+        key = next(
+            k for k, value in criteria.items() if value == "Đậu phộng 75g / English h"
+        )
+        invocations.append("jev")
+        return io.BytesIO(
+            hybrid.json_bytes(
+                {
+                    "model": hybrid.EXPECTED_MODEL,
+                    "answers": {
+                        "sku_0": {
+                            "choice": key,
+                            "probabilities": {k: float(k == key) for k in criteria},
+                        },
+                        "fg_0": {"noul": 0.8},
+                    },
+                }
+            )
+        )
+
+    monkeypatch.setattr(hybrid, "load_ocr", lambda: ("mock-ocr", read_ocr))
+    monkeypatch.setattr(
+        hybrid, "TextRetriever", lambda *args: SimpleNamespace(rank=rank)
+    )
+    monkeypatch.setattr(hybrid, "typesafe_key", lambda path: "mock-key")
+    monkeypatch.setattr(hybrid, "urlopen", send)
+    mode = "dual_head_scene_batch"
+    argv = [
+        "--mode",
+        mode,
+        "--gallery",
+        "v2",
+        "--v2-gallery",
+        str(gallery),
+        "--catalog",
+        str(catalog),
+        "--config",
+        str(cfg),
+        "--detector",
+        str(artifact),
+        "--embedder",
+        str(artifact),
+        "--output",
+        str(tmp_path),
+    ]
+    assert hybrid.main(argv) == 0
+    assert invocations == ["ocr", "text", "jev"]
+    assert hybrid.main([*argv, "--offline"]) == 0
+    assert invocations == ["ocr", "text", "jev"]
+    [report] = tmp_path.glob(f"*{mode}*_results.json")
+    metrics = hybrid.read_json(report)["groups"]["v2/val_dev"]["scores"][mode]
+    assert (
+        metrics["end_to_end_f1"]
+        == metrics["exact_count_rate"]
+        == metrics["calls_per_basket"]
+        == 1
     )
