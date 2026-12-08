@@ -123,9 +123,13 @@ pub fn fit_dimensions(image: &RgbImage, longest: u32) -> (u32, u32) {
 
 /// Aspect-preserving resize centred on a mean-coloured square.
 pub fn letterbox(image: &RgbImage, side: u32) -> RgbImage {
+    letterbox_with_fill(image, side, LETTERBOX_BACKGROUND.0)
+}
+
+pub fn letterbox_with_fill(image: &RgbImage, side: u32, fill: [u8; 3]) -> RgbImage {
     let (width, height) = fit_dimensions(image, side);
     let resized = image::imageops::resize(image, width, height, FilterType::CatmullRom);
-    let mut out = RgbImage::from_pixel(side, side, LETTERBOX_BACKGROUND);
+    let mut out = RgbImage::from_pixel(side, side, image::Rgb(fill));
     image::imageops::replace(
         &mut out,
         &resized,
@@ -158,8 +162,20 @@ pub fn normalize_with_stats(
     mean: [f32; 3],
     std: [f32; 3],
 ) {
+    let fill = mean.map(|v| (v * 255.).round().clamp(0., 255.) as u8);
+    normalize_letterbox(crop, out, side_px, mean, std, fill, FilterType::CatmullRom);
+}
+
+pub fn normalize_letterbox(
+    crop: &RgbImage,
+    out: &mut [f32],
+    side_px: u32,
+    mean: [f32; 3],
+    std: [f32; 3],
+    background: [u8; 3],
+    filter: FilterType,
+) {
     let side = side_px as usize;
-    let background = mean.map(|v| (v * 255.).round().clamp(0., 255.) as u8);
     assert!(side_px > 0 && crop.width() > 0 && crop.height() > 0);
     assert_eq!(out.len(), 3 * side * side);
     for channel in 0..3 {
@@ -167,7 +183,7 @@ pub fn normalize_with_stats(
             .fill((f32::from(background[channel]) / 255. - mean[channel]) / std[channel]);
     }
     let (width, height) = fit_dimensions(crop, side_px);
-    let resized = image::imageops::resize(crop, width, height, FilterType::CatmullRom);
+    let resized = image::imageops::resize(crop, width, height, filter);
     let (left, top) = ((side_px - width) / 2, (side_px - height) / 2);
     for (x, y, pixel) in resized.enumerate_pixels() {
         for channel in 0..3 {

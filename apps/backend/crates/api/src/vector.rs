@@ -89,7 +89,8 @@ pub fn embedding_column(dim: usize) -> anyhow::Result<&'static str> {
     match dim {
         384 => Ok("embedding"),
         768 => Ok("embedding_768"),
-        _ => anyhow::bail!("unsupported embedding dimension {dim}; expected 384 or 768"),
+        1..=taphoa_recognition::edge::MAX_EMBEDDING_DIM => Ok("embedding_other"),
+        _ => anyhow::bail!("unsupported embedding dimension {dim}"),
     }
 }
 
@@ -394,7 +395,8 @@ mod tests {
     fn embedding_column_maps_dimensions_or_rejects() {
         assert_eq!(embedding_column(384).unwrap(), "embedding");
         assert_eq!(embedding_column(768).unwrap(), "embedding_768");
-        assert!(embedding_column(512).is_err());
+        assert_eq!(embedding_column(1152).unwrap(), "embedding_other");
+        assert!(embedding_column(taphoa_recognition::edge::MAX_EMBEDDING_DIM + 1).is_err());
         assert!(embedding_column(0).is_err());
     }
 

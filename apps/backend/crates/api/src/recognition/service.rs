@@ -34,7 +34,6 @@ use taphoa_recognition::{
 use uuid::Uuid;
 
 /// Public segmenter id recorded on scans while phase one runs MobileSAM.
-pub(crate) const SCAN_SEGMENTER: &str = "mobilesam-onnx@1";
 /// Remaining fraction of every crop edge grown before embedding (architecture 5.3).
 pub(crate) const CROP_PADDING: f32 = 0.08;
 pub(crate) const MAX_EXTRA_VIEWS_PER_SCAN: usize = 4;
@@ -144,7 +143,6 @@ pub(crate) fn block_pipeline(
             other => StageError::Inference(other.to_string()),
         })?
         .into_iter()
-        .filter_map(|(segment, mask)| Some((segment, mask?)))
         .collect();
     let segment_ms = started.elapsed().as_secs_f64() * 1000.0;
     let chosen = match mode {
@@ -169,7 +167,11 @@ pub(crate) fn block_pipeline(
     let started_embed = std::time::Instant::now();
     let mut picks = Vec::with_capacity(chosen.len());
     for (segment, mask) in chosen {
-        let Some(crop) = cutout(&decoded, &mask, segment.bbox, CROP_PADDING) else {
+        let crop = match &mask {
+            Some(mask) => cutout(&decoded, mask, segment.bbox, CROP_PADDING),
+            None => crop_with_padding(&decoded, segment.bbox, CROP_PADDING),
+        };
+        let Some(crop) = crop else {
             continue;
         };
         picks.push(((segment, mask), crop));
@@ -207,7 +209,7 @@ pub(crate) fn block_pipeline(
                     area: segment.area,
                     embedding,
                     thumbnail,
-                    mask: Some(mask),
+                    mask,
                 },
             )
             .collect(),
@@ -1345,6 +1347,7 @@ pub(crate) struct ScanDraft {
     pub mode: ScanMode,
     pub purpose: ScanPurpose,
     pub embedder_model: String,
+    pub segmenter_model: String,
     pub wall_time_ms: u64,
     pub timings_ms: serde_json::Value,
     pub gallery_epoch: i64,
@@ -1378,6 +1381,7 @@ pub(crate) async fn persist_scan(
         mode,
         purpose,
         embedder_model,
+        segmenter_model,
         wall_time_ms,
         timings_ms,
         gallery_epoch,
@@ -1455,7 +1459,7 @@ pub(crate) async fn persist_scan(
                 "bbox": d.bbox,
                 "features": d.observation.candidates,
                 "metadata": { "context": d.observation.presentation.context },
-                "embedding": matches!(d.embedding.len(), 384 | 768).then_some(&d.embedding),
+                "embedding": crate::vector::embedding_column(d.embedding.len()).is_ok().then_some(&d.embedding),
             })
         })
         .collect();
@@ -1474,12 +1478,12 @@ pub(crate) async fn persist_scan(
                  $27, $28) \
              RETURNING id, created_at, catalog_version, gallery_epoch, policy_id), \
          detected AS ( \
-             INSERT INTO detections (id, store_id, scan_id, position, bbox, score, area, crop_image_id, embedding, embedding_768, match, candidates, proposal_id) \
-             SELECT id, $1, $2, position, ARRAY[x, y, width, height], score, area, crop_id, embedding, embedding_768, match, candidates, proposal_id \
+             INSERT INTO detections (id, store_id, scan_id, position, bbox, score, area, crop_image_id, embedding, embedding_768, match, candidates, proposal_id, embedding_other) \
+             SELECT id, $1, $2, position, ARRAY[x, y, width, height], score, area, crop_id, embedding, embedding_768, match, candidates, proposal_id, embedding_other \
              FROM UNNEST($14::uuid[], $15::smallint[], $16::real[], $17::real[], $18::real[], $19::real[], \
-                         $20::real[], $21::integer[], $11::uuid[], $22::vector[], $23::vector[], $24::text[], $25::jsonb[], $26::uuid[]) \
-             AS batch(id, position, x, y, width, height, score, area, crop_id, embedding, embedding_768, match, candidates, proposal_id) \
-             RETURNING id, position, proposal_id, bbox, COALESCE(embedding, embedding_768) AS embedding), \
+                         $20::real[], $21::integer[], $11::uuid[], $22::vector[], $23::vector[], $24::text[], $25::jsonb[], $26::uuid[], $35::vector[]) \
+             AS batch(id, position, x, y, width, height, score, area, crop_id, embedding, embedding_768, match, candidates, proposal_id, embedding_other) \
+             RETURNING id, position, proposal_id, bbox, COALESCE(embedding, embedding_768, embedding_other) AS embedding), \
          observed AS ( \
              INSERT INTO recognition_observations \
                  (store_id, proposal_id, scan_id, detection_id, bbox, model_key, gallery_epoch, policy_id, feature_version, candidate_features, presentation_metadata, presentation, propensity, embedding) \
@@ -1504,7 +1508,7 @@ pub(crate) async fn persist_scan(
         .bind(image_id)
         .bind(mode.as_str())
         .bind(purpose.as_str())
-        .bind(SCAN_SEGMENTER)
+        .bind(&segmenter_model)
         .bind(&embedder_model)
         .bind(&timings_ms)
         .bind(&payload)
@@ -1532,6 +1536,16 @@ pub(crate) async fn persist_scan(
         .bind(propensities)
         .bind(reranker::FEATURE_SCHEMA_VERSION)
         .bind(json!(suppressed))
+        .bind(
+            detections
+                .iter()
+                .map(|d| {
+                    (!matches!(d.embedding.len(), 384 | 768)
+                        && crate::vector::embedding_column(d.embedding.len()).is_ok())
+                    .then(|| pgvector::Vector::from(d.embedding.clone()))
+                })
+                .collect::<Vec<_>>(),
+        )
         .fetch_one(pool)
         .await
 }
@@ -2027,6 +2041,7 @@ mod tests {
                 mode: ScanMode::Multi,
                 purpose: ScanPurpose::Checkout,
                 embedder_model: "test".into(),
+                segmenter_model: "mobilesam-onnx@1".into(),
                 wall_time_ms: 10,
                 timings_ms: json!({}),
                 gallery_epoch: 0,
@@ -2095,6 +2110,6 @@ mod tests {
                 (None, None),
             ]
         );
-        assert_eq!(observation_dims, [Some(384), Some(768), None]);
+        assert_eq!(observation_dims, [Some(384), Some(768), Some(3)]);
     }
 }

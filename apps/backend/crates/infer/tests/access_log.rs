@@ -14,14 +14,15 @@ use tower::ServiceExt;
 const TOKEN: &str = "access-log-test-token-with-at-least-32-characters";
 fn fake() -> Models {
     Models {
-        segmenter: Arc::new(MockSegmenter::default()),
-        points: Arc::new(MockPointSegmenter::default()),
-        embedder: Arc::new(MockEmbedder),
-        embedders: Default::default(),
-        detector: Arc::new(FakeTextDetector::default()),
-        ocr: Arc::new(FakeReceiptOcr::default()),
+        segmenter: Some(Arc::new(MockSegmenter::default())),
+        points: Some(Arc::new(MockPointSegmenter::default())),
+        embedder: Some(Arc::new(MockEmbedder)),
+        detector: Some(Arc::new(FakeTextDetector::default())),
+        ocr: Some(Arc::new(FakeReceiptOcr::default())),
+        ..Models::default()
     }
 }
+
 fn request(path: &str, token: Option<&str>, body: Vec<u8>) -> Request<Body> {
     Request::post(path)
         .header(header::CONTENT_TYPE, CONTENT_TYPE)

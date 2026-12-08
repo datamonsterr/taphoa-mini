@@ -1,7 +1,10 @@
 use crate::ratelimit::{ClientIpSource, RateLimits};
 use anyhow::{Context, bail};
 use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD_INDIFFERENT};
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use taphoa_recognition::ocr::VietOcr;
 use taphoa_recognition::{
     DinoEmbedder, Embedder, ModelSpec, OnnxEmbedder, SamOptions, SamSegmenter, Segmenter,
@@ -88,6 +91,9 @@ pub struct Config {
     pub dino_model: Option<PathBuf>,
     pub siglip2_model: Option<PathBuf>,
     pub embedder_name: String,
+    pub edge_card: Option<Arc<taphoa_recognition::edge::ModelCard>>,
+    pub edge_segmenter: bool,
+    pub edge_ort_threads: usize,
     pub embed_threads: usize,
     pub ocr_det: Option<PathBuf>,
     pub ocr_encoder: Option<PathBuf>,
@@ -112,8 +118,29 @@ impl Config {
         let embedder_name = get("EMBEDDER")
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| "dinov2".into());
-        if !matches!(embedder_name.as_str(), "dinov2" | "siglip2" | "mock") {
-            bail!("EMBEDDER must be dinov2 or siglip2 (mock is for local/e2e only)");
+        if !matches!(
+            embedder_name.as_str(),
+            "dinov2" | "siglip2" | "edge" | "mock"
+        ) {
+            bail!("EMBEDDER must be dinov2, siglip2 or edge (mock is for local/e2e only)");
+        }
+        let edge_segmenter = match get("SEGMENTER").as_deref() {
+            None | Some("" | "sam") => false,
+            Some("edge") => true,
+            _ => bail!("SEGMENTER must be sam or edge"),
+        };
+        let edge_card = get("EDGE_MODELS_CARD")
+            .map(|path| {
+                let model_dir = get("MODEL_DIR")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("models"));
+                taphoa_recognition::edge::ModelCard::load(Path::new(&path), &model_dir)
+                    .with_context(|| format!("load EDGE_MODELS_CARD {path}"))
+                    .map(Arc::new)
+            })
+            .transpose()?;
+        if (edge_segmenter || embedder_name == "edge") && edge_card.is_none() {
+            bail!("edge models require EDGE_MODELS_CARD");
         }
         if get("INFERENCE_URL").is_some() != get("INFERENCE_TOKEN").is_some() {
             bail!("set both INFERENCE_URL and INFERENCE_TOKEN, or neither");
@@ -231,6 +258,11 @@ impl Config {
             dino_model: get("DINO_MODEL_PATH").map(PathBuf::from),
             siglip2_model: get("SIGLIP2_MODEL_PATH").map(PathBuf::from),
             embedder_name,
+            edge_card,
+            edge_segmenter,
+            edge_ort_threads: taphoa_recognition::edge::ort_threads(
+                get("EDGE_ORT_THREADS").as_deref(),
+            )?,
             embed_threads,
             clerk,
             db_max_connections,
@@ -283,9 +315,50 @@ impl Config {
     pub fn segmenter(&self) -> anyhow::Result<Option<Arc<dyn Segmenter>>> {
         Ok(self.sam_segmenter()?.map(|s| s as Arc<dyn Segmenter>))
     }
+    pub fn embedding_identity(&self) -> (String, usize, u32) {
+        match self.embedder_name.as_str() {
+            "edge" => {
+                let spec = &self
+                    .edge_card
+                    .as_ref()
+                    .expect("validated edge config")
+                    .embedder;
+                (
+                    spec.model.id.clone(),
+                    spec.output_dim,
+                    spec.model.input_side,
+                )
+            }
+            "mock" => {
+                let model = taphoa_recognition::MockEmbedder;
+                (
+                    model.model().into(),
+                    model.dim(),
+                    DinoEmbedder::DEFAULT_SIDE,
+                )
+            }
+            name => {
+                let spec = if name == "siglip2" {
+                    ModelSpec::siglip2()
+                } else {
+                    ModelSpec::dinov2(DinoEmbedder::configured_side())
+                        .expect("validated DINOv2 side")
+                };
+                (spec.model_id(), spec.dim, spec.side)
+            }
+        }
+    }
+
     pub fn embedder(&self) -> anyhow::Result<Option<Arc<dyn Embedder>>> {
         if self.embedder_name == "mock" {
             return Ok(Some(Arc::new(taphoa_recognition::MockEmbedder)));
+        }
+        if self.embedder_name == "edge" {
+            let card = self.edge_card.as_ref().context("missing edge model card")?;
+            return Ok(Some(Arc::new(OnnxEmbedder::load_edge(
+                &card.embedder,
+                self.edge_ort_threads,
+            )?)));
         }
         let path = if self.embedder_name == "siglip2" {
             &self.siglip2_model
@@ -560,6 +633,9 @@ mod tests {
                 "CLIENT_IP_SOURCE" => "x-real-ip".into(),
                 "TRUSTED_PROXY_HOPS" => "2".into(),
                 "EMBEDDER" => "dinov2".into(),
+                "SEGMENTER" => "sam".into(),
+                "EDGE_MODELS_CARD" => return None,
+                "EDGE_ORT_THREADS" => "3".into(),
                 "EMBED_THREADS" => "4".into(),
                 "TAPHOA_TEST_NOW" => return None,
                 "SALE_MAX_AGE_HOURS" => "48".into(),
@@ -586,6 +662,8 @@ mod tests {
         assert_eq!(config.decoder, Some(PathBuf::from("SAM_DECODER_PATH")));
         assert_eq!(config.embedder_name, "dinov2");
         assert_eq!(config.embed_threads, 4);
+        assert_eq!(config.edge_ort_threads, 3);
+        assert!(!config.edge_segmenter);
     }
 }
 
