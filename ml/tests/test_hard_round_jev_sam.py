@@ -246,43 +246,67 @@ def test_http_retry_retries_transient_and_not_client_errors(monkeypatch):
     assert len(calls) == 3
 
     calls.clear()
+
     def bad(request, *, timeout):
         calls.append(request)
         raise urllib.error.HTTPError(request.full_url, 400, "bad", {}, None)
+
     monkeypatch.setattr(annotator, "urlopen", bad)
     with pytest.raises(urllib.error.HTTPError):
         annotator.http_request(req, timeout=1)
     assert len(calls) == 1
 
 
-def test_resume_and_scene_filter_ignore_unselected_missing_images(tmp_path, monkeypatch, capsys):
-    scenes = [
-        {"scene_id": sid, "skus": []} for sid in generator.scene_ids(2)
-    ]
+def test_resume_and_scene_filter_ignore_unselected_missing_images(
+    tmp_path, monkeypatch, capsys
+):
+    scenes = [{"scene_id": sid, "skus": []} for sid in generator.scene_ids(2)]
     folder = tmp_path / "round"
     folder.mkdir()
     monkeypatch.setattr(annotator, "round_directory", lambda *_: folder)
     monkeypatch.setattr(
-        annotator, "read_json",
-        lambda path: {"benchmark_round": 2, "scenes": scenes}
-        if Path(path).name == "scene_plan.json" else json.loads(Path(path).read_text()),
+        annotator,
+        "read_json",
+        lambda path: (
+            {"benchmark_round": 2, "scenes": scenes}
+            if Path(path).name == "scene_plan.json"
+            else json.loads(Path(path).read_text())
+        ),
     )
     image_path = folder / f"{scenes[0]['scene_id']}.jpg"
     Image.new("RGB", (300, 300)).save(image_path)
     digest = annotator.eh.sha256_file(image_path)
     out_path = folder / "annotations" / f"{scenes[0]['scene_id']}.json"
-    annotator.write_json(out_path, {
-        "image_sha256": digest, "annotation_version": annotator.ANNOTATION_VERSION,
-        "qa_flags": [],
-    })
+    annotator.write_json(
+        out_path,
+        {
+            "image_sha256": digest,
+            "annotation_version": annotator.ANNOTATION_VERSION,
+            "qa_flags": [],
+        },
+    )
     invoked = []
-    monkeypatch.setattr(annotator, "florence_onnx_backend", lambda *_: (
-        lambda *args: invoked.append(args), {"backend": "fixture"}
-    ))
-    assert annotator.main([
-        "--round", "2", "--root", str(tmp_path), "--backend", "florence-onnx",
-        "--resume", "--scene-ids", scenes[0]["scene_id"],
-    ]) == 0
+    monkeypatch.setattr(
+        annotator,
+        "florence_onnx_backend",
+        lambda *_: (lambda *args: invoked.append(args), {"backend": "fixture"}),
+    )
+    assert (
+        annotator.main(
+            [
+                "--round",
+                "2",
+                "--root",
+                str(tmp_path),
+                "--backend",
+                "florence-onnx",
+                "--resume",
+                "--scene-ids",
+                scenes[0]["scene_id"],
+            ]
+        )
+        == 0
+    )
     assert invoked == []
     assert "Annotated 1 scenes" in capsys.readouterr().out
 
@@ -438,7 +462,8 @@ def test_fusion_claims_snaps_and_flags_fallbacks():
     assert ("too_hidden", "below_visibility_threshold") in reasons
 
 
-def test_default_backend_to_prepare_manifest(catalog, tmp_path, monkeypatch):
+@pytest.mark.parametrize("backend", ["jev-sam", "sam-jev-choice"])
+def test_backends_to_prepare_manifest(catalog, tmp_path, monkeypatch, backend):
     root = tmp_path / "benchmark"
     refs = tmp_path / "references"
     refs.mkdir()
@@ -463,9 +488,22 @@ def test_default_backend_to_prepare_manifest(catalog, tmp_path, monkeypatch):
             assert request.get_header("Authorization") == "Bearer jev-fixture"
             parts = multipart(request)
             payload = json.loads(parts["request"][1])
+            if backend == "sam-jev-choice":
+                skus = list(next(iter(payload["questions"].values()))["criteria"])
+                skus.remove("none_background")
+                return json_response(
+                    {
+                        "answers": {
+                            key: {"choice": skus[index % len(skus)], "prob": 0.93}
+                            for index, key in enumerate(payload["questions"])
+                        }
+                    }
+                )
             skus = payload["state"]["reference_products"]
             for sku, key in skus.items():
-                with Image.open(io.BytesIO(parts[payload["assets"][key]["part"]][1])) as image:
+                with Image.open(
+                    io.BytesIO(parts[payload["assets"][key]["part"]][1])
+                ) as image:
                     assert image.size == (384, 384)
                     assert image.mode == "RGB"
             return json_response(jev_response(len(skus)))
@@ -474,11 +512,22 @@ def test_default_backend_to_prepare_manifest(catalog, tmp_path, monkeypatch):
             assert list(multipart(request)) == ["purpose", "file"]
             return json_response({"id": "fixture-file"})
         assert request.full_url == "https://api.meta.ai/v1/responses"
+        if backend == "sam-jev-choice":
+            return sse(
+                {
+                    "type": "response.output_text.done",
+                    "text": "".join(
+                        sam_token([1 + i * 10, 26, 8 + i * 10, 78], size=(100, 100))
+                        for i in range(7)
+                    ),
+                }
+            )
         return sse(
             {"type": "response.output_text.done", "text": sam_token([1, 26, 48, 78])}
         )
 
     monkeypatch.setattr(annotator, "urlopen", post)
+    monkeypatch.setattr(annotator, "catalog_descriptions", lambda: {})
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     for key_name, relative_path, value in (
         ("TYPESAFE_API_KEY", "typesafe/typesafe.env", "jev-fixture"),
@@ -550,6 +599,8 @@ def test_default_backend_to_prepare_manifest(catalog, tmp_path, monkeypatch):
                 str(root),
                 "--references",
                 str(refs),
+                "--backend",
+                backend,
                 "--visibility-review",
                 str(review),
             ]
@@ -557,18 +608,148 @@ def test_default_backend_to_prepare_manifest(catalog, tmp_path, monkeypatch):
         == 0
     )
     label = generator.read_json(folder / "annotations" / f"{key}.json")
-    assert label["items"][0]["source"] == "jev+sam"
+    assert label["items"][0]["source"] == (
+        "sam+jev_choice" if backend == "sam-jev-choice" else "jev+sam"
+    )
     versioned_path = prepare.build_manifest(2, root, base_path, tmp_path)
     manifest = prepare.eh.verify_integrity(versioned_path, root)
     assert manifest["scene_count"] == 200
     rows = prepare.eh.load_split(root, manifest, "val_dev")
     row = next(row for row in rows if row["scene_id"] == key)
-    assert row["items"] == [
-        {
-            "sku_id": sku,
-            "bbox": [1, 26, 48, 78],
-            "visible_fraction": 0.43,
-            "visibility_bucket": "40-60%",
-        }
+    if backend == "jev-sam":
+        assert row["items"] == [
+            {
+                "sku_id": sku,
+                "bbox": [1, 26, 48, 78],
+                "visible_fraction": 0.43,
+                "visibility_bucket": "40-60%",
+            }
+        ]
+    else:
+        assert len(row["items"]) == len(first["skus"])
+        assert {item["sku_id"] for item in row["items"]} == set(first["skus"])
+    assert sum(flag["reason"] == "missing_planned_sku" for flag in row["qa_flags"]) == (
+        0 if backend == "sam-jev-choice" else 2
+    )
+
+
+def test_sam_jev_choice_assigns_crops_once_and_emits_manifest_items(
+    tmp_path, monkeypatch
+):
+    photo = tmp_path / "scene.jpg"
+    Image.new("RGB", (200, 120), "white").save(photo)
+    refs = tmp_path / "references"
+    refs.mkdir()
+    planned = ["coca-cola-can-320ml", "pepsi-can-320ml", "unknown-sku"]
+    descriptions = {
+        "coca-cola-can-320ml": "Coca-Cola Coca-Cola Original Can 320ml",
+        "pepsi-can-320ml": "Pepsi Pepsi Cola Can 320ml",
+    }
+    monkeypatch.setattr(annotator, "catalog_descriptions", lambda: descriptions)
+    monkeypatch.setattr(annotator, "api_key", lambda *_: "fixture-key")
+    boxes = [
+        annotator.Candidate([10, 10, 50, 90], 0.9, "sam"),
+        annotator.Candidate([60, 10, 100, 90], 0.8, "sam"),
+        annotator.Candidate([0, 0, 190, 110], 0.99, "sam"),
     ]
-    assert sum(flag["reason"] == "missing_planned_sku" for flag in row["qa_flags"]) == 2
+    monkeypatch.setattr(annotator, "sam_detect", lambda *_: boxes)
+    requests = []
+
+    def post(request, *, timeout):
+        requests.append(request)
+        assert request.full_url == annotator.JEV_URL
+        assert request.get_header("Typesafe-danger-zone-images") == "true"
+        parts = multipart(request)
+        assert list(parts) == ["request", "crop_0", "crop_1"]
+        payload = json.loads(parts["request"][1])
+        assert payload["model"] == annotator.JEV_MODEL
+        assert list(payload["questions"]) == ["sku_0", "sku_1"]
+        assert payload["state"]["items"]["item_0"]["crop_image"] == "crop_0"
+        assert payload["assets"]["crop_0"] == {"type": "image", "part": "crop_0"}
+        criteria = payload["questions"]["sku_0"]["criteria"]
+        assert criteria == descriptions | {
+            "unknown-sku": "unknown-sku",
+            "none_background": "Not one of the listed products (background object, glass reflection, receipt, banknote, plastic bag, hand, or counter)",
+        }
+        for name in ("crop_0", "crop_1"):
+            with Image.open(io.BytesIO(parts[name][1])) as crop:
+                assert crop.size == (384, 384) and crop.mode == "RGB"
+                assert crop.getpixel((0, 0)) == (240, 240, 240)
+        return json_response(
+            {
+                "answers": {
+                    "sku_0": {
+                        "choice": planned[0],
+                        "probabilities": {planned[0]: 0.91},
+                    },
+                    "sku_1": {
+                        "choice": planned[0],
+                        "probabilities": {planned[0]: 0.72},
+                    },
+                }
+            }
+        )
+
+    monkeypatch.setattr(annotator, "urlopen", post)
+    annotate, _ = annotator.sam_jev_choice_backend(refs, [{"skus": planned}])
+    result = annotate(
+        photo, Image.open(photo).convert("RGB"), {"skus": planned}, {planned[0]: 0.4}
+    )
+    assert len(requests) == 1
+    assert len(result["items"]) == 1
+    item = result["items"][0]
+    assert item == {
+        "sku_id": planned[0],
+        "bbox": boxes[0].bbox,
+        "present_prob": 0.91,
+        "box_conf": 0.9,
+        "sam_conf": 0.9,
+        "sam_iou": 1.0,
+        "source": "sam+jev_choice",
+        "visible_fraction": 0.4,
+    }
+    reasons = {(flag.get("sku_id"), flag["reason"]) for flag in result["qa_flags"]}
+    assert (planned[1], "missing_planned_sku") in reasons
+    assert (planned[2], "missing_planned_sku") in reasons
+    assert (planned[0], "visibility_unverified") not in reasons
+
+
+def test_sam_jev_choice_uses_maximum_probability_one_to_one_assignment():
+    boxes = [
+        annotator.Candidate([0, 0, 20, 20], 0.9, "sam"),
+        annotator.Candidate([20, 0, 40, 20], 0.8, "sam"),
+    ]
+    rows = [
+        (boxes[0], "a", 0.8, {"a": 0.8, "b": 0.75, "none_background": 0.1}),
+        (boxes[1], "a", 0.7, {"a": 0.7, "b": 0.69, "none_background": 0.05}),
+    ]
+    result = annotator.assign_choice_boxes(rows, ["a", "b"])
+    assert {row["sku_id"]: row["bbox"] for row in result["items"]} == {
+        "a": boxes[0].bbox,
+        "b": boxes[1].bbox,
+    }
+
+
+def test_sam_jev_choice_filters_area_then_keeps_top_twelve(tmp_path, monkeypatch):
+    image = Image.new("RGB", (400, 400), "white")
+    boxes = [
+        annotator.Candidate([index, 1, index + 10, 20], index / 20, "sam")
+        for index in range(14)
+    ]
+    boxes.append(annotator.Candidate([0, 0, 400, 400], 1.0, "sam"))
+
+    def post(request, *, timeout):
+        parts = multipart(request)
+        assert list(parts) == ["request", *[f"crop_{i}" for i in range(12)]]
+        payload = json.loads(parts["request"][1])
+        assert len(payload["questions"]) == 12
+        assert list(payload["questions"]) == [f"sku_{i}" for i in range(12)]
+        return json_response(
+            {"answers": {f"sku_{i}": {"choice": "sku", "prob": 0.9} for i in range(12)}}
+        )
+
+    monkeypatch.setattr(annotator, "urlopen", post)
+    rows = annotator.jev_choose_crops(image, boxes, ["sku"], "key", {})
+    assert [row[0].confidence for row in rows] == sorted(
+        (box.confidence for box in boxes[:-1]), reverse=True
+    )[:12]
