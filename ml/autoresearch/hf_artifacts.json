@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-08T12:17:19Z",
+  "benchmark": {
+    "repo_id": "datamonsterr/taphoa-vn-100sku-dataset",
+    "revision": "c2948fbfa2b50a47bb132186d9fc8ad60d710bbd",
+    "archive_path": "autoresearch/benchmark.tar.gz",
+    "manifest_path": "autoresearch/benchmark_manifest.json",
+    "manifest_sha256_path": "autoresearch/benchmark_manifest.sha256",
+    "manifest_sha256": "65bcd23abcc95d32148a05835f7214341cf68d1259b33d9364b9cf350cc8169e"
+  },
+  "models": {
+    "repo_id": "datamonsterr/taphoa-vn-recognition-models",
+    "revision": "4faaff1b8329b8bd4c5de938c799a3f9466fff42",
+    "detector_path": "autoresearch/iter_015_so400m_384_v3/detector.onnx",
+    "embedder_path": "autoresearch/iter_015_so400m_384_v3/embedder.onnx"
+  },
+  "latest": {
+    "iteration": "iter_015_so400m_384_v3",
+    "models": {
+      "repo_id": "datamonsterr/taphoa-vn-recognition-models",
+      "revision": "4faaff1b8329b8bd4c5de938c799a3f9466fff42",
+      "detector_path": "autoresearch/iter_015_so400m_384_v3/detector.onnx",
+      "embedder_path": "autoresearch/iter_015_so400m_384_v3/embedder.onnx"
+    }
+  },
+  "hard_round_champion": {
+    "iteration": "iter_016_det3rf_so400m_pecore_fp16",
+    "models": {
+      "repo_id": "datamonsterr/taphoa-vn-recognition-models",
+      "revision": "4faaff1b8329b8bd4c5de938c799a3f9466fff42",
+      "detector_path": "autoresearch/iter_016_det3rf_so400m_pecore_fp16/detector.onnx",
+      "embedder_path": "autoresearch/iter_016_det3rf_so400m_pecore_fp16/embedder.onnx"
+    }
+  },
+  "pretrained_detectors": {
+    "D5_detr_retail_agnostic": {
+      "repo_id": "datamonsterr/taphoa-vn-recognition-models",
+      "revision": "4faaff1b8329b8bd4c5de938c799a3f9466fff42",
+      "directory": "pretrained_detectors/D5_detr_retail_agnostic"
+    },
+    "D6_rfdetr_retail_agnostic": {
+      "repo_id": "datamonsterr/taphoa-vn-recognition-models",
+      "revision": "4faaff1b8329b8bd4c5de938c799a3f9466fff42",
+      "directory": "pretrained_detectors/D6_rfdetr_retail_agnostic"
+    }
+  }
+}
