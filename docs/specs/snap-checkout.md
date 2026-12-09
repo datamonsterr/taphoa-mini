@@ -1,6 +1,6 @@
 # Plan: snap checkout (photo → full cart → payment)
 
-Status: in progress · Date: 2026-12-10 · Builds on: [cv-edge-recognition](cv-edge-recognition.md),
+Status: in progress · Date: 2026-12-10 · Builds on: `docs/plans/cv-edge-recognition.md`,
 ADR 0013/0014/0015, `ml/autoresearch/STATE.md`
 
 ## Problem
@@ -87,7 +87,7 @@ Ideas to test, each as one autoresearch iteration with a `results.tsv` row:
 
 ### E4 Snap checkout UX (mobile + API)
 
-Status: S4.1–S4.4 implemented in the app with Jest coverage ([spec](../specs/snap-checkout-ux.md)).
+Status: S4.1–S4.4 implemented in the app with Jest coverage ([spec](snap-checkout-ux.md)).
 Scripted Jest flows give 2 (happy), 3 (uncertain chip fix, false positive, quantity, method
 change) and 4 (confident-wrong fix, missed item, remove + undo) interactions. Maestro flows
 `snap-checkout.yaml` and `snap-checkout-fix.yaml` pass syntax checks; device runs are pending.
