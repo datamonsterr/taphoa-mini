@@ -141,6 +141,7 @@ export function LiveCameraFinder({
             scan={{ ...latest.scan, detections: latest.visible }}
             imageSize={latest.imageSize}
             viewSize={viewSize}
+            topInset={topInset}
             selectedDetectionId={highlightedId}
             segmentation={missed?.segmentation ?? undefined}
             segmentationSelected={!!missed && highlightedId === missed.id}
