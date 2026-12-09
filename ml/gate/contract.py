@@ -434,12 +434,17 @@ def resolve_detector_contract(
     return contract
 
 
-def create_ort_session(model_path: Path, threads: int = 4) -> ort.InferenceSession:
+def create_ort_session(
+    model_path: Path, threads: int = 4, *, spinning: bool = True
+) -> ort.InferenceSession:
     """Create a deterministic CPU ONNX Runtime session matching Rust `ort` settings."""
     so = ort.SessionOptions()
     so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
     so.intra_op_num_threads = max(1, int(threads))
     so.inter_op_num_threads = 1
+    if not spinning:
+        so.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        so.add_session_config_entry("session.inter_op.allow_spinning", "0")
     return ort.InferenceSession(
         str(model_path),
         sess_options=so,

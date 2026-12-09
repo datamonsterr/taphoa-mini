@@ -1,0 +1,35 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "taphoa-edge-infer",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-08",
+  "workers_dev": true,
+  "preview_urls": false,
+  "secrets": {
+    "required": ["EDGE_INFER_TOKEN"],
+  },
+  "containers": [
+    {
+      "class_name": "InferenceContainer",
+      "scheduling_policy": "default",
+      "image": "./Dockerfile",
+      "image_build_context": "../..",
+      "instance_type": "standard-4",
+      "max_instances": 1,
+    },
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "INFER",
+        "class_name": "InferenceContainer",
+      },
+    ],
+  },
+  "exports": {
+    "InferenceContainer": {
+      "type": "durable-object",
+      "storage": "sqlite",
+    },
+  },
+}

@@ -25,7 +25,10 @@ impl Drop for CallDeadline {
 }
 
 const HEALTH_INTERVAL: Duration = Duration::from_secs(15);
+const DETECTOR_IDENTITY_TTL: Duration = Duration::from_secs(600);
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
+/// Cold start: container wake plus model load.
+const WAKE_TIMEOUT: Duration = Duration::from_secs(20);
 const FINETUNE_RETRY_DELAY: Duration = Duration::from_secs(15);
 #[derive(Debug)]
 enum Circuit {
@@ -123,7 +126,12 @@ pub struct RemoteModels {
     runtime: tokio::runtime::Handle,
     local: AppState,
     model: String,
+    dim: usize,
     side: u32,
+    crop_fill: Option<[u8; 3]>,
+    edge_detector: Option<taphoa_recognition::edge::ModelArtifact>,
+    edge_embedder: bool,
+    detector_verified: Mutex<Option<(u64, Instant)>>,
 }
 struct RemoteEncoding {
     image: Arc<[u8]>,
@@ -135,8 +143,22 @@ impl RemoteModels {
     pub fn from_config(config: &Config, local: AppState) -> anyhow::Result<Option<Arc<Self>>> {
         match (&config.inference_url, &config.inference_token) {
             (Some(url), Some(token)) => {
-                Self::new_with_plaintext(url, token, local, config.inference_allow_plaintext)
-                    .map(|m| Some(Arc::new(m)))
+                let mut remote =
+                    Self::new_with_plaintext(url, token, local, config.inference_allow_plaintext)?;
+                (remote.model, remote.dim, remote.side) = config.embedding_identity();
+                remote.edge_embedder = config.embedder_name == "edge";
+                if let Some(card) = &config.edge_card {
+                    if config.edge_segmenter {
+                        remote.edge_detector = Some(card.detector.model.clone());
+                    }
+                    if remote.edge_embedder {
+                        remote.crop_fill = Some(card.embedder.model.fill());
+                    }
+                }
+                if config.embedder_name == "siglip2" {
+                    remote.crop_fill = Some([128; 3]);
+                }
+                Ok(Some(Arc::new(remote)))
             }
             (None, None) => Ok(None),
             _ => anyhow::bail!("set both INFERENCE_URL and INFERENCE_TOKEN, or neither"),
@@ -162,11 +184,8 @@ impl RemoteModels {
         );
         let _ = rustls::crypto::ring::default_provider().install_default();
         let client = Self::client_builder().build()?;
-        let side = std::env::var("EMBED_SIDE")
-            .ok()
-            .and_then(|s| s.parse::<u32>().ok())
-            .filter(|s| *s >= 56 && *s <= 224 && s.is_multiple_of(14))
-            .unwrap_or(112);
+        let side = taphoa_recognition::DinoEmbedder::configured_side();
+        let spec = taphoa_recognition::ModelSpec::dinov2(side)?;
         Ok(Self {
             url: url.trim_end_matches('/').into(),
             token: token.into(),
@@ -175,8 +194,13 @@ impl RemoteModels {
             finetune_retry_at: tokio::sync::Mutex::new(None),
             runtime: tokio::runtime::Handle::current(),
             local,
-            model: format!("dinov2-vits14-onnx@1/{side}"),
+            model: spec.model_id(),
+            dim: spec.dim,
             side,
+            crop_fill: None,
+            edge_detector: None,
+            edge_embedder: false,
+            detector_verified: Mutex::new(None),
         })
     }
     fn client_builder() -> reqwest::ClientBuilder {
@@ -263,6 +287,12 @@ impl RemoteModels {
         let mut response =
             response.map_err(|e| CallError::Unavailable(FailureReason::transport(&e).reason))?;
         let status = response.status();
+        if status == reqwest::StatusCode::NOT_IMPLEMENTED {
+            return Err(CallError::Client(RemoteError {
+                status: status.as_u16(),
+                message: "inference operation unsupported by worker".into(),
+            }));
+        }
         if status.is_server_error() {
             return Err(CallError::HttpStatus(status.as_u16()));
         }
@@ -345,13 +375,29 @@ impl RemoteModels {
         Self::log_call(operation, started, &result);
         result
     }
+    /// Authenticated no-op request that reaches the Rust worker, waking a sleeping container.
+    pub async fn wake(&self) -> Result<(), RemoteError> {
+        tokio::time::timeout(WAKE_TIMEOUT, self.v2_capabilities())
+            .await
+            .unwrap_or_else(|_| {
+                Err(RemoteError {
+                    status: 504,
+                    message: "inference worker timed out".into(),
+                })
+            })
+            .map(drop)
+    }
     pub async fn v2_capabilities(&self) -> Result<CapabilitiesResponse, RemoteError> {
         let result: CapabilitiesResponse = self.request_v2("capabilities", None::<&()>).await?;
         let mut keys = std::collections::HashSet::with_capacity(result.models.len());
         if result.version != VERSION_V2
             || result.models.iter().any(|model| {
                 model.model_key.is_empty()
-                    || !matches!(model.dim, 384 | 768)
+                    || if model.preprocessing == DETECTOR_CAPABILITY {
+                        model.dim != 0
+                    } else {
+                        !(1..=taphoa_recognition::edge::MAX_EMBEDDING_DIM).contains(&model.dim)
+                    }
                     || !keys.insert(model.model_key.as_str())
             })
         {
@@ -456,7 +502,7 @@ impl RemoteModels {
             .await?
             .models
             .into_iter()
-            .find(|model| model.model_key == model_key)
+            .find(|model| model.model_key == model_key && model.dim != 0)
             .map(|model| model.dim)
             .ok_or_else(|| RemoteError {
                 status: 400,
@@ -548,11 +594,11 @@ impl RemoteModels {
     ) -> Result<Vec<Vec<f32>>, CallError> {
         let response: EmbeddingResponse = self.request(operation, request)?;
         if response.model != self.model
-            || response.dim != 384
+            || response.dim != self.dim
             || response
                 .vectors
                 .iter()
-                .any(|v| v.len() != 384 || v.iter().any(|x| !x.is_finite()))
+                .any(|v| v.len() != self.dim || v.iter().any(|x| !x.is_finite()))
         {
             return Err(CallError::Unavailable("worker_embedding_model"));
         }
@@ -586,6 +632,9 @@ impl RemoteModels {
     ) -> Result<T, E> {
         let result = self.attempt(remote).map_err(|error| match error {
             CallError::HttpStatus(_) => CallError::Unavailable("worker_http_status"),
+            CallError::Client(error) if error.status == 501 => {
+                CallError::Unavailable("worker_unsupported")
+            }
             error => error,
         });
         match result {
@@ -685,11 +734,12 @@ impl RemoteModels {
             let response = self
                 .client
                 .get(format!("{}/healthz", self.url))
+                .bearer_auth(&self.token)
                 .timeout(HEALTH_TIMEOUT)
                 .send()
                 .await
                 .map_err(|e| FailureReason::transport(&e))?;
-            Self::health_response(response).await
+            self.health_response(response).await
         }
         .await;
         let logged = result.map_err(|failure| match failure.status {
@@ -699,7 +749,7 @@ impl RemoteModels {
         Self::log_call("health", started, &logged);
         result
     }
-    async fn health_response(mut response: reqwest::Response) -> Result<(), FailureReason> {
+    async fn health_response(&self, mut response: reqwest::Response) -> Result<(), FailureReason> {
         if !response.status().is_success() {
             return Err(FailureReason::http(response.status().as_u16()));
         }
@@ -717,17 +767,65 @@ impl RemoteModels {
             }
             bytes.extend_from_slice(&chunk);
         }
-        if serde_json::from_slice::<Health>(&bytes).is_ok_and(|h| {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct EdgeHealth {
+            state: String,
+        }
+        let edge_configured = self.edge_detector.is_some() || self.edge_embedder;
+        // A stopped container can cold-start on the next inference request.
+        let edge_state = edge_configured
+            && serde_json::from_slice::<EdgeHealth>(&bytes).is_ok_and(|health| {
+                matches!(health.state.as_str(), "running" | "healthy" | "stopped")
+            });
+        let legacy_ready = serde_json::from_slice::<Health>(&bytes).is_ok_and(|h| {
             h.status == "ready"
-                && ["sam", "dinov2", "ocr"]
+                && (["sam", "dinov2", "ocr"]
                     .iter()
                     .all(|f| h.loaded.iter().any(|x| x == f))
-        }) {
+                    || edge_configured && h.loaded.iter().any(|x| x == "edge"))
+        });
+        if edge_state || legacy_ready {
             Ok(())
         } else {
             Err(FailureReason::new("worker_not_ready"))
         }
     }
+    fn check_edge_detector(&self) -> Result<(), CallError> {
+        let Some(expected) = &self.edge_detector else {
+            return Ok(());
+        };
+        let ticket = self.ticket()?;
+        let mut verified = self
+            .detector_verified
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if !verified.is_some_and(|(generation, checked)| {
+            generation == ticket.generation && checked.elapsed() < DETECTOR_IDENTITY_TTL
+        }) {
+            let capabilities = self
+                .runtime
+                .block_on(self.v2_capabilities())
+                .map_err(|_| CallError::Unavailable("worker_capabilities"))?;
+            if !capabilities.models.iter().any(|model| {
+                model.preprocessing == DETECTOR_CAPABILITY
+                    && model.model_key == expected.id
+                    && model.checksum == expected.sha256
+            }) {
+                return Err(CallError::Unavailable("worker_detector_model"));
+            }
+            *verified = Some((ticket.generation, Instant::now()));
+        }
+        Ok(())
+    }
+
+    fn check_local_embedding(&self, model: &dyn Embedder) -> Result<(), EmbedError> {
+        if self.edge_embedder && (model.model() != self.model || model.dim() != self.dim) {
+            return Err(Self::unavailable().into());
+        }
+        Ok(())
+    }
+
     fn unavailable() -> RemoteError {
         RemoteError {
             status: 503,
@@ -764,16 +862,29 @@ fn crops_per_request(side: u32) -> usize {
     let crop_bytes = (side as usize).pow(2) * 3 + 16;
     (CROP_REQUEST_BUDGET / crop_bytes).clamp(1, MAX_CROPS_PER_REQUEST)
 }
+#[cfg(test)]
 fn embedding_request(crops: &[image::RgbImage], side: u32) -> CropsRequest {
+    transport_crops(crops, side, None)
+}
+
+fn transport_crops(crops: &[image::RgbImage], side: u32, fill: Option<[u8; 3]>) -> CropsRequest {
+    // Remote u8 letterboxing before worker normalization can slightly differ from local float preprocessing.
     CropsRequest {
         crops: crops
             .iter()
             .map(|crop| {
-                let resized = taphoa_recognition::crop::resize_for_embedding(crop, side);
+                let pixels = match fill {
+                    Some(fill) => {
+                        taphoa_recognition::crop::letterbox_with_fill(crop, side, fill).into_raw()
+                    }
+                    None => taphoa_recognition::crop::resize_for_embedding(crop, side)
+                        .as_raw()
+                        .clone(),
+                };
                 RgbCrop {
                     width: side,
                     height: side,
-                    pixels: resized.as_raw().clone(),
+                    pixels,
                 }
             })
             .collect(),
@@ -781,10 +892,23 @@ fn embedding_request(crops: &[image::RgbImage], side: u32) -> CropsRequest {
 }
 
 impl Segmenter for RemoteModels {
+    fn model(&self) -> &str {
+        self.edge_detector
+            .as_ref()
+            .map_or("mobilesam-onnx@1", |detector| detector.id.as_str())
+    }
+
+    fn supports_box_proposals(&self) -> bool {
+        self.edge_detector.is_some()
+    }
+
     fn segment(&self, image: &[u8]) -> Result<Vec<Segment>, SegmentError> {
         self.call(
             "segment",
-            || self.image("segment", image),
+            || {
+                self.check_edge_detector()?;
+                self.image("segment", image)
+            },
             |local| {
                 let model = self
                     .local_lease(local.model_segmenter())
@@ -805,6 +929,14 @@ impl Segmenter for RemoteModels {
             control.check()?;
         }
         taphoa_recognition::work::scope(control.clone(), || {
+            if self.edge_detector.is_some() {
+                return self.segment(image).map(|segments| {
+                    segments
+                        .into_iter()
+                        .map(|segment| (segment, None))
+                        .collect()
+                });
+            }
             self.call(
                 "segment-masks",
                 || {
@@ -845,7 +977,7 @@ impl Embedder for RemoteModels {
         &self.model
     }
     fn dim(&self) -> usize {
-        384
+        self.dim
     }
     fn embed(&self, image: &[u8]) -> Result<Vec<f32>, EmbedError> {
         self.call(
@@ -856,6 +988,7 @@ impl Embedder for RemoteModels {
                     .local_lease(local.model_embedder())
                     .map_err(|_| Self::unavailable())?
                     .ok_or_else(Self::unavailable)?;
+                self.check_local_embedding(&*model)?;
                 crate::inference::embed(&*model, image)
             },
         )
@@ -880,14 +1013,15 @@ impl Embedder for RemoteModels {
                 // Each request is a sequential worker round trip, so use as few as the
                 // worker limits allow (see `crops_per_request`).
                 for batch in crops.chunks(crops_per_request(self.side)) {
-                    vectors.extend(
-                        self.embeddings("embed-crops", &embedding_request(batch, self.side))?,
-                    );
+                    vectors.extend(self.embeddings(
+                        "embed-crops",
+                        &transport_crops(batch, self.side, self.crop_fill),
+                    )?);
                 }
                 if vectors.len() != crops.len()
                     || vectors
                         .iter()
-                        .any(|v| v.len() != 384 || v.iter().any(|x| !x.is_finite()))
+                        .any(|v| v.len() != self.dim || v.iter().any(|x| !x.is_finite()))
                 {
                     return Err(CallError::Unavailable("worker_embedding_shape"));
                 }
@@ -898,6 +1032,7 @@ impl Embedder for RemoteModels {
                     .local_lease(local.model_embedder())
                     .map_err(|_| Self::unavailable())?
                     .ok_or_else(Self::unavailable)?;
+                self.check_local_embedding(&*model)?;
                 crate::inference::embed_crops(&*model, crops)
             },
         )
@@ -1072,6 +1207,120 @@ mod tests {
     const TOKEN: &str = "a-unit-test-token-at-least-32-characters";
 
     #[tokio::test]
+    async fn worker_edge_health_only_accepts_runnable_states_on_edge() {
+        let app =
+            Router::new().route(
+                "/healthz",
+                get(
+                    |headers: axum::http::HeaderMap,
+                     axum::extract::State(state): axum::extract::State<
+                        Arc<Mutex<&'static str>>,
+                    >| async move {
+                        assert_eq!(headers[header::AUTHORIZATION], format!("Bearer {TOKEN}"));
+                        axum::Json(serde_json::json!({"state": *state.lock().unwrap()}))
+                    },
+                ),
+            );
+        let state = Arc::new(Mutex::new("running"));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let app = app.with_state(state.clone());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut remote = RemoteModels::new(&url, TOKEN, AppState::default()).unwrap();
+        assert!(
+            remote.probe_health().await.is_err(),
+            "edge state when edge is unconfigured"
+        );
+        remote.edge_embedder = true;
+        for (value, ready) in [
+            ("running", true),
+            ("healthy", true),
+            ("stopped", true),
+            ("stopping", false),
+            ("error", false),
+            ("", false),
+        ] {
+            *state.lock().unwrap() = value;
+            assert_eq!(remote.probe_health().await.is_ok(), ready, "{value}");
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn detector_identity_is_rechecked_after_circuit_recovery_and_ttl() {
+        let fixtures =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../recognition/tests/fixtures");
+        let expected = taphoa_recognition::edge::ModelCard::load(
+            &fixtures.join("edge-models.json"),
+            &fixtures,
+        )
+        .unwrap()
+        .detector
+        .model;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let identity = expected.clone();
+        let app = Router::new().route(
+            "/v2/capabilities",
+            get(move || {
+                let call = counter.fetch_add(1, Ordering::SeqCst);
+                let checksum = if call.is_multiple_of(2) {
+                    identity.sha256.clone()
+                } else {
+                    "0".repeat(64)
+                };
+                let model_key = identity.id.clone();
+                async move {
+                    (
+                        [(header::CONTENT_TYPE, CONTENT_TYPE_V2)],
+                        wire::encode(&CapabilitiesResponse {
+                            version: VERSION_V2.into(),
+                            provider: "cpu".into(),
+                            models: vec![ModelCapability {
+                                model_key,
+                                dim: 0,
+                                checksum,
+                                preprocessing: DETECTOR_CAPABILITY.into(),
+                            }],
+                        })
+                        .unwrap(),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut remote = RemoteModels::new(&url, TOKEN, AppState::default()).unwrap();
+        remote.edge_detector = Some(expected);
+        remote.set_health(0, Ok(()));
+        tokio::task::spawn_blocking(move || {
+            remote.check_edge_detector().unwrap();
+            remote.check_edge_detector().unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            remote.set_health(1, Err(FailureReason::new("unit_failure")));
+            remote.set_health(2, Ok(()));
+            assert!(matches!(
+                remote.check_edge_detector(),
+                Err(CallError::Unavailable("worker_detector_model"))
+            ));
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+            remote.check_edge_detector().unwrap();
+            let mut verified = remote.detector_verified.lock().unwrap();
+            *verified = Some((3, Instant::now() - DETECTOR_IDENTITY_TTL));
+            drop(verified);
+            assert!(matches!(
+                remote.check_edge_detector(),
+                Err(CallError::Unavailable("worker_detector_model"))
+            ));
+            assert_eq!(calls.load(Ordering::SeqCst), 4);
+        })
+        .await
+        .unwrap();
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn finetune_client_authenticates_validates_and_opens_its_circuit() {
         let calls = Arc::new(AtomicUsize::new(0));
         let worker_calls = calls.clone();
@@ -1080,7 +1329,10 @@ mod tests {
             post(move |headers: axum::http::HeaderMap, bytes: Bytes| {
                 let calls = worker_calls.clone();
                 async move {
-                    assert_eq!(headers[header::AUTHORIZATION], format!("Bearer {TOKEN}"));
+                    assert_eq!(
+                        headers[axum::http::header::AUTHORIZATION],
+                        format!("Bearer {TOKEN}")
+                    );
                     assert_eq!(headers[header::CONTENT_TYPE], CONTENT_TYPE_V2);
                     let request: FinetuneStoreRequest = wire::decode(&bytes).unwrap();
                     assert_eq!(request.positives.len(), 15);
@@ -1314,6 +1566,7 @@ mod tests {
         encodes: Arc<AtomicUsize>,
         decodes: Arc<AtomicUsize>,
         health_calls: Arc<AtomicUsize>,
+        capability_calls: Arc<AtomicUsize>,
         health_hangs: Arc<std::sync::atomic::AtomicBool>,
         peers: Arc<Mutex<std::collections::HashSet<std::net::SocketAddr>>>,
     }
@@ -1347,6 +1600,19 @@ mod tests {
                 loaded: vec!["sam".into(), "dinov2".into(), "ocr".into()],
                 version: "test".into(),
             }),
+        )
+            .into_response()
+    }
+    async fn fake_capabilities(State(state): State<Fake>) -> axum::response::Response {
+        state.capability_calls.fetch_add(1, Ordering::SeqCst);
+        (
+            [(header::CONTENT_TYPE, CONTENT_TYPE_V2)],
+            wire::encode(&CapabilitiesResponse {
+                version: VERSION_V2.into(),
+                provider: "cpu".into(),
+                models: vec![],
+            })
+            .unwrap(),
         )
             .into_response()
     }
@@ -1400,6 +1666,7 @@ mod tests {
             encodes: Arc::new(AtomicUsize::new(0)),
             decodes: Arc::new(AtomicUsize::new(0)),
             health_calls: Arc::new(AtomicUsize::new(0)),
+            capability_calls: Arc::new(AtomicUsize::new(0)),
             health_hangs: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             peers: Arc::new(Mutex::new(std::collections::HashSet::new())),
         };
@@ -1408,6 +1675,7 @@ mod tests {
             .route("/v1/encode", post(fake_encode))
             .route("/v1/decode-points", post(fake_decode))
             .route("/healthz", get(fake_health))
+            .route("/v2/capabilities", get(fake_capabilities))
             .with_state(fake.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -1440,6 +1708,22 @@ mod tests {
             .await
             .unwrap()
     }
+    #[tokio::test]
+    async fn unsupported_worker_route_falls_back_without_opening_the_breaker() {
+        let (url, fake, task) = worker().await;
+        let (local, local_calls) = local();
+        let remote = Arc::new(ready_remote(&url, TOKEN, local).unwrap());
+
+        fake.status.store(501, Ordering::SeqCst);
+        segment(remote.clone()).await.unwrap();
+        assert_eq!(local_calls.load(Ordering::SeqCst), 1);
+        fake.status.store(200, Ordering::SeqCst);
+        segment(remote.clone()).await.unwrap();
+        assert_eq!(local_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 2);
+        task.abort();
+    }
+
     #[tokio::test]
     async fn success_5xx_breaker_stays_open_until_health_recovery() {
         let (url, fake, task) = worker().await;
@@ -1704,6 +1988,8 @@ mod tests {
         );
         assert_eq!(loads.load(Ordering::SeqCst), 0);
         assert_eq!(fake.health_calls.load(Ordering::SeqCst), 0);
+        // Warm must reach the worker once so a sleeping container wakes and loads models.
+        assert_eq!(fake.capability_calls.load(Ordering::SeqCst), 1);
         fake.status.store(503, Ordering::SeqCst);
         let remote = state.remote_models.as_ref().unwrap();
         let generation = remote.circuit.lock().unwrap().generation();
@@ -1815,6 +2101,28 @@ mod security_tests {
         assert!(config("true").is_err());
         assert!(config("1").unwrap().inference_allow_plaintext);
     }
+    #[tokio::test]
+    async fn edge_health_is_runnable_without_waking_it_and_sends_bearer_token() {
+        let token = "health-test-token-with-at-least-32-characters";
+        let app = Router::new().route(
+            "/healthz",
+            get(move |headers: axum::http::HeaderMap| async move {
+                assert_eq!(
+                    headers[axum::http::header::AUTHORIZATION],
+                    format!("Bearer {token}")
+                );
+                axum::Json(serde_json::json!({"state": "stopped"}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut remote = RemoteModels::new(&url, token, AppState::default()).unwrap();
+        remote.edge_embedder = true;
+        assert!(remote.probe_health().await.is_ok());
+        server.abort();
+    }
+
     #[tokio::test]
     async fn oversized_chunked_health_is_stopped_before_body_completion() {
         let app = Router::new().route(

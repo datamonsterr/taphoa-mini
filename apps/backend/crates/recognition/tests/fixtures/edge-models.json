@@ -1,0 +1,26 @@
+{
+  "version": "1",
+  "detector": {
+    "path": "edge-detector.onnx",
+    "sha256": "6ce428739c411236be116e28459018345dea0f0216fa90bc4eb328549a1abb26",
+    "input_side": 8,
+    "id": "fixture-detector@1",
+    "letterbox_fill": [114, 114, 114],
+    "mean": [0, 0, 0],
+    "std": [1, 1, 1],
+    "output_layout": "xyxy_score_cls",
+    "conf": 0.5,
+    "nms_iou": 0.3,
+    "max_detections": 24
+  },
+  "embedder": {
+    "path": "edge-embedder.onnx",
+    "sha256": "160ba21d57c2175c4488e7fb75c459d8eba983c1fa7d07e84472d75ffe10180c",
+    "input_side": 8,
+    "id": "fixture-embedder@1",
+    "letterbox_fill": "mean",
+    "mean": [0.5, 0.5, 0.5],
+    "std": [0.5, 0.5, 0.5],
+    "output_dim": 1152
+  }
+}

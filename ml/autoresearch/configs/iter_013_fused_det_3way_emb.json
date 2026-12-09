@@ -5,23 +5,13 @@
   "detector_size": 800,
   "max_detections": 64,
   "min_box_side": 12,
-  "crop_pads": [
-    0.0
-  ],
+  "crop_pads": [0.0],
   "background_threshold": 0.48,
   "rerank_top_k": 5,
   "rerank_weight": 0.5,
   "embedder_size": 256,
-  "embedder_mean": [
-    0.5,
-    0.5,
-    0.5
-  ],
-  "embedder_std": [
-    0.5,
-    0.5,
-    0.5
-  ],
+  "embedder_mean": [0.5, 0.5, 0.5],
+  "embedder_std": [0.5, 0.5, 0.5],
   "embedder_letterbox": true,
   "embedder_batch": 16,
   "cpu_threads": 8,

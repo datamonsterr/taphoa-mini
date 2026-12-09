@@ -92,7 +92,10 @@ impl RecognitionConfig {
                 duplicate_threshold: 0.97275853,
                 ..Self::default()
             },
-            _ => anyhow::bail!("EMBEDDER must be dinov2 or siglip2 (mock is for local/e2e only)"),
+            "edge" => return Self::for_model("siglip2"),
+            _ => anyhow::bail!(
+                "EMBEDDER must be dinov2, siglip2 or edge (mock is for local/e2e only)"
+            ),
         })
     }
     pub fn from_env() -> anyhow::Result<Self> {

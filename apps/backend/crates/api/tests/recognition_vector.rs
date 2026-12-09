@@ -532,64 +532,61 @@ async fn equal_similarities_tie_break_by_product_id_ascending() {
 
 #[tokio::test]
 #[ignore = "real Postgres with pgvector required"]
-async fn rejects_invalid_embeddings_and_wrong_dimension() {
+async fn rejects_invalid_embeddings_and_isolates_search_dimensions() {
     let Some(pool) = pool().await else { return };
     let _tidy = Tidy::start(pool.clone()).await;
     let index = PgVectorIndex::new(pool.clone());
-    let store = Uuid::new_v4();
+    let store = new_store(&pool).await;
+    let product = new_product(&pool, store).await;
+    let image = new_image(&pool, store).await;
     for vector in [
         vec![],
         vec![0.; DIM],
         vec![f32::NAN; DIM],
         vec![f32::INFINITY; DIM],
+        vec![0.5; taphoa_recognition::edge::MAX_EMBEDDING_DIM + 1],
     ] {
         assert!(
             index
-                .upsert(store, store, store, MODEL, vector.clone())
+                .upsert(store, product, image, MODEL, vector.clone())
                 .await
                 .is_err()
         );
         assert!(index.search(store, MODEL, &vector, 1).await.is_err());
     }
-    assert!(
-        index
-            .upsert(store, store, store, MODEL, vec![0.5; DIM - 1])
-            .await
-            .is_err()
-    );
-    assert!(
-        index
-            .upsert(store, store, store, MODEL, vec![0.5; DIM + 1])
-            .await
-            .is_err()
-    );
-    assert!(
-        index
-            .search(store, MODEL, &[0.5; DIM - 1], 1)
-            .await
-            .is_err()
-    );
+
+    let legacy = axis(0);
+    index
+        .upsert(store, product, image, MODEL, legacy.clone())
+        .await
+        .unwrap();
+
+    // Other supported dimensions share a column. Even under the same model ID,
+    // search can compare only vectors with the query's dimension.
+    let shorter_product = new_product(&pool, store).await;
+    let shorter = &legacy[..DIM - 1];
+    index
+        .upsert(
+            store,
+            shorter_product,
+            new_image(&pool, store).await,
+            MODEL,
+            shorter.to_vec(),
+        )
+        .await
+        .unwrap();
+
+    for (query, expected) in [(legacy.as_slice(), product), (shorter, shorter_product)] {
+        let hits = index.search(store, MODEL, query, 10).await.unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].product_id, expected);
+    }
     assert!(
         index
             .search(store, MODEL, &[0.5; DIM + 1], 1)
             .await
-            .is_err()
-    );
-    // A valid embedding roundtrips after all rejections.
-    let real_store = new_store(&pool).await;
-    let product = new_product(&pool, real_store).await;
-    let image = new_image(&pool, real_store).await;
-    index
-        .upsert(real_store, product, image, MODEL, axis(0))
-        .await
-        .unwrap();
-    assert_eq!(
-        index
-            .search(real_store, MODEL, &axis(0), 1)
-            .await
             .unwrap()
-            .len(),
-        1
+            .is_empty()
     );
 }
 
@@ -1290,4 +1287,60 @@ async fn iterative_scan_finds_matches_despite_many_competing_rows_from_other_sto
     assert_eq!(hits.len(), 1, "target store product must be found");
     assert_eq!(hits[0].product_id, product);
     assert!(hits[0].similarity > 0.999);
+}
+
+/// Edge-card embedders live in the 768-d column but were calibrated on max(reference,
+/// prototype) cosine, so an exact re-scan of an enrolled crop must score ~1.0 even when the
+/// product's other references are unrelated; SigLIP2 keeps top-three voting.
+#[tokio::test]
+#[ignore = "real Postgres required"]
+async fn edge_model_scores_768_by_max_reference_while_siglip_votes() {
+    use taphoa_api::vector::register_edge_model;
+
+    let Some(pool) = pool().await else { return };
+    let _tidy = Tidy::start(pool.clone()).await;
+    let index = PgVectorIndex::new(pool.clone());
+    let store = new_store(&pool).await;
+    let edge = "edge-test-768";
+    let siglip = "siglip2-b16-224-onnx@1/lb224";
+    register_edge_model(edge);
+    let wide = |at: usize| {
+        let mut v = vec![0.; 768];
+        v[at] = 1.;
+        v
+    };
+    for model in [edge, siglip] {
+        let product = new_product(&pool, store).await;
+        for at in [0, 1, 2] {
+            index
+                .upsert(
+                    store,
+                    product,
+                    new_image(&pool, store).await,
+                    model,
+                    wide(at),
+                )
+                .await
+                .unwrap();
+        }
+    }
+    let hits = index.search(store, edge, &wide(0), 5).await.unwrap();
+    assert_eq!(hits.len(), 1);
+    assert!(
+        hits[0].similarity > 0.999,
+        "edge scored {}",
+        hits[0].similarity
+    );
+    let batch = index
+        .search_batch(store, edge, &[&wide(0)], 5)
+        .await
+        .unwrap();
+    assert!(batch[0][0].similarity > 0.999);
+
+    let hits = index.search(store, siglip, &wide(0), 5).await.unwrap();
+    assert!(
+        (hits[0].similarity - 1. / 3.).abs() < 1e-4,
+        "siglip scored {}",
+        hits[0].similarity
+    );
 }

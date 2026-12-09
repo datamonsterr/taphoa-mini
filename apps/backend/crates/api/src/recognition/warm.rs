@@ -38,8 +38,18 @@ pub(crate) async fn warm_models(state: &AppState) -> ApiResult<WarmResponse> {
     if let Some(remote) = &state.remote_models
         && remote.healthy()
     {
+        // Contact the worker so a sleeping container wakes and loads its models now,
+        // not on the first scan. Failure is left to the health monitor and breaker.
+        let started = std::time::Instant::now();
+        if let Err(error) = remote.wake().await {
+            tracing::warn!(status = error.status, "remote worker warm request failed");
+        }
+        let load_ms = started.elapsed().as_millis() as u64;
         let family = || FamilyTiming {
-            timing: fixed_timing(),
+            timing: LoadTiming {
+                load_ms,
+                already_loaded: true,
+            },
             backend: "remote",
         };
         return Ok(WarmResponse {

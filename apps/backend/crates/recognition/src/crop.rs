@@ -123,9 +123,13 @@ pub fn fit_dimensions(image: &RgbImage, longest: u32) -> (u32, u32) {
 
 /// Aspect-preserving resize centred on a mean-coloured square.
 pub fn letterbox(image: &RgbImage, side: u32) -> RgbImage {
+    letterbox_with_fill(image, side, LETTERBOX_BACKGROUND.0)
+}
+
+pub fn letterbox_with_fill(image: &RgbImage, side: u32, fill: [u8; 3]) -> RgbImage {
     let (width, height) = fit_dimensions(image, side);
     let resized = image::imageops::resize(image, width, height, FilterType::CatmullRom);
-    let mut out = RgbImage::from_pixel(side, side, LETTERBOX_BACKGROUND);
+    let mut out = RgbImage::from_pixel(side, side, image::Rgb(fill));
     image::imageops::replace(
         &mut out,
         &resized,
@@ -158,17 +162,31 @@ pub fn normalize_with_stats(
     mean: [f32; 3],
     std: [f32; 3],
 ) {
+    let fill = mean.map(|v| (v * 255.).round().clamp(0., 255.) as u8);
+    let (width, height) = fit_dimensions(crop, side_px);
+    let resized = image::imageops::resize(crop, width, height, FilterType::CatmullRom);
+    normalize_letterbox(&resized, out, side_px, mean, std, fill);
+}
+
+pub(crate) fn normalize_letterbox(
+    resized: &RgbImage,
+    out: &mut [f32],
+    side_px: u32,
+    mean: [f32; 3],
+    std: [f32; 3],
+    background: [u8; 3],
+) {
     let side = side_px as usize;
-    let background = mean.map(|v| (v * 255.).round().clamp(0., 255.) as u8);
-    assert!(side_px > 0 && crop.width() > 0 && crop.height() > 0);
+    assert!(side_px > 0 && resized.width() > 0 && resized.height() > 0);
     assert_eq!(out.len(), 3 * side * side);
     for channel in 0..3 {
         out[channel * side * side..(channel + 1) * side * side]
             .fill((f32::from(background[channel]) / 255. - mean[channel]) / std[channel]);
     }
-    let (width, height) = fit_dimensions(crop, side_px);
-    let resized = image::imageops::resize(crop, width, height, FilterType::CatmullRom);
-    let (left, top) = ((side_px - width) / 2, (side_px - height) / 2);
+    let (left, top) = (
+        (side_px - resized.width()) / 2,
+        (side_px - resized.height()) / 2,
+    );
     for (x, y, pixel) in resized.enumerate_pixels() {
         for channel in 0..3 {
             out[channel * side * side + (top + y) as usize * side + (left + x) as usize] =

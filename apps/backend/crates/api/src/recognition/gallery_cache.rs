@@ -489,7 +489,7 @@ pub async fn search_gallery_sql_batch(
     let mut vectors = Vec::with_capacity(queries.len());
     for &query in queries {
         ensure!(
-            matches!(query.len(), 384 | 768)
+            crate::vector::embedding_column(query.len()).is_ok()
                 && query.iter().all(|value| value.is_finite())
                 && query.iter().any(|&value| value != 0.0),
             "invalid recognition gallery query vector"

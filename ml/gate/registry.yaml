@@ -8,9 +8,9 @@ datasets:
   v2:
     description: 'Vietnamese 100-SKU retail dataset v2 (85 seen + 15 open-set, 240 test + 150 openset scenes)'
     repo_id: 'datamonsterr/taphoa-vn-100sku-dataset'
-    detector_archive: 'hf://datamonsterr/taphoa-vn-100sku-dataset/v2/detector_v2.tar.gz'
-    embedder_archive: 'hf://datamonsterr/taphoa-vn-100sku-dataset/v2/embedder_v2.tar.gz'
-    sku_splits: 'hf://datamonsterr/taphoa-vn-100sku-dataset/v2/sku_splits.json'
+    detector_archive: 'hf://datamonsterr/taphoa-vn-100sku-dataset/v2/detector_v2.tar.gz@c2948fbfa2b50a47bb132186d9fc8ad60d710bbd'
+    embedder_archive: 'hf://datamonsterr/taphoa-vn-100sku-dataset/v2/embedder_v2.tar.gz@c2948fbfa2b50a47bb132186d9fc8ad60d710bbd'
+    sku_splits: 'hf://datamonsterr/taphoa-vn-100sku-dataset/v2/sku_splits.json@c2948fbfa2b50a47bb132186d9fc8ad60d710bbd'
   v1:
     description: 'Vietnamese 100-SKU retail dataset v1 (legacy baseline)'
     repo_id: 'datamonsterr/taphoa-vn-100sku-dataset'

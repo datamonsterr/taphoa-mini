@@ -618,6 +618,22 @@ components:
                   match_class:
                     { type: string, enum: [matched, ambiguous, unknown] }
                   latency_ms: { type: integer, minimum: 0 }
+                  escalated: { type: boolean }
+                  api_provider:
+                    { type: string, enum: [off, typesafe, openrouter] }
+                  api_latency_ms: { type: [integer, 'null'], minimum: 0 }
+                  estimated_cost_usd: { type: number, minimum: 0 }
+                  fallback_reason:
+                    enum:
+                      - null
+                      - budget_exhausted
+                      - request_deadline
+                      - preparation_failed
+                      - timeout
+                      - offline
+                      - rate_limited
+                      - provider_error
+                      - invalid_response
                   scan_id: { $ref: '#/components/schemas/Uuid' }
                   mode: { type: string, enum: [single, multi] }
                   detections: { type: integer }

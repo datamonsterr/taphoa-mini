@@ -1,0 +1,12 @@
+{
+  "source": "R1 val_dev GT crops (134) vs Gallery v3 seen centroids, edge-v1 embedder",
+  "background_threshold": 0.45,
+  "auto_accept": {
+    "min_cosine": 0.7,
+    "min_margin": 0.0,
+    "coverage": 0.612,
+    "top1_precision": 0.915
+  },
+  "auto_accept_rule": "accept Top-1 without confirmation when best cosine >= min_cosine and (best - second) >= min_margin; otherwise show Top-5 chips",
+  "note": "No threshold reaches 95% Top-1 precision on val_dev; cosine is a weak confidence signal for this student. Use 0.70 for auto-accept and Top-5 chips otherwise."
+}

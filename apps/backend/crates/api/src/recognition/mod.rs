@@ -12,6 +12,7 @@ pub mod pgvector;
 pub mod reranker;
 pub mod segment_points;
 pub(crate) mod service;
+pub mod system1;
 pub mod warm;
 
 pub use encoding_cache::EncodingCache;

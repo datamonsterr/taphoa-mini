@@ -1,0 +1,18 @@
+{
+  "detector_conf": 0.5,
+  "detector_nms_iou": 0.3,
+  "detector_format": "xyxy",
+  "detector_size": 640,
+  "max_detections": 64,
+  "min_box_side": 12,
+  "crop_pads": [0.0],
+  "background_threshold": null,
+  "rerank_top_k": 5,
+  "rerank_weight": 0.0,
+  "embedder_size": 256,
+  "embedder_mean": [0.5, 0.5, 0.5],
+  "embedder_std": [0.5, 0.5, 0.5],
+  "embedder_letterbox": true,
+  "embedder_batch": 8,
+  "cpu_threads": 4
+}

@@ -20,10 +20,13 @@ use std::{
     },
     time::{Duration, Instant},
 };
+mod edge;
+
 use subtle::ConstantTimeEq;
 use taphoa_recognition::{
     Embedder, ImageEncoding, PointSegment, PointSegmenter, SegmentError, Segmenter,
     crop::{crop_with_padding, cutout, decode_limited},
+    edge::ModelArtifact,
     finetune::{FinetuneError, PrototypeFitter},
     ocr::{OcrError, OcrLimits, ReceiptOcr, ReceiptOptions, TextDetector},
     provider::Provider,
@@ -37,14 +40,89 @@ pub const QUEUE_SIZE: usize = 2;
 const ENCODING_LIMIT: usize = 16;
 const ENCODING_TTL: Duration = Duration::from_secs(300);
 
+#[derive(Default)]
 pub struct Models {
-    pub segmenter: Arc<dyn Segmenter>,
-    pub points: Arc<dyn PointSegmenter>,
-    pub embedder: Arc<dyn Embedder>,
+    pub segmenter: Option<Arc<dyn Segmenter>>,
+    pub points: Option<Arc<dyn PointSegmenter>>,
+    pub embedder: Option<Arc<dyn Embedder>>,
     pub embedders: HashMap<String, RegisteredEmbedder>,
-    pub detector: Arc<dyn TextDetector>,
-    pub ocr: Arc<dyn ReceiptOcr>,
+    pub edge_detector: Option<ModelCapability>,
+    pub edge_artifacts: Vec<ModelArtifact>,
+    pub detector: Option<Arc<dyn TextDetector>>,
+    pub ocr: Option<Arc<dyn ReceiptOcr>>,
 }
+impl Models {
+    pub fn register_edge(
+        &mut self,
+        card: taphoa_recognition::edge::ModelCard,
+        use_detector: bool,
+        use_embedder: bool,
+        idle: Duration,
+        threads: usize,
+    ) -> anyhow::Result<()> {
+        let edge = card.embedder;
+        anyhow::ensure!(
+            !self.embedders.contains_key(&edge.model.id),
+            "duplicate embedder ID"
+        );
+        self.edge_artifacts.push(edge.model.clone());
+        if use_detector {
+            self.edge_artifacts.push(card.detector.model.clone());
+        }
+        // Prime the checksum cache during startup while leaving ORT sessions lazy.
+        for model in &self.edge_artifacts {
+            if let Err(error) = model.verify() {
+                tracing::error!(%error, model = %model.id, "edge artifact verification failed");
+            }
+        }
+        let checksum = edge.model.sha256.clone();
+        let embedder = Arc::new(edge::LazyEmbedder::new(edge, idle, threads));
+        self.embedders.insert(
+            embedder.model().into(),
+            RegisteredEmbedder {
+                embedder: embedder.clone(),
+                checksum,
+                preprocessing: "rgb-letterbox-card".into(),
+            },
+        );
+        if use_embedder {
+            self.embedder = Some(embedder);
+        }
+        if use_detector {
+            self.edge_detector = Some(ModelCapability {
+                model_key: card.detector.model.id.clone(),
+                dim: 0,
+                checksum: card.detector.model.sha256.clone(),
+                preprocessing: DETECTOR_CAPABILITY.into(),
+            });
+            self.segmenter = Some(Arc::new(edge::LazyDetector::new(
+                card.detector,
+                idle,
+                threads,
+            )));
+        }
+        Ok(())
+    }
+
+    fn segmenter(&self) -> Result<&dyn Segmenter, Failure> {
+        self.segmenter
+            .as_deref()
+            .ok_or_else(|| Failure::unsupported("detection"))
+    }
+
+    fn embedder(&self) -> Result<&dyn Embedder, Failure> {
+        self.embedder
+            .as_deref()
+            .ok_or_else(|| Failure::unsupported("embedding"))
+    }
+
+    fn points(&self) -> Result<&dyn PointSegmenter, Failure> {
+        self.points
+            .as_deref()
+            .ok_or_else(|| Failure::unsupported("point segmentation"))
+    }
+}
+
 pub struct RegisteredEmbedder {
     pub embedder: Arc<dyn Embedder>,
     pub checksum: String,
@@ -70,6 +148,14 @@ impl Failure {
             message.to_string(),
         )
     }
+    fn unsupported(family: &str) -> Self {
+        Self(
+            StatusCode::NOT_IMPLEMENTED,
+            "unsupported",
+            format!("{family} is unavailable on this worker"),
+        )
+    }
+
     fn busy() -> Self {
         Self(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -175,10 +261,8 @@ impl Engine {
         control.check().map_err(|_| Failure::timeout())?;
         let model = self.v2_embedder(&request.model_key)?;
         dimensions(&request.image)?;
-        let segments = self
-            .models
-            .segmenter
-            .segment_with_masks(&request.image, Some(control))?;
+        let segmenter = self.models.segmenter()?;
+        let segments = segmenter.segment_with_masks(&request.image, Some(control))?;
         let segment_ms = elapsed_ms(started);
         let embed_started = Instant::now();
         let mut proposals = Vec::new();
@@ -189,13 +273,14 @@ impl Engine {
                 .into_rgb8();
             for (segment, mask) in segments
                 .into_iter()
-                .filter_map(|(segment, mask)| Some((segment, mask?)))
+                .filter(|(_, mask)| mask.is_some() || segmenter.supports_box_proposals())
                 .take(request.max_proposals.clamp(1, 24))
             {
                 control.check().map_err(|_| Failure::timeout())?;
                 let [x, y, w, h] = segment.bbox;
+                let primary_pad = if mask.is_some() { 0.08 } else { 0.0 };
                 let boxes = [
-                    (segment.bbox, 0.08),
+                    (segment.bbox, primary_pad),
                     (segment.bbox, 0.0),
                     ([x, y, w * 0.65, h], 0.0),
                     ([x + w * 0.35, y, w * 0.65, h], 0.0),
@@ -203,7 +288,11 @@ impl Engine {
                 ];
                 let mut crops = Vec::new();
                 for (bbox, pad) in boxes.into_iter().take(1 + request.max_extra_views.min(4)) {
-                    let Some(crop) = cutout(&image, &mask, bbox, pad) else {
+                    let crop = match &mask {
+                        Some(mask) => cutout(&image, mask, bbox, pad),
+                        None => crop_with_padding(&image, bbox, pad),
+                    };
+                    let Some(crop) = crop else {
                         break;
                     };
                     crops.push(crop);
@@ -345,17 +434,15 @@ impl Engine {
                             .ok_or_else(|| Failure::bad("invalid crop"))?,
                     );
                 }
+                let model = self.models.embedder()?;
                 pack(EmbeddingResponse {
-                    model: self.models.embedder.model().into(),
-                    dim: self.models.embedder.dim(),
-                    vectors: self
-                        .models
-                        .embedder
-                        .embed_crops_with_control(&crops, control)
-                        .map_err(embed_failure)?,
+                    model: model.model().into(),
+                    dim: model.dim(),
+                    vectors: embed_checked(model, &crops, control)?,
                 })
             }
             "decode-points" => {
+                let points = self.models.points()?;
                 let request: PointsRequest = unpack(bytes)?;
                 self.encodings
                     .retain(|e| e.created.elapsed() < ENCODING_TTL);
@@ -376,9 +463,7 @@ impl Engine {
                     cached.encoding.height,
                 )?;
                 pack(PointResponse::from_segment(
-                    self.models
-                        .points
-                        .decode_points(&cached.encoding, &request.points)?,
+                    points.decode_points(&cached.encoding, &request.points)?,
                 ))
             }
             "segment" | "segment-masks" | "encode" | "embed" | "detect-text"
@@ -388,12 +473,15 @@ impl Engine {
                 match operation {
                     "segment" => pack(
                         self.models
-                            .segmenter
+                            .segmenter()?
                             .segment_with_control(&request.image, control)?,
                     ),
+                    "segment-masks" if self.models.edge_detector.is_some() => {
+                        Err(Failure::unsupported("masked detection"))
+                    }
                     "segment-masks" => pack(
                         self.models
-                            .segmenter
+                            .segmenter()?
                             .segment_with_masks(&request.image, Some(control))?
                             .into_iter()
                             .filter_map(|(segment, mask)| {
@@ -407,7 +495,7 @@ impl Engine {
                             .collect::<Vec<_>>(),
                     ),
                     "encode" => {
-                        let encoding = self.models.points.encode(&request.image)?;
+                        let encoding = self.models.points()?.encode(&request.image)?;
                         let handle = uuid::Uuid::new_v4().to_string();
                         let response = EncodingResponse {
                             handle: handle.clone(),
@@ -426,18 +514,25 @@ impl Engine {
                         });
                         pack(response)
                     }
-                    "embed" => pack(EmbeddingResponse {
-                        model: self.models.embedder.model().into(),
-                        dim: self.models.embedder.dim(),
-                        vectors: vec![
-                            self.models
-                                .embedder
-                                .embed_with_control(&request.image, control)
-                                .map_err(embed_failure)?,
-                        ],
-                    }),
+                    "embed" => {
+                        let model = self.models.embedder()?;
+                        pack(EmbeddingResponse {
+                            model: model.model().into(),
+                            dim: model.dim(),
+                            vectors: vec![
+                                model
+                                    .embed_with_control(&request.image, control)
+                                    .map_err(embed_failure)?,
+                            ],
+                        })
+                    }
                     "detect-text" | "document-signal" => {
-                        let boxes = self.models.detector.detect(&request.image)?;
+                        let boxes = self
+                            .models
+                            .detector
+                            .as_ref()
+                            .ok_or_else(|| Failure::unsupported("text detection"))?
+                            .detect(&request.image)?;
                         if boxes.len() > OcrLimits::default().max_boxes {
                             return Err(
                                 OcrError::LimitExceeded("too many detected text boxes").into()
@@ -452,13 +547,19 @@ impl Engine {
                             ))
                         }
                     }
-                    "read-lines" => pack(self.models.ocr.read_lines_with_options(
-                        &request.image,
-                        Some(&ReceiptOptions {
-                            limits: Some(OcrLimits::default()),
-                            control: Some(control),
-                        }),
-                    )?),
+                    "read-lines" => pack(
+                        self.models
+                            .ocr
+                            .as_ref()
+                            .ok_or_else(|| Failure::unsupported("receipt OCR"))?
+                            .read_lines_with_options(
+                                &request.image,
+                                Some(&ReceiptOptions {
+                                    limits: Some(OcrLimits::default()),
+                                    control: Some(control),
+                                }),
+                            )?,
+                    ),
                     _ => unreachable!(),
                 }
             }
@@ -549,6 +650,8 @@ pub struct Service {
     slots: Arc<Semaphore>,
     provider: String,
     capabilities: Arc<[u8]>,
+    families: Vec<String>,
+    edge_artifacts: Arc<[ModelArtifact]>,
 }
 impl Service {
     pub fn new(models: Models, token: &str, provider: &str) -> anyhow::Result<Self> {
@@ -565,8 +668,9 @@ impl Service {
         for (model_key, registered) in &models.embedders {
             let dim = registered.embedder.dim();
             anyhow::ensure!(
-                !model_key.is_empty() && matches!(dim, 384 | 768),
-                "registered model must have a key and output 384 or 768 dimensions"
+                !model_key.is_empty()
+                    && (1..=taphoa_recognition::edge::MAX_EMBEDDING_DIM).contains(&dim),
+                "invalid registered embedder key or dimension"
             );
             capabilities.push(ModelCapability {
                 model_key: model_key.clone(),
@@ -575,6 +679,7 @@ impl Service {
                 preprocessing: registered.preprocessing.clone(),
             });
         }
+        capabilities.extend(models.edge_detector.clone());
         capabilities.sort_by(|a, b| a.model_key.cmp(&b.model_key));
         let capabilities = wire::encode(&CapabilitiesResponse {
             version: VERSION_V2.into(),
@@ -582,6 +687,29 @@ impl Service {
             models: capabilities,
         })
         .map_err(anyhow::Error::msg)?;
+        let mut families = Vec::new();
+        if models.points.is_some() {
+            families.push("sam".to_owned());
+        }
+        if models
+            .embedders
+            .keys()
+            .any(|key| key.starts_with("dinov2-"))
+        {
+            families.push("dinov2".to_owned());
+        }
+        if models.ocr.is_some() {
+            families.push("ocr".to_owned());
+        }
+        if models.edge_detector.is_some()
+            || models
+                .embedders
+                .values()
+                .any(|model| model.preprocessing == "rgb-letterbox-card")
+        {
+            families.push("edge".into());
+        }
+        let edge_artifacts = models.edge_artifacts.clone().into();
         let (sender, mut receiver) = mpsc::channel::<Command>(QUEUE_SIZE);
         let alive = Arc::new(AtomicBool::new(true));
         let liveness = Liveness(alive.clone());
@@ -621,6 +749,8 @@ impl Service {
             slots: Arc::new(Semaphore::new(QUEUE_SIZE + 1)),
             provider: provider.into(),
             capabilities: capabilities.into(),
+            families,
+            edge_artifacts,
         })
     }
     /// Main races this supervisor with the HTTP server. A failed engine makes
@@ -841,17 +971,30 @@ async fn capabilities(State(service): State<Service>) -> impl IntoResponse {
     )
 }
 async fn health(State(service): State<Service>) -> impl IntoResponse {
-    let alive = service.alive.load(Ordering::Acquire);
+    let mut loaded = service.families;
+    let edge_ready = service.edge_artifacts.is_empty()
+        || tokio::task::spawn_blocking(move || {
+            service
+                .edge_artifacts
+                .iter()
+                .all(|model| model.verify().is_ok())
+        })
+        .await
+        .unwrap_or(false);
+    if !edge_ready {
+        loaded.retain(|family| family != "edge");
+    }
+    let ready = edge_ready && service.alive.load(Ordering::Acquire);
     (
-        if alive {
+        if ready {
             StatusCode::OK
         } else {
             StatusCode::SERVICE_UNAVAILABLE
         },
         axum::Json(Health {
-            status: if alive { "ready" } else { "not_ready" }.into(),
+            status: if ready { "ready" } else { "not_ready" }.into(),
             provider: service.provider,
-            loaded: vec!["sam".into(), "dinov2".into(), "ocr".into()],
+            loaded,
             version: env!("CARGO_PKG_VERSION").into(),
         }),
     )
@@ -868,9 +1011,11 @@ mod tests {
     const TOKEN: &str = "a-test-token-with-at-least-32-characters";
     pub(crate) fn fake() -> Models {
         Models {
-            segmenter: Arc::new(taphoa_recognition::MockSegmenter::default()),
-            points: Arc::new(taphoa_recognition::MockPointSegmenter::default()),
-            embedder: Arc::new(taphoa_recognition::MockEmbedder),
+            segmenter: Some(Arc::new(taphoa_recognition::MockSegmenter::default())),
+            points: Some(Arc::new(taphoa_recognition::MockPointSegmenter::default())),
+            embedder: Some(Arc::new(taphoa_recognition::MockEmbedder)),
+            edge_detector: None,
+            edge_artifacts: Vec::new(),
             embedders: [
                 Arc::new(taphoa_recognition::MockEmbedder) as Arc<dyn Embedder>,
                 Arc::new(taphoa_recognition::MockEmbedder768),
@@ -887,8 +1032,10 @@ mod tests {
                 )
             })
             .collect(),
-            detector: Arc::new(taphoa_recognition::ocr::FakeTextDetector::default()),
-            ocr: Arc::new(taphoa_recognition::ocr::FakeReceiptOcr::default()),
+            detector: Some(Arc::new(
+                taphoa_recognition::ocr::FakeTextDetector::default(),
+            )),
+            ocr: Some(Arc::new(taphoa_recognition::ocr::FakeReceiptOcr::default())),
         }
     }
     pub(crate) fn photo(width: u32, height: u32) -> Vec<u8> {
@@ -969,9 +1116,162 @@ mod tests {
         );
     }
     #[tokio::test]
+    async fn absent_model_families_return_501() {
+        let mut models = fake();
+        models.points = None;
+        models.detector = None;
+        models.ocr = None;
+        let app = Service::new(models, TOKEN, "cpu").unwrap().router();
+        let body = wire::encode(&ImageRequest { image: photo(8, 8) }).unwrap();
+        for operation in [
+            "/v1/encode",
+            "/v1/detect-text",
+            "/v1/document-signal",
+            "/v1/read-lines",
+        ] {
+            let response = app
+                .clone()
+                .oneshot(request(operation, Some(TOKEN), body.clone()))
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::NOT_IMPLEMENTED,
+                "{operation}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn propose_embed_skips_sam_proposals_without_masks() {
+        use taphoa_recognition::Segment;
+
+        struct SamWithoutMask;
+        impl Segmenter for SamWithoutMask {
+            fn segment(&self, _: &[u8]) -> Result<Vec<Segment>, SegmentError> {
+                Ok(vec![Segment {
+                    bbox: [0., 0., 8., 8.],
+                    score: 1.,
+                    area: 64,
+                }])
+            }
+        }
+        let mut models = fake();
+        models.segmenter = Some(Arc::new(SamWithoutMask));
+        let app = Service::new(models, TOKEN, "cpu").unwrap().router();
+        let response: ProposeEmbedResponse = response_v2(
+            app.oneshot(request_v2(
+                "/v2/propose-embed",
+                &ProposeEmbedRequest {
+                    image: photo(16, 16),
+                    model_key: taphoa_recognition::MockEmbedder.model().into(),
+                    max_proposals: 1,
+                    max_extra_views: 0,
+                    deadline_ms: 1000,
+                },
+            ))
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert!(response.proposals.is_empty());
+    }
+
+    #[tokio::test]
+    async fn corrupt_edge_artifact_reports_not_ready_without_loading_onnx() {
+        let fixtures =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../recognition/tests/fixtures");
+        let mut card = taphoa_recognition::edge::ModelCard::load(
+            &fixtures.join("edge-models.json"),
+            &fixtures,
+        )
+        .unwrap();
+        card.embedder.model.sha256 = "0".repeat(64);
+        let mut models = Models::default();
+        models
+            .register_edge(card, true, true, Duration::ZERO, 1)
+            .unwrap();
+        let response = Service::new(models, TOKEN, "cpu")
+            .unwrap()
+            .router()
+            .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let health: Health =
+            serde_json::from_slice(&to_bytes(response.into_body(), BODY_LIMIT).await.unwrap())
+                .unwrap();
+        assert_eq!(health.status, "not_ready");
+        assert!(!health.loaded.iter().any(|family| family == "edge"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires ONNX Runtime; set ORT_DYLIB_PATH"]
+    async fn edge_pair_is_discoverable_and_box_proposals_are_embedded() {
+        if std::env::var_os("ORT_DYLIB_PATH").is_none() {
+            eprintln!("SKIP edge inference fixture: set ORT_DYLIB_PATH");
+            return;
+        }
+        let fixtures =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../recognition/tests/fixtures");
+        let card = taphoa_recognition::edge::ModelCard::load(
+            &fixtures.join("edge-models.json"),
+            &fixtures,
+        )
+        .unwrap();
+        let mut models = fake();
+        models
+            .register_edge(card, true, true, std::time::Duration::from_secs(1), 1)
+            .unwrap();
+        let app = Service::new(models, TOKEN, "cpu").unwrap().router();
+        let capabilities: CapabilitiesResponse = response_v2(
+            app.clone()
+                .oneshot(
+                    Request::get("/v2/capabilities")
+                        .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert!(
+            capabilities
+                .models
+                .iter()
+                .any(|model| model.model_key == "fixture-detector@1" && model.dim == 0)
+        );
+        assert!(
+            capabilities
+                .models
+                .iter()
+                .any(|model| model.model_key == "fixture-embedder@1" && model.dim == 1152)
+        );
+        let response: ProposeEmbedResponse = response_v2(
+            app.oneshot(request_v2(
+                "/v2/propose-embed",
+                &ProposeEmbedRequest {
+                    image: photo(80, 40),
+                    model_key: "fixture-embedder@1".into(),
+                    max_proposals: 8,
+                    max_extra_views: 0,
+                    deadline_ms: 10000,
+                },
+            ))
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(response.proposals.len(), 2);
+        assert_eq!(response.proposals[0].bbox, [0., 0., 40., 40.]);
+        assert_eq!(response.proposals[0].views[0].vector.len(), 1152);
+    }
+
+    #[tokio::test]
     async fn v2_discovers_models_and_returns_ordered_proposals_and_views() {
         let mut models = fake();
-        models.segmenter = Arc::new(taphoa_recognition::MockSegmenter {
+        models.segmenter = Some(Arc::new(taphoa_recognition::MockSegmenter {
             segments: (0..30)
                 .map(|n| taphoa_recognition::Segment {
                     bbox: [n as f32, 0., 8., 8.],
@@ -979,7 +1279,7 @@ mod tests {
                     area: 64,
                 })
                 .collect(),
-        });
+        }));
         let app = Service::new(models, TOKEN, "cpu").unwrap().router();
         let capabilities = || Request::get("/v2/capabilities");
         assert_eq!(
@@ -1262,10 +1562,10 @@ mod lifecycle_tests {
     async fn panic_marks_unready_supervisor_fails_and_poisoned_model_is_never_reused() {
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let mut models = crate::tests::fake();
-        models.segmenter = Arc::new(Panicking {
+        models.segmenter = Some(Arc::new(Panicking {
             calls: calls.clone(),
             poison: Mutex::new(()),
-        });
+        }));
         let service = Service::new(models, TOKEN, "cpu").unwrap();
         let router = service.clone().router();
         assert_eq!(
@@ -1343,11 +1643,11 @@ mod lifecycle_tests {
         let started = Arc::new(tokio::sync::Notify::new());
         let stopped = Arc::new(tokio::sync::Notify::new());
         let mut models = crate::tests::fake();
-        models.segmenter = Arc::new(Cancellable {
+        models.segmenter = Some(Arc::new(Cancellable {
             started: started.clone(),
             stopped: stopped.clone(),
             calls: std::sync::atomic::AtomicUsize::new(0),
-        });
+        }));
         let service = Service::new(models, TOKEN, "cpu").unwrap();
         let router = service.clone().router();
         let pending = tokio::spawn(router.clone().oneshot(request()));
@@ -1385,7 +1685,7 @@ mod lifecycle_tests {
     #[tokio::test]
     async fn ocr_budget_rejection_is_a_distinct_client_error() {
         let mut models = crate::tests::fake();
-        models.ocr = Arc::new(TooDense);
+        models.ocr = Some(Arc::new(TooDense));
         let service = Service::new(models, TOKEN, "cpu").unwrap();
         let mut request = request();
         *request.uri_mut() = "/v1/read-lines".parse().unwrap();

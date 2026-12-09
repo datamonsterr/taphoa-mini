@@ -94,7 +94,9 @@ test.each([
 test('opens inline alternatives and emits scan context when an alternative is chosen', async () => {
   const { onSwap, onFeedbackEdit, onRequestSwap } = await setup();
   await fireEvent.press(screen.getByRole('button', { name: 'Đổi Coca' }));
-  await fireEvent.press(screen.getByRole('button', { name: 'Trà' }));
+  await fireEvent.press(
+    screen.getByRole('button', { name: 'Đổi sang Trà, 15.000đ' }),
+  );
   expect(onRequestSwap).not.toHaveBeenCalled();
   expect(onSwap).toHaveBeenCalledWith(item, tea);
   expect(onFeedbackEdit).toHaveBeenCalledWith({
@@ -279,4 +281,35 @@ test('reports a quantity wheel drag through the existing cart and feedback callb
     originalProductId: 'cola',
     quantity: 4,
   });
+});
+
+test('swap shortlist chips show thumbnail, name and price, plus a catalog search chip', async () => {
+  const { onRequestSwap } = await setup();
+  await fireEvent.press(screen.getByRole('button', { name: 'Đổi Coca' }));
+  const chip = screen.getByTestId('swap-chip:cola:base:tea');
+  expect(chip).toBeOnTheScreen();
+  expect(screen.getByText('15.000đ')).toBeOnTheScreen();
+  expect(screen.getAllByTestId('line-photo').length).toBeGreaterThan(1);
+  await fireEvent.press(
+    screen.getByRole('button', { name: 'Tìm sản phẩm khác' }),
+  );
+  expect(onRequestSwap).toHaveBeenCalledWith(item);
+});
+
+test('a pending row shows up to five thumbnail chips and a one-tap dismiss', async () => {
+  const many = ['a', 'b', 'c', 'd', 'e', 'f'].map((id) => ({
+    id,
+    name: `SP ${id}`,
+    price: 1000,
+    imageUrl: `https://example.test/${id}.jpg`,
+  }));
+  const detection = { id: 'p', scanId: 'scan', alternatives: many };
+  const onDismiss = jest.fn();
+  const onConfirm = jest.fn();
+  await setup([], { pending: [detection], onConfirm, onDismiss });
+  expect(screen.queryByTestId('pending-chip:p:f')).toBeNull();
+  await fireEvent.press(screen.getByTestId('pending-chip:p:e'));
+  expect(onConfirm).toHaveBeenCalledWith(detection, many[4]);
+  await fireEvent.press(screen.getByRole('button', { name: 'Bỏ qua SP a' }));
+  expect(onDismiss).toHaveBeenCalledWith(detection);
 });

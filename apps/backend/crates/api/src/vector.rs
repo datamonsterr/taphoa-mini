@@ -16,6 +16,29 @@ pub fn embed_knn() -> usize {
         .unwrap_or(DEFAULT_EMBED_KNN)
 }
 
+static EDGE_MODELS: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+/// Marks an embedder model id (from the edge card) whose 768-d scores were calibrated on
+/// max(reference, prototype) cosine, not SigLIP2 top-three voting.
+pub fn register_edge_model(model: &str) {
+    if let Ok(mut models) = EDGE_MODELS.write()
+        && !models.iter().any(|m| m == model)
+    {
+        models.push(model.to_owned());
+    }
+}
+
+fn is_edge_model(model: &str) -> bool {
+    EDGE_MODELS
+        .read()
+        .is_ok_and(|models| models.iter().any(|m| m == model))
+}
+
+/// SigLIP2 retrieval v2 votes over 768-d vectors; edge models and other dimensions use max cosine.
+pub fn uses_voting(model: &str, dim: usize) -> bool {
+    dim == 768 && !is_edge_model(model)
+}
+
 pub fn search_limits(limit: usize, knn: usize) -> (usize, usize) {
     let votes = knn.max(limit.saturating_mul(VOTES_PER_PRODUCT));
     (
@@ -89,7 +112,8 @@ pub fn embedding_column(dim: usize) -> anyhow::Result<&'static str> {
     match dim {
         384 => Ok("embedding"),
         768 => Ok("embedding_768"),
-        _ => anyhow::bail!("unsupported embedding dimension {dim}; expected 384 or 768"),
+        1..=taphoa_recognition::edge::MAX_EMBEDDING_DIM => Ok("embedding_other"),
+        _ => anyhow::bail!("unsupported embedding dimension {dim}"),
     }
 }
 
@@ -234,7 +258,7 @@ impl VectorIndex for InMemoryVectorIndex {
             .entries
             .read()
             .map_err(|_| anyhow::anyhow!("vector index lock poisoned"))?;
-        if embedding.len() == 768 {
+        if uses_voting(model, embedding.len()) {
             let mut references = Vec::new();
             let mut prototypes = Vec::new();
             for ((store, product, image, m), vector) in entries.iter() {
@@ -394,7 +418,8 @@ mod tests {
     fn embedding_column_maps_dimensions_or_rejects() {
         assert_eq!(embedding_column(384).unwrap(), "embedding");
         assert_eq!(embedding_column(768).unwrap(), "embedding_768");
-        assert!(embedding_column(512).is_err());
+        assert_eq!(embedding_column(1152).unwrap(), "embedding_other");
+        assert!(embedding_column(taphoa_recognition::edge::MAX_EMBEDDING_DIM + 1).is_err());
         assert!(embedding_column(0).is_err());
     }
 
@@ -486,5 +511,43 @@ mod tests {
         for (hit, expected) in hits.iter().zip([1.0, 0.90, 0.82]) {
             assert!((hit.similarity - expected).abs() < 1e-6);
         }
+    }
+
+    #[tokio::test]
+    async fn edge_model_scores_768_by_max_reference_not_voting() {
+        let (index, store, product) = (
+            InMemoryVectorIndex::default(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        );
+        register_edge_model("edge-unit");
+        let axis = |at: usize| {
+            let mut v = vec![0.0_f32; 768];
+            v[at] = 1.0;
+            v
+        };
+        for at in [0, 1, 2] {
+            index
+                .upsert(store, product, Uuid::new_v4(), "edge-unit", axis(at))
+                .await
+                .unwrap();
+        }
+        index
+            .upsert(store, product, Uuid::new_v4(), "siglip-unit", axis(0))
+            .await
+            .unwrap();
+        for at in [1, 2] {
+            index
+                .upsert(store, product, Uuid::new_v4(), "siglip-unit", axis(at))
+                .await
+                .unwrap();
+        }
+        let edge = index.search(store, "edge-unit", &axis(0), 5).await.unwrap();
+        assert!((edge[0].similarity - 1.0).abs() < 1e-6);
+        let voted = index
+            .search(store, "siglip-unit", &axis(0), 5)
+            .await
+            .unwrap();
+        assert!((voted[0].similarity - 1.0 / 3.0).abs() < 1e-6);
     }
 }

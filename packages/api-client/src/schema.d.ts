@@ -371,8 +371,9 @@ export interface paths {
          * Recognize items in a photo (S1, S8, C2)
          * @description Stores the photo, segments it (SAM in phase 1, YOLO in phase 2), embeds each crop
          *     and searches the store's product embeddings. Every detection returns up to
-         *     `top_k` candidates. **Nothing is added to a cart or sale by this call**; the phone
-         *     shows editable lines and the seller confirms.
+         *     `top_k` vision candidates. An escalated checkout can prepend one additional
+         *     candidate. **Nothing is added to a cart or sale by this call**; the phone shows
+         *     editable lines and the seller confirms.
          *
          *     - `mode=multi`: whole counter, many detections (S8).
          *     - `mode=single`: one item; the largest central segment (or the whole image) is used (S1).
@@ -1910,8 +1911,8 @@ export interface components {
              */
             crop_url?: string | null;
             /**
-             * @description `matched`: top similarity ≥ match threshold and clear margin over the runner-up.
-             *     `ambiguous`: above the floor but close to another product (look-alike variants).
+             * @description `matched`: vision cleared the match threshold and margin, or System-1 selected a product.
+             *     `ambiguous`: above the floor but close to another product (look-alike variants) or a suggest-only selection.
              *     `unknown`: below the floor; phone shows "Không tìm thấy".
              * @enum {string}
              */

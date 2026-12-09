@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Edge recognition model card",
+  "type": "object",
+  "required": ["version", "detector", "embedder"],
+  "properties": {
+    "version": { "type": "string", "pattern": "\\S" },
+    "hf_revision": {
+      "type": "string",
+      "minLength": 40,
+      "maxLength": 40,
+      "not": { "pattern": "[^0-9a-f]" }
+    },
+    "detector": {
+      "$ref": "#/$defs/model",
+      "required": ["output_layout"],
+      "properties": {
+        "input_side": { "default": 640 },
+        "output_layout": { "enum": ["xyxy_score", "xyxy_score_cls"] },
+        "conf": { "$ref": "#/$defs/unitInterval", "default": 0.5 },
+        "nms_iou": { "$ref": "#/$defs/unitInterval", "default": 0.3 },
+        "max_detections": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64,
+          "default": 24
+        }
+      }
+    },
+    "embedder": {
+      "$ref": "#/$defs/model",
+      "required": ["input_side", "output_dim"],
+      "properties": {
+        "output_dim": { "type": "integer", "minimum": 1, "maximum": 16000 },
+        "max_batch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64,
+          "default": 8
+        },
+        "thresholds": {
+          "description": "Similarity cutoffs calibrated for this embedder; the backend reads system1_high",
+          "type": "object",
+          "properties": {
+            "system1_high": { "$ref": "#/$defs/unitInterval" },
+            "system1_margin": { "$ref": "#/$defs/unitInterval" },
+            "match": { "$ref": "#/$defs/unitInterval" },
+            "margin": { "$ref": "#/$defs/unitInterval" }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "unitInterval": { "type": "number", "minimum": 0, "maximum": 1 },
+    "path": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-][A-Za-z0-9_.-]*(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*(?![\\s\\S])"
+    },
+    "model": {
+      "type": "object",
+      "required": ["id", "path", "sha256", "letterbox_fill", "mean", "std"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "not": { "pattern": "[^A-Za-z0-9@/_:.+-]" }
+        },
+        "path": { "$ref": "#/$defs/path" },
+        "hf_path": { "$ref": "#/$defs/path" },
+        "sha256": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "not": { "pattern": "[^0-9A-Fa-f]" }
+        },
+        "input_side": { "type": "integer", "minimum": 1, "maximum": 1024 },
+        "letterbox_fill": {
+          "oneOf": [
+            { "const": "mean" },
+            {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "items": { "type": "integer", "minimum": 0, "maximum": 255 }
+            }
+          ]
+        },
+        "mean": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": { "$ref": "#/$defs/unitInterval" }
+        },
+        "std": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "number",
+            "minimum": 0.000001,
+            "maximum": 3.4028234663852886e38
+          }
+        }
+      }
+    }
+  }
+}

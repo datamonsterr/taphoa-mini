@@ -1,0 +1,95 @@
+name: Edge inference
+
+on:
+  pull_request:
+    paths:
+      - 'infra/edge-infer/**'
+      - 'apps/backend/crates/infer/**'
+      - 'apps/backend/crates/recognition/**'
+      - 'recognition/**'
+      - 'ml/edge/**'
+      - 'apps/backend/Cargo.*'
+      - 'apps/backend/scripts/fetch-onnxruntime.sh'
+      - '.github/workflows/edge-infer.yml'
+      - '.github/actions/setup-js/**'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+  push:
+    branches: [main]
+    paths:
+      - 'infra/edge-infer/**'
+      - 'apps/backend/crates/infer/**'
+      - 'apps/backend/crates/recognition/**'
+      - 'recognition/**'
+      - 'ml/edge/**'
+      - 'apps/backend/Cargo.*'
+      - 'apps/backend/scripts/fetch-onnxruntime.sh'
+      - '.github/workflows/edge-infer.yml'
+      - '.github/actions/setup-js/**'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: edge-infer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-js
+      - run: pnpm --filter @taphoa/edge-infer lint
+      - run: pnpm --filter @taphoa/edge-infer typecheck
+      - run: pnpm --filter @taphoa/edge-infer test
+      - run: python3 -m unittest discover -s infra/edge-infer -p 'test_fetch_models.py'
+      - name: Build CPU image with stub models
+        run: |
+          docker build --platform linux/amd64 --provenance=false --file infra/edge-infer/Dockerfile \
+            --build-arg MODELS_CARD=infra/edge-infer/testdata/models.json \
+            --build-arg STUB_MODELS=1 --tag taphoa-edge-infer:ci .
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-js
+      - name: Build CPU image with pinned private models
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          test -f ml/edge/models.json || { echo "::error::Production model card ml/edge/models.json is required for edge deploy."; exit 1; }
+          test -n "$HF_TOKEN" || { echo "::error::HF_TOKEN is required"; exit 1; }
+          docker build --platform linux/amd64 --provenance=false --file infra/edge-infer/Dockerfile \
+            --secret id=HF_TOKEN,env=HF_TOKEN --tag "taphoa-edge-infer:$GITHUB_SHA" .
+      - name: Push image and deploy Worker
+        working-directory: infra/edge-infer
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          EDGE_INFER_TOKEN: ${{ secrets.EDGE_INFER_TOKEN }}
+        run: |
+          if [[ ! "$EDGE_INFER_TOKEN" =~ ^[a-zA-Z0-9._~-]{32,}$ ]]; then
+            echo "::error::EDGE_INFER_TOKEN must contain at least 32 bearer-safe characters"
+            exit 1
+          fi
+          image="taphoa-edge-infer:$GITHUB_SHA"
+          pnpm exec wrangler containers push "$image"
+          config=$(mktemp --suffix=.json .wrangler-deploy.XXXXXX)
+          secrets=$(mktemp "$RUNNER_TEMP/edge-infer-secrets.XXXXXX.json")
+          trap 'rm -f "$config" "$secrets"' EXIT
+          # Wrangler image_vars are Docker build args. Push the BuildKit image
+          # first so the HF token can stay a build secret.
+          pnpm exec prettier --parser json wrangler.jsonc | \
+            jq -e --arg image "registry.cloudflare.com/$CLOUDFLARE_ACCOUNT_ID/$image" \
+              '.containers[0] |= (.image = $image | del(.image_build_context))' > "$config"
+          jq -n '{EDGE_INFER_TOKEN: env.EDGE_INFER_TOKEN}' > "$secrets"
+          pnpm exec wrangler deploy --config "$config" --secrets-file "$secrets"

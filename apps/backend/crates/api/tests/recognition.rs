@@ -2099,7 +2099,160 @@ async fn scan_completed_event_has_the_standard_envelope() {
     assert_eq!(payload["data"]["mode"], "multi");
     assert_eq!(payload["data"]["purpose"], "checkout");
     assert_eq!(payload["data"]["model"], "colour@1");
+    assert_eq!(payload["data"]["escalated"], false);
+    assert_eq!(payload["data"]["api_provider"], "off");
+    assert_eq!(payload["data"]["estimated_cost_usd"], 0.0);
     sqlx::query("DELETE FROM stores WHERE id = $1")
+        .bind(store_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "real services required; DATABASE_URL, REDIS_URL and all AWS_* storage variables"]
+async fn scan_system1_applies_choice_and_falls_back_on_timeout_or_http_500() {
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        time::Duration,
+    };
+    use taphoa_api::recognition::system1::{System1, TypesafeJev};
+
+    let (app, mut state, index) = build_state(scan_segments())
+        .await
+        .expect("local scan services");
+    let pool = state.postgres.clone().unwrap();
+    let (store_id, member_id, token) = create_store(&app).await;
+    let (red, blue) = seed_products(&pool, store_id, member_id, &index).await;
+    let mut scene = image::load_from_memory(&draw_photo()).unwrap().into_rgb8();
+    for y in 0..40 {
+        for x in 115..147 {
+            scene.put_pixel(x, y, image::Rgb([0, 255, 0]));
+        }
+    }
+    let photo = encode_png(scene);
+    let (status, baseline, _) = post_scan(&app, &token, Some(&photo), &[]).await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let mock = Router::new().route(
+        "/{mode}",
+        axum::routing::post(
+            move |axum::extract::Path(mode): axum::extract::Path<String>,
+                  axum::Json(body): axum::Json<Value>| {
+                let counter = counter.clone();
+                async move {
+                    use axum::response::IntoResponse;
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    if mode == "timeout" {
+                        std::future::pending::<()>().await;
+                    }
+                    if mode == "error" {
+                        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                    }
+                    let items = body["state"]["items"].as_object().unwrap();
+                    assert!(items.len() > 1, "one call includes the basket");
+                    let mut answers = serde_json::Map::new();
+                    for (item, proposal) in items {
+                        let veto = proposal["norm_bbox"][0].as_f64().unwrap() >= 0.4;
+                        let index = item.strip_prefix("item_").unwrap();
+                        answers.insert(
+                            format!("fg_{index}"),
+                            json!({"noul": if veto { 0.0 } else { 1.0 }}),
+                        );
+                        let question = format!("sku_{index}");
+                        if let Some(criteria) = body["questions"][&question]["criteria"].as_object()
+                        {
+                            let choice = if index == "0" && criteria.contains_key("p1") {
+                                "p1"
+                            } else {
+                                "p0"
+                            };
+                            answers.insert(question, json!({"choice":choice}));
+                        }
+                    }
+                    axum::Json(json!({"model":"jev-1.14.0","answers":answers})).into_response()
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+    let fingerprint = |scan: &Value| {
+        scan["detections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| json!([d["bbox"], d["match"], d["candidates"]]))
+            .collect::<Vec<_>>()
+    };
+    for (route, reason) in [
+        ("ok", Value::Null),
+        ("timeout", json!("timeout")),
+        ("error", json!("provider_error")),
+    ] {
+        state.system1 = System1::new(
+            Arc::new(
+                TypesafeJev::new(
+                    &format!("http://{address}/{route}"),
+                    "mock-key",
+                    "jev-1.14.0",
+                )
+                .unwrap(),
+            ),
+            0.72,
+            Duration::from_secs(3),
+            100_000,
+            0.001,
+        );
+        let app = router(state.clone());
+        let (status, body, _) = post_scan(&app, &token, Some(&photo), &[]).await;
+        assert_eq!(status, StatusCode::CREATED, "{route}: {body}");
+        let scan_id = body["id"].as_str().unwrap();
+        let (status, loaded) = get_scan(&app, &token, scan_id).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(fingerprint(&body), fingerprint(&loaded));
+        if reason.is_null() {
+            let detection = &body["detections"][0];
+            assert_eq!(detection["match"], "matched");
+            assert_eq!(detection["candidates"][0]["product_id"], blue.to_string());
+            assert_eq!(detection["candidates"][1]["product_id"], red.to_string());
+            let detections = body["detections"].as_array().unwrap();
+            assert!(
+                detections.iter().any(|detection| {
+                    detection["bbox"][0].as_f64() == Some(75.0) && detection["match"] == "ambiguous"
+                }),
+                "{body}"
+            );
+            assert!(
+                !detections
+                    .iter()
+                    .any(|detection| detection["bbox"][0].as_f64() == Some(120.0)),
+                "{body}"
+            );
+        } else {
+            assert_eq!(fingerprint(&body), fingerprint(&baseline), "{route}");
+        }
+        let event: Value = sqlx::query_scalar(
+            "SELECT payload->'data' FROM outbox_events WHERE store_id=$1
+             AND type='scan.completed' AND payload->'data'->>'scan_id'=$2",
+        )
+        .bind(store_id)
+        .bind(scan_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(event["escalated"], true, "{route}: {event}");
+        assert_eq!(event["api_provider"], "typesafe");
+        assert_eq!(event["estimated_cost_usd"], 0.001);
+        assert!(event["api_latency_ms"].is_u64());
+        assert_eq!(event["fallback_reason"], reason);
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    sqlx::query("DELETE FROM stores WHERE id=$1")
         .bind(store_id)
         .execute(&pool)
         .await
@@ -2157,4 +2310,312 @@ async fn scan_persist_waits_for_the_store_lock_and_allocates_its_outbox_id_after
         .execute(&pool)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "real services required; DATABASE_URL, REDIS_URL and all AWS_* storage variables"]
+async fn model_backfill_preserves_current_curated_prototype() {
+    use taphoa_api::catalog::index_jobs::enqueue_model_backfill;
+
+    let (app, state, index) = build_state(vec![]).await.expect("local scan services");
+    let pool = state.postgres.as_ref().unwrap();
+    let (store, member, _) = create_store(&app).await;
+    let (product, _) = seed_products(pool, store, member, &index).await;
+    let model = "curated-backfill-regression";
+    let mut images = Vec::new();
+    for position in 0_i16..3 {
+        let image = Uuid::new_v4();
+        images.push(image);
+        sqlx::query("INSERT INTO images (id,store_id,object_key,content_type,byte_size,purpose) VALUES ($1,$2,$3,'image/png',1,'enrollment')")
+            .bind(image).bind(store).bind(format!("tests/{image}.png")).execute(pool).await.unwrap();
+        if position < 2 {
+            sqlx::query(
+                "INSERT INTO product_images (product_id,image_id,position) VALUES ($1,$2,$3)",
+            )
+            .bind(product)
+            .bind(image)
+            .bind(position)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+    }
+    sqlx::query("INSERT INTO product_prototypes (store_id,product_id,model,reference_count) VALUES ($1,$2,$3,1)")
+        .bind(store).bind(product).bind(model).execute(pool).await.unwrap();
+    assert_eq!(
+        enqueue_model_backfill(pool, model, Some(store))
+            .await
+            .unwrap(),
+        0,
+        "a curated profile can use a subset of the gallery"
+    );
+    sqlx::query(
+        "UPDATE product_prototypes pp SET reference_image_ids=ARRAY(
+             SELECT image_id FROM product_images WHERE product_id=$1 ORDER BY image_id
+         ) WHERE pp.product_id=$1 AND pp.model=$2",
+    )
+    .bind(product)
+    .bind(model)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE product_images SET image_id=$3 WHERE product_id=$1 AND image_id=$2")
+        .bind(product)
+        .bind(images[1])
+        .bind(images[2])
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        enqueue_model_backfill(pool, model, Some(store))
+            .await
+            .unwrap(),
+        1,
+        "a same-size replacement invalidates the image set"
+    );
+    sqlx::query("DELETE FROM products WHERE store_id=$1")
+        .bind(store)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM stores WHERE id=$1")
+        .bind(store)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires CI Postgres, Redis, S3 and ONNX Runtime"]
+async fn edge_scan_reindexes_references_and_excludes_same_dim_legacy_vectors() {
+    use taphoa_api::{
+        catalog::index_jobs::{self, WorkerConfig},
+        config::Config,
+        models::LazyModels,
+        recognition::pgvector::PgVectorIndex,
+    };
+    if std::env::var_os("ORT_DYLIB_PATH").is_none() {
+        eprintln!("SKIP edge scan fixture: set ORT_DYLIB_PATH");
+        return;
+    }
+    let (_, mut state, in_memory) = build_state(vec![]).await.expect("CI services");
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../recognition/tests/fixtures");
+    let config = Config::from_lookup(|key| match key {
+        "CLERK_ISSUER" => Some("https://test.clerk.accounts.dev".into()),
+        "EDGE_MODELS_CARD" => Some(fixtures.join("edge-models.json").display().to_string()),
+        "MODEL_DIR" => Some(fixtures.display().to_string()),
+        "EMBEDDER" | "SEGMENTER" => Some("edge".into()),
+        _ => None,
+    })
+    .unwrap();
+    state.embedder = None;
+    state.segmenter = None;
+    state.models = LazyModels::from_config(&config).unwrap();
+    let pool = state.postgres.as_ref().unwrap();
+    let index = Arc::new(PgVectorIndex::new(pool.clone()));
+    state.vector_index = Some(index.clone());
+    let app = router(state.clone());
+    let (store, member, token) = create_store(&app).await;
+    let (product, legacy_product) = seed_products(pool, store, member, &in_memory).await;
+    let photo = encode_png(image::RgbImage::from_pixel(80, 40, image::Rgb(RED)));
+    let storage = state.storage.as_ref().unwrap();
+    let image = Uuid::new_v4();
+    let key = format!("tests/{image}.png");
+    storage.put(&key, "image/png", photo.clone()).await.unwrap();
+    sqlx::query(
+        "INSERT INTO images (id, store_id, object_key, content_type, byte_size)
+                 VALUES ($1, $2, $3, 'image/png', $4)",
+    )
+    .bind(image)
+    .bind(store)
+    .bind(&key)
+    .bind(photo.len() as i64)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO product_images (product_id, image_id, position) VALUES ($1, $2, 0)")
+        .bind(product)
+        .bind(image)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO recognition_imports (store_id,id,actor_id,product_id,request_hash,capture_ms,frame_count,state,published_model_key,expires_at)
+         VALUES ($1,$2,$3,$4,'\\x00'::bytea,1000,3,'published','same-dimension-legacy',now()+interval '1 hour')",
+    )
+    .bind(store).bind(Uuid::new_v4()).bind(member).bind(product).execute(pool).await.unwrap();
+    let embedder = state.model_embedder().await.unwrap().unwrap();
+    let vector = embedder.embed(&photo).unwrap();
+    index
+        .upsert(
+            store,
+            legacy_product,
+            image,
+            "same-dimension-legacy",
+            vector.clone(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        index
+            .search(store, embedder.model(), &vector, 5)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    assert_eq!(
+        index_jobs::enqueue_model_backfill(pool, embedder.model(), Some(store))
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        index_jobs::enqueue_model_backfill(pool, embedder.model(), Some(store))
+            .await
+            .unwrap(),
+        0
+    );
+    assert!(
+        index_jobs::process_next_for_store(
+            pool,
+            state.embedding_holder().unwrap(),
+            storage.clone(),
+            state.inference_slots.clone(),
+            &WorkerConfig::default(),
+            &state,
+            store
+        )
+        .await
+        .unwrap()
+    );
+    assert_eq!(
+        index_jobs::enqueue_model_backfill(pool, embedder.model(), Some(store))
+            .await
+            .unwrap(),
+        0
+    );
+    let hits = index
+        .search(store, embedder.model(), &vector, 5)
+        .await
+        .unwrap();
+    assert_eq!(
+        hits.iter().map(|hit| hit.product_id).collect::<Vec<_>>(),
+        [product]
+    );
+
+    let (status, body, _) = post_scan(&app, &token, Some(&photo), &[]).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let detections = body["detections"].as_array().unwrap();
+    assert_eq!(detections.len(), 2, "{body}");
+    assert!(detections.iter().all(|d| d["mask"].is_null()));
+    assert!(body.to_string().contains(&product.to_string()), "{body}");
+    assert!(
+        !body.to_string().contains(&legacy_product.to_string()),
+        "{body}"
+    );
+    sqlx::query("DELETE FROM products WHERE store_id=$1")
+        .bind(store)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM stores WHERE id=$1")
+        .bind(store)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a real edge worker, the Gallery v2 parity basket and CI services"]
+async fn edge_scan_uses_real_worker_for_five_item_basket() {
+    let Some(basket) = std::env::var_os("EDGE_SCAN_BASKET") else {
+        eprintln!("SKIP real edge scan: set EDGE_SCAN_BASKET to vn_test_0015.png");
+        return;
+    };
+    let (_, mut state, _) = build_state(vec![]).await.expect("CI services");
+    let config = taphoa_api::config::Config::from_lookup(|key| match key {
+        "CLERK_ISSUER" => Some("https://test.clerk.accounts.dev".into()),
+        "EMBEDDER" | "SEGMENTER" => Some("edge".into()),
+        "EDGE_MODELS_CARD" | "MODEL_DIR" | "INFERENCE_URL" | "INFERENCE_TOKEN" => {
+            std::env::var(key).ok()
+        }
+        _ => None,
+    })
+    .unwrap();
+    let card = config.edge_card.as_ref().unwrap();
+    state.embedder = None;
+    state.segmenter = None;
+    let remote = taphoa_api::remote_models::RemoteModels::from_config(&config, state.clone())
+        .unwrap()
+        .expect("configure INFERENCE_URL and INFERENCE_TOKEN");
+    let (_stop, shutdown) = tokio::sync::watch::channel(false);
+    let monitor = remote.spawn_monitor(shutdown);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !remote.healthy() {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("edge worker became healthy");
+    state.remote_models = Some(remote);
+    let app = router(state);
+    let (_, _, token) = create_store(&app).await;
+    let photo = std::fs::read(basket).unwrap();
+    let (status, body, _) = post_scan(&app, &token, Some(&photo), &[("mode", "multi")]).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["pipeline"]["segmenter"], card.detector.model.id);
+    assert_eq!(body["pipeline"]["embedder"], card.embedder.model.id);
+    let detections = body["detections"].as_array().unwrap();
+    assert_eq!(detections.len(), 5, "{body}");
+    assert!(detections.iter().all(|d| d["mask"].is_null()));
+    monitor.abort();
+}
+
+#[test]
+fn startup_rejects_invalid_system1_configuration() {
+    let cases: &[(&[(&str, &str)], &str)] = &[
+        (
+            &[
+                ("SYSTEM1_PROVIDER", "typesafe"),
+                ("TYPESAFE_API_KEY", "fixture-key"),
+                ("JEV_URL", "not-a-url"),
+            ],
+            "invalid System-1 provider URL",
+        ),
+        (
+            &[
+                ("SYSTEM1_PROVIDER", "typesafe"),
+                ("TYPESAFE_API_KEY", "fixture-key"),
+                ("SYSTEM1_HIGH_THRESHOLD", "invalid"),
+            ],
+            "SYSTEM1_HIGH_THRESHOLD",
+        ),
+        (
+            &[
+                ("SYSTEM1_PROVIDER", "off"),
+                (
+                    "EDGE_MODELS_CARD",
+                    "/nonexistent/taphoa-test-edge-card.json",
+                ),
+            ],
+            "EDGE_MODELS_CARD",
+        ),
+    ];
+    for (config, expected) in cases {
+        let output = std::process::Command::new(
+            std::env::var("CARGO_BIN_EXE_taphoa-api")
+                .unwrap_or_else(|_| env!("CARGO_BIN_EXE_taphoa-api").to_string()),
+        )
+        .env_clear()
+        .env("CLERK_ISSUER", "https://test.clerk.accounts.dev")
+        .env("DATABASE_URL", "invalid-url")
+        .envs(config.iter().copied())
+        .output()
+        .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        assert!(stderr.contains(expected), "{stderr}");
+    }
 }

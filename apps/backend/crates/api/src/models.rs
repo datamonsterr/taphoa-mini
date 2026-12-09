@@ -13,12 +13,17 @@ use taphoa_recognition::{
 #[derive(Clone, Default)]
 pub struct LazyModels {
     pub sam: Option<ModelHolder<SamSegmenter>>,
+    pub edge_detector: Option<ModelHolder<taphoa_recognition::edge::XyxyDetector>>,
+    pub embedder_model_id: Option<String>,
     pub dino: Option<ModelHolder<dyn Embedder>>,
     pub ocr: Option<ModelHolder<VietOcr>>,
 }
 impl LazyModels {
     pub fn shutdown(&self) {
         if let Some(holder) = &self.sam {
+            holder.shutdown();
+        }
+        if let Some(holder) = &self.edge_detector {
             holder.shutdown();
         }
         if let Some(holder) = &self.dino {
@@ -45,7 +50,34 @@ impl LazyModels {
             }
             _ => anyhow::bail!("set both SAM_ENCODER_PATH and SAM_DECODER_PATH, or neither"),
         };
+        let edge_detector = if config.edge_segmenter {
+            let spec = config
+                .edge_card
+                .as_ref()
+                .expect("validated edge config")
+                .detector
+                .clone();
+            let config = config.clone();
+            Some(ModelHolder::new("edge-detector", idle, move || {
+                config.ensure_edge_artifact("detector", &spec.model.path)?;
+                Ok(Arc::new(taphoa_recognition::edge::XyxyDetector::load(
+                    &spec,
+                    config.edge_ort_threads,
+                )?))
+            }))
+        } else {
+            None
+        };
         let dino = match config.embedder_name.as_str() {
+            "edge" => {
+                let config = config.clone();
+                Some(ModelHolder::new("edge-embedder", idle, move || {
+                    config
+                        .embedder()?
+                        .ok_or_else(|| anyhow::anyhow!("edge embedder missing"))
+                }))
+            }
+
             "mock" => None,
             "siglip2" => {
                 let Some(path) = config.siglip2_model.as_deref() else {
@@ -105,7 +137,13 @@ impl LazyModels {
             }
             _ => anyhow::bail!("set all four OCR paths, or none"),
         };
-        Ok(Self { sam, dino, ocr })
+        Ok(Self {
+            sam,
+            edge_detector,
+            embedder_model_id: Some(config.embedding_identity().0),
+            dino,
+            ocr,
+        })
     }
 }
 fn load_error(error: anyhow::Error) -> crate::ApiError {
@@ -122,6 +160,13 @@ impl AppState {
             .map(ModelHolder::from)
             .or_else(|| self.models.dino.clone())
     }
+    pub fn embedding_model_id(&self) -> Option<&str> {
+        self.remote_models
+            .as_deref()
+            .map(Embedder::model)
+            .or_else(|| self.embedder.as_deref().map(Embedder::model))
+            .or(self.models.embedder_model_id.as_deref())
+    }
     pub async fn model_segmenter(&self) -> ApiResult<Option<ModelLease<dyn Segmenter>>> {
         if let Some(remote) = &self.remote_models {
             return Ok(Some(
@@ -130,6 +175,15 @@ impl AppState {
         }
         if let Some(model) = &self.segmenter {
             return Ok(Some(ModelLease::fixed(model.clone())));
+        }
+        if let Some(holder) = &self.models.edge_detector {
+            return Ok(Some(
+                holder
+                    .get()
+                    .await
+                    .map_err(load_error)?
+                    .map(|model| model.clone() as Arc<dyn Segmenter>),
+            ));
         }
         match &self.models.sam {
             Some(holder) => Ok(Some(

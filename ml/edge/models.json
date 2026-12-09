@@ -1,0 +1,171 @@
+{
+  "version": "edge-v1",
+  "hf_revision": "60807b0968a84ede87c444e4cb1b0684e5d66047",
+  "detector": {
+    "id": "yolo11s-640-w2a",
+    "path": "yolo11s-640-w2a.onnx",
+    "sha256": "55ae319970d7cf04082883ebb947265058660bd7589a71f04924f88e186e0821",
+    "input_side": 640,
+    "letterbox_fill": [114, 114, 114],
+    "mean": [0.0, 0.0, 0.0],
+    "std": [1.0, 1.0, 1.0],
+    "conf": 0.3,
+    "nms_iou": 0.3,
+    "max_detections": 64,
+    "output_layout": "xyxy_score_cls"
+  },
+  "embedder": {
+    "id": "siglip2-b16-192-kd-so400m",
+    "path": "siglip2-b16-192-kd-so400m.onnx",
+    "sha256": "b3dd66693599b1e1622f7e568c9c505d32c59975979e3d535797b04318b1dec9",
+    "input_side": 192,
+    "letterbox_fill": [128, 128, 128],
+    "mean": [0.5, 0.5, 0.5],
+    "std": [0.5, 0.5, 0.5],
+    "output_dim": 768,
+    "thresholds": {
+      "system1_high": 0.6,
+      "system1_margin": 0.1,
+      "match": 0.75,
+      "margin": 0.05
+    }
+  },
+  "extra": {
+    "hf_repo": "datamonsterr/taphoa-vn-recognition-models",
+    "hf_paths": {
+      "detector": "edge/edge-v1/yolo11s-640-w2a.onnx",
+      "embedder": "edge/edge-v1/siglip2-b16-192-kd-so400m.onnx"
+    },
+    "size_bytes": {
+      "detector": 37952043,
+      "embedder": 371663234
+    },
+    "onnx": {
+      "detector": {
+        "inputs": [
+          {
+            "name": "images",
+            "shape": [1, 3, 640, 640]
+          }
+        ],
+        "outputs": [
+          {
+            "name": "output0",
+            "shape": [1, 100, 6]
+          }
+        ],
+        "opset": 17,
+        "external_data": false
+      },
+      "embedder": {
+        "inputs": [
+          {
+            "name": "pixel_values",
+            "shape": ["batch", 3, 192, 192]
+          }
+        ],
+        "outputs": [
+          {
+            "name": "embedding",
+            "shape": ["batch", 768]
+          }
+        ],
+        "opset": 17,
+        "external_data": false
+      }
+    },
+    "detector_notes": "Input: RGB letterbox to input_side x input_side (scale = min(side/w, side/h), centred, offset = (side - size) // 2, bilinear), pixels / 255, NCHW float32, batch 1. Output [1, N, 6] = x1, y1, x2, y2, score, cls in letterboxed input pixels, sorted by score; class-agnostic NMS (IoU 0.30, score >= 0.25, at most 100 rows) runs inside the graph, padding rows are all zeros. Apply conf, drop boxes with a side < min_box_side px after un-letterboxing, then NMS at nms_iou (idempotent).",
+    "embedder_notes": "Input: RGB crop (floor/ceil xyxy, no pad), letterbox to input_side with fill = letterbox_fill and bicubic resize (PIL, antialiased), (px/255 - mean)/std, NCHW float32, dynamic batch. Output already L2-normalized. Gallery: mean of up to 4 reference vectors per SKU, re-normalized.",
+    "ci_gate_override": {
+      "embedder": {
+        "output_name": "embedding",
+        "dim": 768,
+        "side": 192,
+        "pad_color": 128,
+        "crop_pad": 0.0
+      },
+      "detector": {
+        "output_names": ["output0"],
+        "imgsz": 640,
+        "conf_threshold": 0.3,
+        "nms_iou": 0.3,
+        "max_det": 64
+      }
+    },
+    "min_box_side": 12,
+    "crop_pad": 0.0,
+    "match": {
+      "background_threshold": 0.45,
+      "note": "No threshold reaches 95% Top-1 precision on val_dev; cosine is a weak confidence signal for this student. Use 0.70 for auto-accept and Top-5 chips otherwise.",
+      "source": "R1 val_dev GT crops (134) vs Gallery v3 seen centroids, edge-v1 embedder",
+      "auto_accept": {
+        "min_cosine": 0.7,
+        "min_margin": 0.0,
+        "coverage": 0.612,
+        "top1_precision": 0.915
+      },
+      "auto_accept_rule": "accept Top-1 without confirmation when best cosine >= min_cosine and (best - second) >= min_margin; otherwise show Top-5 chips"
+    },
+    "metrics_r1_val_dev_gallery_v3": {
+      "val_end_to_end_f1": 0.7662835249042146,
+      "seen_top1": 0.8918918918918919,
+      "seen_top5": 0.9819819819819819,
+      "box_precision": 0.8740157480314961,
+      "box_recall": 0.8283582089552238,
+      "exact_count_rate": 0.8181818181818182,
+      "count_mae": 0.25,
+      "unseen_index_top1": 0.8181818181818182,
+      "unseen_index_f1": 0.43902439024390244,
+      "unknown_auroc": 0.8864879285047352
+    },
+    "metrics_sha": {
+      "benchmark_manifest_sha256": "65bcd23abcc95d32148a05835f7214341cf68d1259b33d9364b9cf350cc8169e",
+      "seen_gallery_sha256": "ce76f1c2896b76183d02fde8d0c0580fb5d812e690ee7beae19cf0d24e004856"
+    },
+    "cpu_bench": {
+      "basket": {
+        "min_ms": 1005.2,
+        "p50_ms": 1048.8,
+        "p95_ms": 1118.8,
+        "mean_ms": 1057.7,
+        "max_ms": 1278.9
+      },
+      "detector_pass": {
+        "min_ms": 147.1,
+        "p50_ms": 157.8,
+        "p95_ms": 199.8,
+        "mean_ms": 164.1,
+        "max_ms": 258.6
+      },
+      "embed_5crop": {
+        "min_ms": 849.5,
+        "p50_ms": 884.6,
+        "p95_ms": 953.4,
+        "mean_ms": 893.6,
+        "max_ms": 1118.0
+      },
+      "threads": 4,
+      "cpus": [0, 1, 2, 3],
+      "peak_rss_mb": 824.1,
+      "host": {
+        "cpu": "x86_64",
+        "loadavg_1m": 6.28564453125
+      }
+    },
+    "teacher": "iter_015_so400m_384_v3 (SigLIP2-SO400M-384 ArcFace EMA, 1152-D)",
+    "system1": {
+      "source": "ml/edge/system1_gate.py on R1 val_dev, Gallery v3, Typesafe jev dual_head_scene_batch (44 calls)",
+      "vision_f1": 0.7663,
+      "vision_top1": 0.8919,
+      "hybrid_all_f1": 0.8106,
+      "hybrid_all_top1": 0.9217,
+      "gated_f1": 0.8106,
+      "gated_top1": 0.9217,
+      "escalated_baskets": 0.591,
+      "clean_basket_call_reduction": 0.64,
+      "api_p50_ms": 420,
+      "api_p95_ms": 565,
+      "match_note": "match 0.75 / margin 0.05 gives 96.9% Top-1 precision at 57.7% coverage on centroid scores"
+    }
+  }
+}

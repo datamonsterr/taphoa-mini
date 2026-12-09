@@ -22,7 +22,7 @@ import {
   useNativeGesture,
 } from 'react-native-gesture-handler';
 
-import { Plus, RefreshCw, Trash2 } from '@/components/icons';
+import { Plus, RefreshCw, Trash2, X } from '@/components/icons';
 import { Icon } from '@/components/ui/Icon';
 import { formatVnd } from '@/lib/format';
 import { cartLineKey, type CartLine } from '@/stores/cart';
@@ -34,6 +34,41 @@ import type { ClientFeedbackEvent } from './liveMode';
 import { QuantityWheel } from './QuantityWheel';
 
 const MIN_ROW_HEIGHT = 52;
+/** Top-5 shortlist: the server's top_k. */
+const MAX_CHIPS = 5;
+
+function ProductChip({
+  product,
+  label,
+  testID,
+  disabled,
+  onPress,
+}: {
+  product: DraftProduct;
+  label: string;
+  testID: string;
+  disabled?: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      testID={testID}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      disabled={disabled}
+      style={[styles.chip, styles.productChip]}
+      onPress={onPress}
+    >
+      <LineThumb uri={product.imageUrl} dimension={28} />
+      <View>
+        <Text numberOfLines={1} style={styles.chipLabel}>
+          {product.name}
+        </Text>
+        <Text style={styles.chipPrice}>{formatVnd(product.price)}</Text>
+      </View>
+    </Pressable>
+  );
+}
 
 export type SegmentedCartItem = CartLine & { key?: string };
 export type PendingCartDetection = {
@@ -52,11 +87,19 @@ type Props = {
   onConfirm?: (detection: PendingCartDetection, product: DraftProduct) => void;
   onRequestProduct?: (detection: PendingCartDetection) => void;
   listening?: boolean;
+  /** One-tap dismiss of a pending detection (false positive). */
+  onDismiss?: (detection: PendingCartDetection) => void;
   onSwap: (item: SegmentedCartItem, product: DraftProduct) => void;
   onRequestSwap?: (item: SegmentedCartItem) => void;
   onSetQty: (item: SegmentedCartItem, quantity: number) => void;
-  onRemove: (item: SegmentedCartItem) => void;
-  onFeedbackEdit?: (event: ClientFeedbackEvent) => void;
+  /** `removed` resolves the server event id of the `remove_fp` sent for this removal. */
+  onRemove: (
+    item: SegmentedCartItem,
+    removed?: Promise<string | undefined>,
+  ) => void;
+  onFeedbackEdit?: (
+    event: ClientFeedbackEvent,
+  ) => Promise<string | undefined> | void;
 };
 
 type Row =
@@ -86,6 +129,7 @@ export const SegmentedCartList = memo(function SegmentedCartList({
   onConfirm,
   onRequestProduct,
   listening,
+  onDismiss,
   onSwap,
   onRequestSwap,
   onSetQty,
@@ -208,22 +252,29 @@ export const SegmentedCartList = memo(function SegmentedCartList({
                     <Text style={styles.chipLabel}>Chọn sản phẩm</Text>
                   </Pressable>
                 )}
+                {onDismiss && (
+                  <Pressable
+                    testID={`pending-dismiss:${id}`}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Bỏ qua ${suggestion?.name ?? 'sản phẩm'}`}
+                    style={styles.action}
+                    onPress={() => onDismiss(detection)}
+                  >
+                    <Icon icon={X} size={17} color={colors.inkMuted} />
+                  </Pressable>
+                )}
               </View>
               {alternatives.length > 0 && (
                 <View style={styles.alternatives}>
-                  {alternatives.map((product) => (
-                    <Pressable
+                  {alternatives.slice(0, MAX_CHIPS - 1).map((product) => (
+                    <ProductChip
                       key={product.id}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Thêm ${product.name}, ${formatVnd(product.price)}`}
+                      testID={`pending-chip:${id}:${product.id}`}
+                      label={`Thêm ${product.name}, ${formatVnd(product.price)}`}
+                      product={product}
                       disabled={!onConfirm}
-                      style={styles.chip}
                       onPress={() => add(product)}
-                    >
-                      <Text style={styles.chipLabel}>
-                        {product.name} · {formatVnd(product.price)}
-                      </Text>
-                    </Pressable>
+                    />
                   ))}
                 </View>
               )}
@@ -314,32 +365,46 @@ export const SegmentedCartList = memo(function SegmentedCartList({
                   style={styles.action}
                   onPress={() => {
                     if (isSwapOpen) setOpenKey(undefined);
-                    onRemove(item);
-                    if (item.scanId && item.detectionId)
-                      emit({ type: 'remove_fp' });
+                    const removed =
+                      item.scanId && item.detectionId
+                        ? emit({ type: 'remove_fp' })
+                        : undefined;
+                    if (removed) onRemove(item, removed);
+                    else onRemove(item);
                   }}
                 >
                   <Icon icon={Trash2} size={17} color={colors.danger} />
                 </Pressable>
               </View>
             </View>
-            {isSwapOpen && alternatives.length ? (
+            {isSwapOpen ? (
               <View style={styles.alternatives}>
-                {alternatives.map((product) => (
-                  <Pressable
+                {alternatives.slice(0, MAX_CHIPS).map((product) => (
+                  <ProductChip
                     key={product.id}
-                    accessibilityRole="button"
-                    accessibilityLabel={product.name}
-                    style={styles.chip}
+                    testID={`swap-chip:${id}:${product.id}`}
+                    label={`Đổi sang ${product.name}, ${formatVnd(product.price)}`}
+                    product={product}
                     onPress={() => {
                       setOpenKey(undefined);
                       onSwap(item, product);
                       emit({ type: 'swap', selectedProductId: product.id });
                     }}
-                  >
-                    <Text style={styles.chipLabel}>{product.name}</Text>
-                  </Pressable>
+                  />
                 ))}
+                {onRequestSwap ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Tìm sản phẩm khác"
+                    style={styles.chip}
+                    onPress={() => {
+                      setOpenKey(undefined);
+                      onRequestSwap(item);
+                    }}
+                  >
+                    <Text style={styles.chipLabel}>Tìm khác</Text>
+                  </Pressable>
+                ) : null}
               </View>
             ) : null}
           </View>
@@ -405,6 +470,14 @@ const styles = StyleSheet.create({
     borderRadius: radius.full,
     backgroundColor: colors.accentSoft,
   },
+  productChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space[2],
+    paddingHorizontal: space[2],
+    maxWidth: 200,
+  },
+  chipPrice: { ...typography.caption, color: colors.inkMuted },
   chipLabel: { ...typography.caption, color: colors.accent },
   add: {
     flexDirection: 'row',

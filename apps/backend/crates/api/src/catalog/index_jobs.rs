@@ -34,6 +34,7 @@ pub async fn enqueue(
     .await?;
     let existing = sqlx::query_scalar(
         "SELECT id FROM index_jobs WHERE store_id=$1 AND product_id=$2
+           AND target_model IS NULL
            AND (status='queued' OR (status='running' AND cardinality(profile_image_ids)>0))
          ORDER BY created_at, id LIMIT 1",
     )
@@ -58,6 +59,40 @@ pub async fn enqueue(
         .execute(&mut *conn)
         .await?;
     Ok(id)
+}
+
+/// Queue products whose prototype is missing or stale in the active model. The
+/// partial unique index lets multiple instances perform the same startup sweep.
+pub async fn enqueue_model_backfill(
+    pool: &PgPool,
+    model: &str,
+    store_filter: Option<Uuid>,
+) -> Result<u64, sqlx::Error> {
+    let result = sqlx::query(
+        "INSERT INTO index_jobs (store_id, product_id, target_model)
+         SELECT p.store_id, p.id, $1 FROM products p
+         WHERE NOT p.archived AND ($2::uuid IS NULL OR p.store_id=$2)
+           AND EXISTS (SELECT 1 FROM product_images pi WHERE pi.product_id=p.id)
+           AND NOT EXISTS (
+                SELECT 1 FROM product_prototypes pp
+                WHERE pp.product_id=p.id AND pp.model=$1
+                  AND COALESCE(pp.reference_image_ids, ARRAY(
+                      SELECT pi.image_id FROM product_images pi WHERE pi.product_id=p.id
+                        AND pi.created_at<=pp.updated_at ORDER BY pi.image_id
+                  )) = ARRAY(
+                      SELECT pi.image_id FROM product_images pi WHERE pi.product_id=p.id
+                      ORDER BY pi.image_id
+                  )
+           )
+         ON CONFLICT (product_id, target_model)
+         WHERE target_model IS NOT NULL AND status IN ('queued', 'running')
+         DO NOTHING",
+    )
+    .bind(model)
+    .bind(store_filter)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected())
 }
 
 pub(super) async fn enqueue_profile(
@@ -130,6 +165,7 @@ async fn worker_loop(
     config: WorkerConfig,
     state: AppState,
 ) {
+    let mut backfill = state.embedding_model_id();
     let mut listener = None;
     loop {
         let poll_at = tokio::time::Instant::now() + config.poll_interval;
@@ -143,6 +179,19 @@ async fn worker_loop(
             match tokio::time::timeout(Duration::from_secs(1), connect).await {
                 Ok(Ok(connected)) => listener = Some(connected),
                 _ => tracing::warn!("index_jobs LISTEN unavailable; polling until reconnect"),
+            }
+        }
+        if let Some(model) = backfill {
+            match enqueue_model_backfill(&pool, model, None).await {
+                Ok(queued) => {
+                    tracing::info!(
+                        model,
+                        queued,
+                        "checked reference embeddings for active model"
+                    );
+                    backfill = None;
+                }
+                Err(error) => tracing::warn!(%error, model, "failed to enqueue model backfill"),
             }
         }
         loop {
@@ -188,6 +237,7 @@ struct ClaimedJob {
     attempts: i32,
     failure_attempts: i32,
     profile_image_ids: Vec<Uuid>,
+    target_model: Option<String>,
 }
 
 /// Recover expired leases and process at most one due job. `false` means no work.
@@ -259,13 +309,16 @@ async fn process_next_inner(
         "UPDATE index_jobs SET status='running', attempts=attempts+1, updated_at=now()
          WHERE id=(SELECT j.id FROM index_jobs j WHERE j.status='queued' AND j.run_after<=now()
              AND ($1::uuid IS NULL OR j.store_id=$1)
+             AND (j.target_model IS NULL OR j.target_model=$2)
              AND NOT EXISTS (SELECT 1 FROM recognition_imports i
                  WHERE i.store_id=j.store_id AND i.product_id=j.product_id
-                   AND i.state IN ('queued','running','published'))
+                   AND (i.state IN ('queued','running')
+                     OR (i.state='published' AND j.target_model IS NULL)))
              ORDER BY j.run_after, j.created_at, j.id FOR UPDATE SKIP LOCKED LIMIT 1)
-         RETURNING id, store_id, product_id, attempts, failure_attempts, profile_image_ids",
+         RETURNING id, store_id, product_id, attempts, failure_attempts, profile_image_ids, target_model",
     )
     .bind(store_filter)
+    .bind(state.embedding_model_id())
     .fetch_optional(pool)
     .await?;
     let Some(job) = job else { return Ok(false) };
@@ -483,6 +536,13 @@ async fn run_job(
     let images = references(&mut *pool.acquire().await?, job).await?;
     let embedder = embedder.get().await?;
     let model = embedder.model().to_owned();
+    ensure!(
+        job.target_model
+            .as_ref()
+            .is_none_or(|target| *target == model),
+        "index job requested a different embedder"
+    );
+
     let curated = if job.profile_image_ids.is_empty() {
         Vec::new()
     } else {
@@ -576,26 +636,37 @@ async fn run_job(
         references(&mut tx, job).await? == images,
         "references changed during indexing"
     );
+    if job.target_model.is_some() {
+        // A profile job may have published after the startup sweep queued this backfill.
+        let is_current: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM product_prototypes pp
+             WHERE pp.product_id=$1 AND pp.model=$2
+               AND pp.reference_image_ids = ARRAY(
+                   SELECT pi.image_id FROM product_images pi WHERE pi.product_id=$1 ORDER BY pi.image_id
+               ))",
+        )
+        .bind(job.product_id)
+        .bind(&model)
+        .fetch_one(&mut *tx)
+        .await?;
+        if is_current {
+            finish_job(&mut tx, job.id).await?;
+            tx.commit().await?;
+            return Ok(());
+        }
+    }
     if !curated.is_empty() {
         persist_curated_images(&mut tx, job, &images, &curated).await?;
     }
-    const INSERT_EMBEDDING_384: &str =
-        "INSERT INTO product_embeddings (store_id, product_id, image_id, model, kind, embedding)
+    let column = crate::vector::embedding_column(embedder.dim())?;
+    let insert_embedding_sql = format!(
+        "INSERT INTO product_embeddings (store_id, product_id, image_id, model, kind, {column})
          VALUES ($1,$2,$3,$4,$5,$6::vector)
          ON CONFLICT (store_id, product_id, image_id, model, kind)
-         DO UPDATE SET embedding=EXCLUDED.embedding";
-    const INSERT_EMBEDDING_768: &str =
-        "INSERT INTO product_embeddings (store_id, product_id, image_id, model, kind, embedding_768)
-         VALUES ($1,$2,$3,$4,$5,$6::vector)
-         ON CONFLICT (store_id, product_id, image_id, model, kind)
-         DO UPDATE SET embedding_768=EXCLUDED.embedding_768";
-    let insert_embedding_sql = match embedder.dim() {
-        384 => INSERT_EMBEDDING_384,
-        768 => INSERT_EMBEDDING_768,
-        dim => anyhow::bail!("unsupported embedding dimension: {dim}"),
-    };
+         DO UPDATE SET {column}=EXCLUDED.{column}"
+    );
     for embedding in &embeddings {
-        sqlx::query(insert_embedding_sql)
+        sqlx::query(sqlx::AssertSqlSafe(insert_embedding_sql.as_str()))
             .bind(job.store_id)
             .bind(job.product_id)
             .bind(embedding.image_id)
@@ -641,14 +712,19 @@ async fn run_job(
     .bind(job.store_id)
     .execute(&mut *tx)
     .await?;
+    finish_job(&mut tx, job.id).await?;
+    emit_indexed(&mut tx, job, "ready", reference_count).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn finish_job(conn: &mut PgConnection, job_id: Uuid) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE index_jobs SET status='done', last_error=NULL, updated_at=now() WHERE id=$1",
     )
-    .bind(job.id)
-    .execute(&mut *tx)
+    .bind(job_id)
+    .execute(conn)
     .await?;
-    emit_indexed(&mut tx, job, "ready", reference_count).await?;
-    tx.commit().await?;
     Ok(())
 }
 
@@ -678,8 +754,8 @@ async fn schedule_retry(
         .bind(&error)
         .execute(&mut *tx)
         .await?;
-        sqlx::query("UPDATE products SET index_status='failed', updated_at=now() WHERE id=$1 AND store_id=$2")
-            .bind(job.product_id).bind(job.store_id).execute(&mut *tx).await?;
+        sqlx::query("UPDATE products SET index_status='failed', updated_at=now() WHERE id=$1 AND store_id=$2 AND ($3::text IS NULL OR index_status<>'ready')")
+            .bind(job.product_id).bind(job.store_id).bind(&job.target_model).execute(&mut *tx).await?;
         let count: i64 = if job.profile_image_ids.is_empty() {
             sqlx::query_scalar("SELECT count(*) FROM product_images WHERE product_id=$1")
                 .bind(job.product_id)
@@ -743,7 +819,7 @@ async fn embed_image(
         };
         let vector = embedder.embed(input)?;
         ensure!(
-            matches!(vector.len(), 384 | 768) && vector.len() == embedder.dim(),
+            crate::vector::embedding_column(vector.len()).is_ok() && vector.len() == embedder.dim(),
             "invalid embedding dimension"
         );
         ensure!(vector.iter().all(|v| v.is_finite()), "non-finite embedding");
@@ -786,9 +862,12 @@ pub(crate) async fn persist_prototype(
 ) -> anyhow::Result<()> {
     let column = crate::vector::embedding_column(prototype.len())?;
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO product_prototypes (store_id,product_id,model,{column},reference_count)
-         VALUES ($1,$2,$3,$4::vector,$5) ON CONFLICT (product_id,model)
-         DO UPDATE SET {column}=EXCLUDED.{column}, reference_count=EXCLUDED.reference_count, updated_at=now()"
+        "INSERT INTO product_prototypes (store_id,product_id,model,{column},reference_count,reference_image_ids)
+         VALUES ($1,$2,$3,$4::vector,$5,ARRAY(
+             SELECT image_id FROM product_images WHERE product_id=$2 ORDER BY image_id
+         )) ON CONFLICT (product_id,model)
+         DO UPDATE SET {column}=EXCLUDED.{column}, reference_count=EXCLUDED.reference_count,
+                       reference_image_ids=EXCLUDED.reference_image_ids, updated_at=now()"
     )))
     .bind(store_id)
     .bind(product_id)

@@ -14,7 +14,7 @@ import { shouldOpenInventory } from '@/components/camera/SwipeHandle';
 import { useVoiceInput } from '@/features/assistant/voice/useVoiceInput';
 import { useCanEnroll } from '@/features/auth/useMembership';
 import { useWarmRecognition } from '@/features/recognition/useWarmRecognition';
-import { useUploadImage } from '@/lib/api';
+import { useLookupBarcode, useUploadImage } from '@/lib/api';
 import { createScan } from '@/lib/api/images';
 import { formatVnd } from '@/lib/format';
 import { useT } from '@/lib/i18n';
@@ -50,6 +50,7 @@ import {
   LivePreview,
   useNativeCameraEnabled,
 } from './LivePreview';
+import type { Detection } from '@/lib/api/types';
 import type { ClientFeedbackEvent } from './liveMode';
 import {
   detectionBbox,
@@ -70,6 +71,8 @@ import { strings } from './strings';
 import { useLiveAgent } from './useLiveAgent';
 import { useOneTripCapture } from './useOneTripCapture';
 import { useQuickCapture } from './useQuickCapture';
+import { UndoToast } from './UndoToast';
+import { useBarcodeScanner } from './useBarcodeScanner';
 import { useScanFeedback } from './useScanFeedback';
 import {
   logScanTiming,
@@ -139,6 +142,22 @@ const setQuantity = (item: CartLine, qty: number) => {
 
 const removeProduct = (item: CartLine) =>
   useCartStore.getState().remove(cartLineKey(item));
+
+/** Inverse of removing `qty` of `line`: bump a re-added line, else re-insert at its old slot. */
+const restoreLine = (line: CartLine, index: number, qty: number) =>
+  useCartStore.setState((state) => {
+    const key = cartLineKey(line);
+    if (state.lines.some((item) => cartLineKey(item) === key)) {
+      return {
+        lines: state.lines.map((item) =>
+          cartLineKey(item) === key ? { ...item, qty: item.qty + qty } : item,
+        ),
+      };
+    }
+    const lines = [...state.lines];
+    lines.splice(Math.min(index, lines.length), 0, { ...line, qty });
+    return { lines };
+  });
 
 export function LiveCameraScreen({
   fixture,
@@ -229,8 +248,15 @@ export function LiveCameraScreen({
     (state) => state.shots.filter((shot) => shot.status === 'accepted').length,
   );
   const dispatch = useQuickEnrollStore((state) => state.dispatch);
+  /** The swap sheet's barcode fallback owns the scanner while true. */
+  const [barcodeSwapOn, setBarcodeSwap] = useState(false);
+  const barcodeSwapScan = useRef<(result: BarcodeScanningResult) => void>(noop);
   const handleBarcodeScanned = useCallback((result: BarcodeScanningResult) => {
     if (!scanningRef.current) return;
+    if (barcodeSwapScan.current !== noop) {
+      barcodeSwapScan.current(result);
+      return;
+    }
     if (validBarcode(result.data)) {
       setScannedBarcode(result.data);
       scanningRef.current = false;
@@ -265,6 +291,12 @@ export function LiveCameraScreen({
   });
 
   const [search, setSearch] = useState<Search>();
+  const barcodeSwap = barcodeSwapOn && !!search;
+  /** Closing the sheet always ends barcode swap mode, so reopening never auto-scans. */
+  const closeSearch = () => {
+    setSearch(undefined);
+    setBarcodeSwap(false);
+  };
   const language = useSettingsStore((state) => state.language);
   const lines = useCartStore((state) => state.lines);
   const count = useCartStore(selectCount);
@@ -286,12 +318,53 @@ export function LiveCameraScreen({
         item.detectionId === event.detectionId &&
         item.productId === event.originalProductId,
     );
-    sendFeedback({
+    return sendFeedback({
       ...event,
       proposalId:
         event.proposalId ?? detection?.proposal_id ?? line?.proposalId,
       bbox: event.bbox ?? detectionBbox(detection?.bbox) ?? line?.detectionBbox,
     });
+  };
+  const [undo, setUndo] = useState<{
+    message: string;
+    restore: () => void;
+    event: ClientFeedbackEvent;
+    removed?: Promise<string | undefined>;
+  }>();
+  const undoTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(undoTimer.current), []);
+  /**
+   * Runs a removal, then offers a 5 s one-tap undo. `apply` returns the exact
+   * inverse of what it removed (never a snapshot, so later scans survive) and
+   * the pending `remove_fp` event id the undo must target.
+   */
+  const removeWithUndo = (
+    name: string,
+    apply: () => {
+      restore: () => void;
+      removed?: Promise<string | undefined>;
+    },
+    event?: ClientFeedbackEvent,
+  ) => {
+    const { restore, removed } = apply();
+    clearTimeout(undoTimer.current);
+    setUndo({
+      message: `Đã bỏ ${name}`,
+      event: { type: 'undo', source: 'ui_list', ...event },
+      restore,
+      removed,
+    });
+    undoTimer.current = setTimeout(() => setUndo(undefined), 5000);
+  };
+  const runUndo = () => {
+    if (!undo) return;
+    clearTimeout(undoTimer.current);
+    undo.restore();
+    const { event, removed } = undo;
+    setUndo(undefined);
+    void (removed ?? Promise.resolve(undefined)).then((targetEventId) =>
+      emitFeedback({ ...event, ...(targetEventId && { targetEventId }) }),
+    );
   };
   const {
     message,
@@ -352,9 +425,9 @@ export function LiveCameraScreen({
       setCartOpen(true);
     },
   });
-  const voicePurpose = useRef<'live' | 'catalog' | 'enroll' | undefined>(
-    undefined,
-  );
+  const voicePurpose = useRef<
+    'live' | 'catalog' | 'enroll' | 'swap' | undefined
+  >(undefined);
   const searchCatalog = (text: string) =>
     setSearch((current) =>
       current?.item || current?.detection ? current : { query: text },
@@ -377,6 +450,10 @@ export function LiveCameraScreen({
         const values = parseNamePrice(text);
         if (values.name || values.price) setSpoken(values);
       } else if (voicePurpose.current === 'catalog') searchCatalog(text);
+      else if (voicePurpose.current === 'swap') {
+        voicePurpose.current = undefined;
+        setSearch((current) => current && { ...current, query: text });
+      }
     },
   });
 
@@ -419,7 +496,7 @@ export function LiveCameraScreen({
     setFrozen(undefined);
     setCartOpen(false);
     setNotice('');
-    setSearch(undefined);
+    closeSearch();
     clearScene();
     stopMic();
     dismiss();
@@ -447,7 +524,7 @@ export function LiveCameraScreen({
     setStillScanning(true);
     setCartOpen(false);
     setNotice('');
-    setSearch(undefined);
+    closeSearch();
     stopMic();
     try {
       if (
@@ -580,6 +657,46 @@ export function LiveCameraScreen({
     }
   };
 
+  const dismissPending = (detection: PendingCartDetection) => {
+    const suggested = detection.alternatives[0];
+    removeWithUndo(
+      suggested?.name ?? unnamed,
+      () => {
+        const index = pendingRef.current.indexOf(detection);
+        const wasHighlighted = highlightedId === detection.id;
+        updatePending(pendingRef.current.filter((item) => item !== detection));
+        if (wasHighlighted) setHighlightedId(undefined);
+        const removed = emitFeedback({
+          type: 'remove_fp',
+          scanId: detection.scanId,
+          detectionId: detection.id,
+          originalProductId: suggested?.id,
+          source: 'ui_list',
+        });
+        return {
+          removed,
+          restore: () => {
+            const rows = pendingRef.current;
+            if (!rows.includes(detection)) {
+              updatePending([
+                ...rows.slice(0, index),
+                detection,
+                ...rows.slice(index),
+              ]);
+            }
+            if (wasHighlighted) setHighlightedId(detection.id);
+          },
+        };
+      },
+      {
+        type: 'undo',
+        scanId: detection.scanId,
+        detectionId: detection.id,
+        source: 'ui_list',
+      },
+    );
+  };
+
   const confirmDetection = (
     detection: PendingCartDetection,
     product: DraftProduct,
@@ -660,7 +777,35 @@ export function LiveCameraScreen({
         source: 'ui_list',
       });
     }
-    setSearch(undefined);
+    closeSearch();
+  };
+  const lookupBarcode = useLookupBarcode();
+  const { scan: scanSwapBarcode } = useBarcodeScanner({
+    enabled: barcodeSwap,
+    lookup: lookupBarcode,
+    onResult: (code, product) => {
+      setBarcodeSwap(false);
+      if (product)
+        pick({
+          id: product.id,
+          name: product.name ?? '',
+          price: product.price,
+          ...(product.images[0]?.url
+            ? { imageUrl: product.images[0].url }
+            : {}),
+        });
+      else setSearch((current) => current && { ...current, query: code });
+    },
+    onError: () => setBarcodeSwap(false),
+  });
+  useEffect(() => {
+    barcodeSwapScan.current = barcodeSwap ? scanSwapBarcode : noop;
+    if (barcodeSwap) scanningRef.current = true;
+    else if (!scanningBarcode) scanningRef.current = false;
+  }, [barcodeSwap, scanSwapBarcode, scanningBarcode]);
+  const speakSwapQuery = () => {
+    voicePurpose.current = 'swap';
+    void startVoice();
   };
   const requestSwap = useCallback((item: CartLine) => {
     setSearch({ query: '', item });
@@ -709,6 +854,73 @@ export function LiveCameraScreen({
       controller.signal,
       imageSize,
     ).then(showMissed, () => showMissed(null));
+  };
+
+  const dismissDetection = (detection: Detection) => {
+    if (!latest) return;
+    const item = getDetectionProduct(detection.id);
+    const name = item?.name ?? detection.candidates[0]?.name ?? unnamed;
+    removeWithUndo(
+      name,
+      () => {
+        const scene = latest;
+        const wasHighlighted = highlightedId === detection.id;
+        const addedKey = scene.added.get(detection.id);
+        const current = useCartStore.getState().lines;
+        const line = item && cartLineKey(item);
+        const index = current.findIndex((l) => cartLineKey(l) === line);
+        const before = current[index];
+        if (before) {
+          useCartStore.setState((state) => ({
+            lines: state.lines.flatMap((l) => {
+              if (cartLineKey(l) !== line) return [l];
+              return l.qty > 1 ? [{ ...l, qty: l.qty - 1 }] : [];
+            }),
+          }));
+        }
+        const added = new Map(scene.added);
+        added.delete(detection.id);
+        setLatest({
+          ...scene,
+          visible: scene.visible.filter(({ id }) => id !== detection.id),
+          added,
+        });
+        if (wasHighlighted) setHighlightedId(undefined);
+        const removed = emitFeedback({
+          type: 'remove_fp',
+          scanId: scene.scan.id,
+          detectionId: detection.id,
+          originalProductId: detection.candidates[0]?.product_id,
+          source: 'camera_tap',
+        });
+        return {
+          removed,
+          restore: () => {
+            if (before) restoreLine(before, index, 1);
+            setLatest((now) => {
+              if (now?.scan.id !== scene.scan.id) return now;
+              const restored = new Map(now.added);
+              if (addedKey !== undefined) restored.set(detection.id, addedKey);
+              return {
+                ...now,
+                visible: now.visible.some(({ id }) => id === detection.id)
+                  ? now.visible
+                  : [...now.visible, detection],
+                added: restored,
+              };
+            });
+            if (wasHighlighted) setHighlightedId(detection.id);
+          },
+        };
+      },
+      {
+        type: 'undo',
+        scanId: latest.scan.id,
+        detectionId: detection.id,
+        originalProductId: detection.candidates[0]?.product_id,
+        source: 'camera_tap',
+      },
+    );
   };
 
   const getDetectionProduct = (id: string) =>
@@ -803,7 +1015,7 @@ export function LiveCameraScreen({
             },
           }) => setViewSize({ width, height })}
         >
-          {focused && frozen ? (
+          {focused && frozen && !barcodeSwap ? (
             <PostHogMaskView style={styles.livePhoto}>
               <Image
                 testID="live-camera-photo"
@@ -854,38 +1066,8 @@ export function LiveCameraScreen({
                 unnamed
               }
               onTap={onCameraTap}
-              onDoubleTap={(detection) => {
-                if (!latest) return;
-                const item = getDetectionProduct(detection.id);
-                if (item) {
-                  const key = cartLineKey(item);
-                  useCartStore.setState((state) => ({
-                    lines: state.lines.flatMap((line) => {
-                      if (cartLineKey(line) !== key) return [line];
-                      return line.qty > 1
-                        ? [{ ...line, qty: line.qty - 1 }]
-                        : [];
-                    }),
-                  }));
-                }
-                const added = new Map(latest.added);
-                added.delete(detection.id);
-                setLatest({
-                  ...latest,
-                  visible: latest.visible.filter(
-                    ({ id }) => id !== detection.id,
-                  ),
-                  added,
-                });
-                if (highlightedId === detection.id) setHighlightedId(undefined);
-                emitFeedback({
-                  type: 'remove_fp',
-                  scanId: latest.scan.id,
-                  detectionId: detection.id,
-                  originalProductId: detection.candidates[0]?.product_id,
-                  source: 'camera_tap',
-                });
-              }}
+              onDoubleTap={dismissDetection}
+              onDismiss={dismissDetection}
             />
           ) : null}
           {video ? (
@@ -937,11 +1119,40 @@ export function LiveCameraScreen({
                 <Pressable
                   accessibilityRole="button"
                   style={styles.liveCancel}
-                  onPress={() => setSearch(undefined)}
+                  onPress={() => closeSearch()}
                 >
                   <Text style={styles.liveCancelText}>Hủy</Text>
                 </Pressable>
               </View>
+              {search.item || search.detection ? (
+                <View style={styles.liveSearchHeader}>
+                  <Pressable
+                    testID="swap-barcode"
+                    accessibilityRole="button"
+                    accessibilityLabel="Quét mã vạch"
+                    accessibilityState={{ selected: barcodeSwap }}
+                    style={styles.liveCancel}
+                    onPress={() => setBarcodeSwap((on) => !on)}
+                  >
+                    <Text style={styles.liveCancelText}>
+                      {barcodeSwap ? 'Đang quét mã…' : 'Quét mã vạch'}
+                    </Text>
+                  </Pressable>
+                  {voiceAvailable ? (
+                    <Pressable
+                      testID="swap-voice"
+                      accessibilityRole="button"
+                      accessibilityLabel="Nói tên sản phẩm"
+                      style={styles.liveCancel}
+                      onPress={speakSwapQuery}
+                    >
+                      <Text style={styles.liveCancelText}>
+                        {listening ? 'Đang nghe…' : 'Nói tên'}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              ) : null}
               <CatalogSearch
                 key={search.query}
                 initialQuery={search.query}
@@ -964,7 +1175,33 @@ export function LiveCameraScreen({
                   setQuantity(item, qty);
                   if (tutorialStep === 3) setTutorialStep(4);
                 }}
-                onRemove={removeProduct}
+                onRemove={(item, removed) =>
+                  removeWithUndo(
+                    item.name,
+                    () => {
+                      const index = useCartStore
+                        .getState()
+                        .lines.findIndex(
+                          (line) => cartLineKey(line) === cartLineKey(item),
+                        );
+                      removeProduct(item);
+                      return {
+                        removed,
+                        restore: () => restoreLine(item, index, item.qty),
+                      };
+                    },
+                    {
+                      type: 'undo',
+                      source: 'ui_list',
+                      originalProductId: item.productId,
+                      ...(item.scanId && { scanId: item.scanId }),
+                      ...(item.detectionId && {
+                        detectionId: item.detectionId,
+                      }),
+                    },
+                  )
+                }
+                onDismiss={dismissPending}
                 onFeedbackEdit={emitFeedback}
               />
               {count > 0 ? (
@@ -979,6 +1216,14 @@ export function LiveCameraScreen({
               ) : null}
             </>
           )}
+        </View>
+      ) : null}
+      {undo ? (
+        <View
+          pointerEvents="box-none"
+          style={{ alignItems: 'center', paddingBottom: space[2] }}
+        >
+          <UndoToast message={undo.message} onUndo={runUndo} />
         </View>
       ) : null}
       {focused ? (

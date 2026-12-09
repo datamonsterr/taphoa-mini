@@ -277,6 +277,31 @@ jobs:
           test -n "$BACKEND_URL" || { echo '::error::BACKEND_URL is required'; exit 1; }
           scripts/ci/wait-healthy.sh "$BACKEND_URL"
           scripts/ci/wait-version.sh "$BACKEND_URL" "$(git rev-parse HEAD)"
+      - name: Post-deploy edge capabilities smoke test
+        if: steps.railway.outputs.configured == 'true'
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+          EDGE_INFER_TOKEN: ${{ secrets.EDGE_INFER_TOKEN }}
+        run: |
+          config=$(railway variable list --service backend --environment production --json)
+          inference_url=$(jq -r '.INFERENCE_URL // empty' <<< "$config")
+          if [[ -z "${inference_url//[[:space:]]/}" ]]; then
+            echo '::notice::INFERENCE_URL is unset; the backend uses local edge models.'
+            exit 0
+          fi
+          inference_token=$(jq -r '.INFERENCE_TOKEN // empty' <<< "$config")
+          # The CLI omits sealed variables. The Worker secret supplies the same token.
+          inference_token=${inference_token:-$EDGE_INFER_TOKEN}
+          if [[ ! "$inference_token" =~ ^[a-zA-Z0-9._~-]{32,}$ ]]; then
+            echo '::error::A valid inference token is required when INFERENCE_URL is set.'
+            exit 1
+          fi
+          status=$(printf 'Authorization: Bearer %s\n' "$inference_token" | \
+            curl --disable --silent --show-error --fail --proto '=https' \
+              --connect-timeout 5 --max-time 15 --retry 2 --retry-all-errors \
+              --header @- --output /dev/null --write-out '%{http_code}' \
+              "${inference_url%/}/v2/capabilities")
+          test "$status" = 200
       - name: Summary
         if: always()
         env:

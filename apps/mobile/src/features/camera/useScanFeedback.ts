@@ -28,22 +28,27 @@ function operation({
   }
 }
 
-async function postFeedback(event: ClientFeedbackEvent) {
-  const { scanId, type, source, detectionId, quantity } = event;
+async function postFeedback(
+  event: ClientFeedbackEvent,
+): Promise<string | undefined> {
+  const { scanId, type, source, detectionId, quantity, targetEventId } = event;
   const storeId = currentStoreId();
   if (!scanId || !storeId || !onlineManager.isOnline()) return;
   const op = operation(event);
+  const eventId = newUuid();
   await apiFetch(
     `/v1/recognition/scans/${encodeURIComponent(scanId)}/feedback`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Store-Id': storeId },
       body: JSON.stringify({
-        event_id: newUuid(),
+        event_id: eventId,
         cart_revision: ++revision,
         op,
         // The server has no quantity, count, or acceptance op. A targetless undo
         // records these as zero-weight metadata without changing any training label.
+        ...(op === 'undo' &&
+          targetEventId && { target_event_id: targetEventId }),
         ...(op !== 'undo' && {
           proposal_id: event.proposalId,
           bbox: event.bbox,
@@ -59,6 +64,7 @@ async function postFeedback(event: ClientFeedbackEvent) {
       }),
     },
   );
+  return eventId;
 }
 
 export function useScanFeedback(
@@ -66,8 +72,9 @@ export function useScanFeedback(
 ) {
   return useCallback(
     (event: ClientFeedbackEvent) => {
-      void postFeedback(event).catch(() => {});
+      const posted = postFeedback(event).catch(() => undefined);
       observe?.(event);
+      return posted;
     },
     [observe],
   );

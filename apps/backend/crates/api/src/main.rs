@@ -82,6 +82,7 @@ async fn serve(analytics: Option<Arc<PostHogAnalytics>>) -> anyhow::Result<()> {
     })?;
     let digest_config = DigestJobConfig::from_env()?;
     let config = Config::from_env()?;
+    let system1 = taphoa_api::recognition::system1::System1::from_env()?;
     let storage_config = StorageConfig::from_env()?;
     let temp_storage_config = TempStorageConfig::from_env(storage_config.as_ref())?;
     let mut state = AppState::connect_with_config(&config, None).await?;
@@ -99,6 +100,7 @@ async fn serve(analytics: Option<Arc<PostHogAnalytics>>) -> anyhow::Result<()> {
         .map(taphoa_api::decisions::OpenRouterDecisions::new)
         .transpose()?
         .map(|client| Arc::new(client) as Arc<dyn taphoa_api::decisions::DecisionClient>);
+    state.system1 = system1;
     state.assistant.config = Arc::new(assistant_config);
     state.assistant.model = assistant_model;
     if state.assistant.config.model_provider == ModelProvider::Scripted {

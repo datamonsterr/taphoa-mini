@@ -190,7 +190,9 @@ pub struct EmbeddingResponse {
     pub vectors: Vec<Vec<f32>>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+pub const DETECTOR_CAPABILITY: &str = "xyxy-detector";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ModelCapability {
     pub model_key: String,
     pub dim: usize,
