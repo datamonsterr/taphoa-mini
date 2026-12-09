@@ -1,0 +1,40 @@
+{
+  "detector": "/media/storage/cache/taphoa-ml/edge_w1/final/yolo11s_640_w2a.onnx",
+  "embedder": "/media/storage/cache/taphoa-ml/edge_w1/final/siglip2-b16-192-kd-so400m.onnx",
+  "detector_sha256": "55ae319970d7cf04082883ebb947265058660bd7589a71f04924f88e186e0821",
+  "embedder_sha256": "b3dd66693599b1e1622f7e568c9c505d32c59975979e3d535797b04318b1dec9",
+  "detector_size_px": 640,
+  "embedder_size_px": 192,
+  "crops": 5,
+  "runs": 60,
+  "warmup": 5,
+  "threads": 4,
+  "cpus": [0, 1, 2, 3],
+  "basket": {
+    "min_ms": 1005.2,
+    "p50_ms": 1048.8,
+    "p95_ms": 1118.8,
+    "mean_ms": 1057.7,
+    "max_ms": 1278.9
+  },
+  "detector_pass": {
+    "min_ms": 147.1,
+    "p50_ms": 157.8,
+    "p95_ms": 199.8,
+    "mean_ms": 164.1,
+    "max_ms": 258.6
+  },
+  "embed_5crop": {
+    "min_ms": 849.5,
+    "p50_ms": 884.6,
+    "p95_ms": 953.4,
+    "mean_ms": 893.6,
+    "max_ms": 1118.0
+  },
+  "session_load_ms": 899.9,
+  "files_mb": { "detector": 36.2, "embedder": 354.4, "total": 390.6 },
+  "peak_rss_mb": 824.1,
+  "rss_before_load_mb": 34.6,
+  "host": { "cpu": "x86_64", "loadavg_1m": 6.28564453125 },
+  "label": "edge-v1"
+}
