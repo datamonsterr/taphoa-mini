@@ -4,13 +4,16 @@ import {
   HOT_QUANTILE,
   decideLatency,
   latencySampleCount,
+  parseServerTimingApp,
   percentile,
 } from '../src/latency.js';
 
 /**
  * Hot-endpoint latency (epic E5). Excludes recognition, which has its own budget in
  * recognition-latency.test.ts. Sequential requests after a warm-up; p95 over HOT_SAMPLES.
- * Subtract a per-endpoint /healthz median RTT to estimate backend processing time.
+ * Server time comes from the backend's `Server-Timing: app;dur=` header when every sample
+ * has it (immune to network jitter); otherwise estimate it by subtracting a per-endpoint
+ * /healthz median RTT from client time.
  */
 const SAMPLES = latencySampleCount(process.env.HOT_SAMPLES, 30);
 const BUDGET_MS = Number(process.env.HOT_P95_MS ?? 200);
@@ -52,11 +55,18 @@ describe('hot endpoint latency', () => {
         expect(response.status, '/healthz baseline').toBe(200);
       }
       const samples: number[] = [];
+      const serverSamples: number[] = [];
+      let allHaveServerTiming = true;
       for (let i = 0; i < SAMPLES; i += 1) {
         const start = performance.now();
         const response = await fetch(base + path, { headers });
         await response.arrayBuffer();
         samples.push(performance.now() - start);
+        const serverMs = parseServerTimingApp(
+          response.headers.get('server-timing'),
+        );
+        if (serverMs === undefined) allHaveServerTiming = false;
+        else serverSamples.push(serverMs);
         expect(response.status, path).toBeLessThan(500);
       }
       const decision = decideLatency(samples, {
@@ -64,14 +74,19 @@ describe('hot endpoint latency', () => {
         quantile: HOT_QUANTILE,
         baselineMs: percentile(baselineSamples, 0.5),
       });
-      const diagnostic = `${path} estimated-server p95=${Math.round(decision.adjustedMs)}ms client p95=${Math.round(decision.clientMs)}ms network baseline p50=${Math.round(decision.baselineMs)}ms budget=${BUDGET_MS}ms`;
+      const serverP95 = allHaveServerTiming
+        ? percentile(serverSamples, HOT_QUANTILE)
+        : undefined;
+      const passes =
+        serverP95 === undefined ? decision.passes : serverP95 < BUDGET_MS;
+      const diagnostic = `${path} ${serverP95 === undefined ? `estimated-server p95=${Math.round(decision.adjustedMs)}ms (no Server-Timing)` : `server p95=${Math.round(serverP95)}ms`} client p95=${Math.round(decision.clientMs)}ms network baseline p50=${Math.round(decision.baselineMs)}ms budget=${BUDGET_MS}ms`;
       rows.push(diagnostic);
-      if (!decision.passes) slow.push(diagnostic);
+      if (!passes) slow.push(diagnostic);
     }
     console.log(`hot endpoint latency (n=${SAMPLES}):\n${rows.join('\n')}`);
     expect(
       slow,
-      `estimated server p95 must be < ${BUDGET_MS} ms after subtracting /healthz RTT`,
+      `server p95 (Server-Timing, else client p95 minus /healthz RTT) must be < ${BUDGET_MS} ms`,
     ).toEqual([]);
   }, 240_000);
 });

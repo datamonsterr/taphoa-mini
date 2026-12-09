@@ -728,6 +728,8 @@ success) and prints a job timing table. The Docker image in CI is a thin wrapper
    binary, which creates or reuses Clerk test users; skipped with a notice until it exists),
    then `scripts/ci/run-e2e.sh` (`packages/e2e` against `BACKEND_URL_TEST` plus p95 latency
    probes; falls back to smoke and latency probes with a notice while the suite is absent).
+   The hot-endpoint suite gates on the backend's own `Server-Timing: app;dur=` p95 and falls
+   back to client p95 minus a `/healthz` RTT estimate only when a response lacks the header.
    Both steps get `CLERK_SECRET_KEY` and `CLERK_PUBLISHABLE_KEY` from GitHub secrets, and
    `run-e2e.sh` fails fast when the suite exists and `CLERK_SECRET_KEY` is empty.
 2. Only when that passes: deploy `production` and smoke it as described below.

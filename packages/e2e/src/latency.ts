@@ -63,3 +63,22 @@ export function latencySampleCount(
   }
   return count;
 }
+
+/**
+ * Backend time in ms from a `Server-Timing` header's `app;dur=` entry (the backend's own
+ * measurement, immune to network jitter), or undefined when absent or malformed.
+ */
+export function parseServerTimingApp(
+  header: string | null | undefined,
+): number | undefined {
+  if (!header) return undefined;
+  for (const entry of header.split(',')) {
+    const [name, ...params] = entry.split(';').map((part) => part.trim());
+    if (name !== 'app') continue;
+    for (const param of params) {
+      const match = /^dur=(\d+(?:\.\d+)?)$/.exec(param);
+      if (match) return Number(match[1]);
+    }
+  }
+  return undefined;
+}
