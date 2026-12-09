@@ -52,10 +52,27 @@ pub(crate) async fn warm_models(state: &AppState) -> ApiResult<WarmResponse> {
             },
             backend: "remote",
         };
+        // The edge worker serves neither OCR nor the document signal; those fall back to
+        // the local OCR family, which loads lazily. Load it now, not on the first receipt.
+        let local_ocr = if remote.ocr_falls_back_locally() {
+            warm_ocr(remote.local_state())
+                .await
+                .map(|(_lease, timing)| timing)
+                .inspect_err(|error| {
+                    tracing::warn!(status = %error.status, "local OCR warm failed");
+                })
+                .ok()
+        } else {
+            None
+        };
+        let ocr = local_ocr.map_or_else(family, |timing| FamilyTiming {
+            timing,
+            backend: "local",
+        });
         return Ok(WarmResponse {
             sam: family(),
             dinov2: family(),
-            ocr: family(),
+            ocr,
         });
     }
     let state = state
@@ -90,29 +107,7 @@ pub(crate) async fn warm_models(state: &AppState) -> ApiResult<WarmResponse> {
             .await
             .map_err(|_| crate::busy())
     };
-    let ocr = async {
-        match &state.models.ocr {
-            Some(holder) => holder
-                .get_with_timing()
-                .await
-                .map(|(lease, timing)| {
-                    (
-                        lease.map(|model| {
-                            model.clone() as std::sync::Arc<dyn taphoa_recognition::ocr::ReceiptOcr>
-                        }),
-                        timing,
-                    )
-                })
-                .map_err(|_| crate::busy()),
-            None => Ok((
-                state
-                    .model_receipt_ocr()
-                    .await?
-                    .ok_or_else(crate::no_model)?,
-                fixed_timing(),
-            )),
-        }
-    };
+    let ocr = warm_ocr(state);
     // Keep all leases until every family is ready, including with a very short idle timeout.
     let ((_, sam), (_, dinov2), (_, ocr)) = tokio::try_join!(sam, dino, ocr)?;
     let family = |timing| FamilyTiming {
@@ -124,6 +119,34 @@ pub(crate) async fn warm_models(state: &AppState) -> ApiResult<WarmResponse> {
         dinov2: family(dinov2),
         ocr: family(ocr),
     })
+}
+async fn warm_ocr(
+    state: &AppState,
+) -> ApiResult<(
+    crate::model_holder::ModelLease<dyn taphoa_recognition::ocr::ReceiptOcr>,
+    LoadTiming,
+)> {
+    match &state.models.ocr {
+        Some(holder) => holder
+            .get_with_timing()
+            .await
+            .map(|(lease, timing)| {
+                (
+                    lease.map(|model| {
+                        model.clone() as std::sync::Arc<dyn taphoa_recognition::ocr::ReceiptOcr>
+                    }),
+                    timing,
+                )
+            })
+            .map_err(|_| crate::busy()),
+        None => Ok((
+            state
+                .model_receipt_ocr()
+                .await?
+                .ok_or_else(crate::no_model)?,
+            fixed_timing(),
+        )),
+    }
 }
 fn fixed_timing() -> LoadTiming {
     LoadTiming {

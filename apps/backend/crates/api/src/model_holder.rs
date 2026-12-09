@@ -127,6 +127,16 @@ impl<T: ?Sized + Send + Sync + 'static> ModelHolder<T> {
         Self { inner }
     }
 
+    /// True when the model is resident, so the next `get` will not load it.
+    pub fn is_loaded(&self) -> bool {
+        self.inner
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .model
+            .is_some()
+    }
+
     pub fn family(&self) -> &'static str {
         self.inner.name
     }

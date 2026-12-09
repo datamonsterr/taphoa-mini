@@ -225,6 +225,20 @@ impl AppState {
             None => Ok(None),
         }
     }
+    /// True when the document detector would have to load locally (lazy OCR family not
+    /// resident). Fakes and setups without a local holder are never cold.
+    pub fn document_detector_cold(&self) -> bool {
+        let local = self
+            .remote_models
+            .as_ref()
+            .map_or(self, |r| r.local_state());
+        local.text_detector.is_none()
+            && local
+                .models
+                .ocr
+                .as_ref()
+                .is_some_and(|holder| !holder.is_loaded())
+    }
     pub async fn model_text_detector(&self) -> ApiResult<Option<ModelLease<dyn TextDetector>>> {
         if let Some(remote) = &self.remote_models {
             return Ok(Some(ModelLease::fixed(
