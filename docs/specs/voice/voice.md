@@ -1,7 +1,7 @@
 # Voice sale and voice chat: use cases, architecture, API and UI
 
 Status: Proposed · Date: 2026-10-27 · Program: [README](README.md) · ADR
-[0008](../../adr/0008-voice-audio-native-model.md) · Options: [speech-options.md](speech-options.md)
+[0008](../../adr/0008-voice-audio-native-model.md)
 
 ## Use cases
 

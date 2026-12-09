@@ -13,8 +13,7 @@ three seconds, then record the sale after one confirming tap. On-device recognit
 catalog context and normalizes numbers inconsistently, and the free text models the assistant
 uses have p95 latencies of 30 s or more (issue #58). The owner asked for a comparison of Fish
 Audio, ElevenLabs, Vbee, Whisper and Gemini multimodal, picking the option that is cheap and
-responsive for clips under 30 seconds; the comparison is in
-[speech-options.md](../specs/voice/speech-options.md).
+responsive for clips under 30 seconds.
 
 The owner also described the Android entry point as a button enabled from the accessibility
 menu. On Android that is an `AccessibilityService`. Google Play allows the API in non-accessibility

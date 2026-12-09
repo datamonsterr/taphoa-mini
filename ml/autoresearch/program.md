@@ -102,7 +102,7 @@ Hand off the selected ONNX detector and embedder, input normalization and letter
 
 ## Real-photo mode (ADR 0013)
 
-When `ml/autoresearch/real_manifest.json` lands, the loop switches to training on synthetic data and evaluating on real phone photos. The rules are in [ADR 0013](../../docs/adr/0013-synthetic-train-real-photo-eval.md), and the capture format is in [CAPTURE_PROTOCOL.md](CAPTURE_PROTOCOL.md). Treat `real_eval.py`, `real_manifest.json`, `real_manifest.sha256`, `real_test_unlocks.jsonl`, and the real-photo split files as immutable, alongside `eval_harness.py`. Gemini-era scores in `results.tsv` and `archive/results_gemini_benchmark_era.tsv` are not comparable to `results_real.tsv`.
+When `ml/autoresearch/real_manifest.json` lands, the loop switches to training on synthetic data and evaluating on real phone photos. The rules are in [ADR 0013](../../docs/adr/0013-synthetic-train-real-photo-eval.md), and [the evaluator](real_eval.py) checks the capture manifest. Treat `real_eval.py`, `real_manifest.json`, `real_manifest.sha256`, `real_test_unlocks.jsonl`, and the real-photo split files as immutable, alongside `eval_harness.py`. Gemini-era scores in `results.tsv` and `archive/results_gemini_benchmark_era.tsv` are not comparable to `results_real.tsv`.
 
 ```bash
 real="$HOME/.cache/taphoa-ml/real_benchmark"

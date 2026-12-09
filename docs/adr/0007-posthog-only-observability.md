@@ -1,6 +1,6 @@
 # ADR 0007: PostHog only for LLM observability, product analytics, logs and traces
 
-Status: Accepted · Date: 2026-10-25 · Supersedes [ADR 0006](0006-telemetry-routing.md)
+Status: Accepted · Date: 2026-10-25 · Supersedes ADR 0006
 
 ## Context
 

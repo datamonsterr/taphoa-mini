@@ -23,8 +23,6 @@ names and prices are heard correctly. On-device recognition stays as the offline
 | File                                                                                                   | Content                                                                         |
 | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------- |
 | [voice.md](voice.md)                                                                                   | Use cases, architecture, parsing rules, API contract, UI, entry points, privacy |
-| [speech-options.md](speech-options.md)                                                                 | Vendor and model comparison with verified prices; the decision and fallbacks    |
-| [epics.md](epics.md)                                                                                   | Epic briefs V0-V6: scope, owned files, tasks, acceptance, out of scope          |
 | [play-console.md](play-console.md)                                                                     | Android bubble: Play Console texts and the real-device test script (V3)         |
 | [DESIGN.md](../../design/DESIGN.md) · [canvas v0.2](https://claude.ai/artifact/4V8zoNh4hMuTNzxWNhV5q9) | Screens 14-17 (voice bubble, listening, voice sale sheet, chat listening)       |
 
@@ -51,7 +49,7 @@ The DoD report lives at `docs/specs/voice/dod-report.md` (written by the last ep
   ordered list `VOICE_MODELS`. Fallback 1: OpenRouter `/api/v1/audio/transcriptions` with
   `openai/whisper-large-v3-turbo`, then the same model family parses the text. Fallback 2
   (offline or server error): on-device `expo-speech-recognition`, text parsed on the server
-  when back online, or typed into the cart by hand. See [speech-options.md](speech-options.md).
+  when back online, or typed into the cart by hand.
 - **No AccessibilityService.** The Android bubble uses the "Hiện trên ứng dụng khác"
   permission (`SYSTEM_ALERT_WINDOW`) and a foreground service, the same mechanism as chat
   heads. Google Play's AccessibilityService policy treats a sales shortcut as a non-accessibility

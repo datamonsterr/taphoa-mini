@@ -1,6 +1,6 @@
 # ADR 0014: Adopt corrected reference gallery v3
 
-Status: Accepted · Date: 2026-12-08 · Protocol: [Autoresearch loop](../../ml/autoresearch/README.md)
+Status: Accepted · Date: 2026-12-08 · Protocol: [Autoresearch program](../../ml/autoresearch/program.md)
 
 ## Context
 

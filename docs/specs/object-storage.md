@@ -1,6 +1,6 @@
 # Object storage for images
 
-Status: Accepted · Date: 2026-10-23 · Related: [monorepo setup](monorepo-setup.md), [ADR 0002](../adr/0002-object-storage.md)
+Status: Accepted · Date: 2026-10-23 · Related: [monorepo stack](../adr/0001-monorepo-stack.md), [ADR 0002](../adr/0002-object-storage.md)
 
 ## Goal
 

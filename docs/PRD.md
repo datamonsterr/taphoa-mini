@@ -220,7 +220,7 @@ scope. Details live in the linked specs.
 | B1  | Debt book and customers   | Sell on credit to a named customer, record repayments, see who owes what and since when.                                 | [debt-book](specs/assistant/debt-book.md)   | P1       |
 | B2  | Assistant                 | Chat assistant in Vietnamese that answers questions about the store and proposes actions a member confirms.              | [assistant](specs/assistant/assistant.md)   | P1       |
 | B3  | Voice                     | Speak a sale or a question to get a cart draft; Android entry points only, iOS later.                                    | [voice](specs/voice/voice.md)               | P1       |
-| B4  | Daily digest and push     | One summary of the day per store, sent as a push notification; Android only for now.                                     | [X8 plan](specs/assistant/x8-plan.md)       | P1       |
+| B4  | Daily digest and push     | One summary of the day per store, sent as a push notification; Android only for now.                                     | [Digest U13](specs/assistant/assistant.md)  | P1       |
 | B5  | Stock receipts and OCR    | Photograph a supplier receipt, review the lines, and update stock, cost and expenses; stock levels and low-stock alerts. | [stock-receipts](specs/stock-receipts.md)   | P1       |
 | B6  | Quick enroll              | Enroll a product from 3 to 8 photos with a tap-to-segment cutout, straight from the camera.                              | [quick-enroll](specs/quick-enroll.md)       | P0       |
 | B7  | Offline outbox            | Sales, expenses and catalog edits made offline queue on the phone and sync when online.                                  | [ADR 0009](adr/0009-offline-storage.md)     | P0       |
