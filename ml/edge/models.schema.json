@@ -37,6 +37,16 @@
           "minimum": 1,
           "maximum": 64,
           "default": 8
+        },
+        "thresholds": {
+          "description": "Similarity cutoffs calibrated for this embedder; the backend reads system1_high",
+          "type": "object",
+          "properties": {
+            "system1_high": { "$ref": "#/$defs/unitInterval" },
+            "system1_margin": { "$ref": "#/$defs/unitInterval" },
+            "match": { "$ref": "#/$defs/unitInterval" },
+            "margin": { "$ref": "#/$defs/unitInterval" }
+          }
         }
       }
     }

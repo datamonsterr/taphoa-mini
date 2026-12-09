@@ -40,7 +40,10 @@ def test_models_json_follows_backend_contract():
                      "nms_iou", "max_detections", "output_layout"}
     embedder_keys = {"id", "path", "sha256", "input_side", "letterbox_fill", "mean", "std", "output_dim"}
     assert set(card["detector"]) == detector_keys
-    assert set(card["embedder"]) == embedder_keys
+    assert set(card["embedder"]) - {"thresholds"} == embedder_keys
+    thresholds = card["embedder"].get("thresholds", {})
+    assert set(thresholds) <= {"system1_high", "system1_margin", "match", "margin"}
+    assert all(0 <= value <= 1 for value in thresholds.values())
     assert card["detector"]["output_layout"] in ("xyxy_score_cls", "xyxy_score")
     assert card["embedder"]["output_dim"] == 768
     assert card["embedder"]["letterbox_fill"] == [round(v * 255) for v in card["embedder"]["mean"]]
@@ -50,7 +53,7 @@ def test_models_json_follows_backend_contract():
 
 def test_parity_fixture_matches_card():
     card = json.loads((EDGE / "models.json").read_text())
-    fixture = json.loads((EDGE / "fixtures" / "edge-v1-reference.json").read_text())
+    fixture = json.loads((EDGE / "fixtures" / f"{card['version']}-reference.json").read_text())
     assert fixture["embedder"]["sha256"] == card["embedder"]["sha256"]
     assert fixture["min_cosine"] >= 0.999
     assert {case["source"] for case in fixture["cases"]} == {"synthetic", "gallery_v2"}

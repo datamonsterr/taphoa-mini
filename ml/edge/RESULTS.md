@@ -3,6 +3,11 @@
 Date: 2026-12-09 · Plan: [`docs/plans/cv-edge-recognition.md`](../../docs/plans/cv-edge-recognition.md) ·
 ADR: [0015](../../docs/adr/0015-cv-on-cloudflare-containers.md) · Card: [`models.json`](models.json)
 
+**W7 update:** no detector beats YOLO11s-640 inside the 1.6 s compute budget, so vision stays at
+76.63% F1. The Typesafe hybrid reaches **81.06% F1 / 92.17% Top-1** with the backend gate at
+`system1_high` 0.60, which escalates 59% of baskets and cuts calls on clean baskets by 64%. See
+"W7: detector upgrade and hybrid System-1".
+
 **Published `edge-v1`** (HF `datamonsterr/taphoa-vn-recognition-models`, `edge/edge-v1/`, revision
 `60807b0968a84ede87c444e4cb1b0684e5d66047`): YOLO11s-640 class-agnostic detector + SigLIP2-B/16
 student at 192 px (768-D), distilled from the SO400M-384 champion. It meets the speed, size and
@@ -127,6 +132,76 @@ AVX-512/VNNI is likely >= 1.5x faster per core, which would allow B/16 @224-256 
 (b) fine-tune YOLO11s at 640 on the W2 corpus plus RPC checkout scenes (the detector gap is 1.4 pp);
 (c) more real crops for KD (unlabeled store photos) and a longer B/16 @224 run; (d) batch fewer crops
 (baskets average under 5 items).
+
+## W7: detector upgrade and hybrid System-1
+
+Budget for W7: compute p95 <= 1.6 s on this host (1 detector pass + 5 crops, 4 threads) and
+end-to-end p95 <= 2.1 s. All rows use R1 `val_dev`, Gallery v3, the locked harness and letterbox
+crops, the same preprocessing as the backend. `locked_test` was not touched.
+
+### Detector frontier (edge-v1 embedder, B/16 @192)
+
+The YOLO11m weights are the W2 "B" detector. They were recovered exactly from its 800 px ONNX
+into an ultralytics checkpoint (max abs output diff 0.0) and re-exported with in-graph NMS at
+640/704/800. Sweep = best `postproc_sweep.py` config over conf, NMS and background, letterbox
+only. Harness = locked replay of that config. CPU = `edge_bench.py` on cores 0-3 with ORT
+spinning off and my training paused. Load average was 6-8 and the run-to-run spread was about
++-0.3 s.
+
+| Detector (input)                | Sweep F1 | Harness F1 / Top-1 | Box P / R   | Detector p50 / p95 |   Compute p95 |
+| ------------------------------- | -------: | -----------------: | ----------- | -----------------: | ------------: |
+| **YOLO11s-640 (edge-v1, kept)** |   76.86% | **76.86% / 89.0%** | 90.1 / 81.3 |     152 / 232 ms\* |    ~1.1-1.2 s |
+| D-FINE-M-640 (D5)               |   76.68% |     76.68% / 88.9% | 90.8 / 80.6 |       428 / 527 ms |        1.49 s |
+| RF-DETR-M-448 (D6)              |   76.19% |     76.19% / 88.8% | 90.7 / 79.9 |       333 / 401 ms |        1.39 s |
+| YOLO11m-800 (W2 B)              |   76.92% |     76.92% / 88.4% | 88.9 / 83.6 |       662 / 742 ms | 1.64 s (over) |
+| YOLO11m-704 (B weights)         |   74.70% |                  - | 91.3 / 78.4 |       494 / 580 ms |        1.49 s |
+| YOLO11m-640 (B weights)         |   74.13% |                  - | 88.0 / 82.1 |       422 / 581 ms |        1.55 s |
+
+\* From the YOLO11s + B/16 @224 bench row. The edge-v1 pair measured 1.05 s / 1.12 s in W1.
+
+No detector beats YOLO11s-640 by more than one item (0.06-0.3 pp) inside the budget, so the
+detector is unchanged and there is no `edge-v2`. YOLO11m loses 2-3 pp when run below its 800 px
+training size. The card config (`background_threshold` 0.45) scores 76.63%. Background 0.50
+scores 76.86%, a one-item difference, so the config stays. The detector is not the bottleneck:
+box recall is 80-84% for every candidate, and matched Top-1 is the 89% ceiling of the B/16 student.
+A KD fine-tune of the student at 224 px (init edge-v1, compute ~1.43 s p95) was stopped after one
+epoch. Its letterbox sweep reached 77.34%, +0.48 pp (under one item) over edge-v1's 76.86%,
+which is below the 0.5 pp bar for a new embedder, so it was dropped.
+
+### Hybrid System-1 (edge-v1 + Typesafe `jev`)
+
+`ml/edge/system1_gate.py` runs `hybrid_jev_reranker.py --mode dual_head_scene_batch` (one call
+per basket) on Gallery v3 `val_dev`. That was 44 live calls in total, with responses cached under
+`/media/storage/cache/taphoa-ml/hybrid_vision_jev/edge_w7_test/`. The script then replays the
+backend basket gate offline (`system1.rs::should_escalate` plus the relaxed-count mismatch in
+`system1/scan.rs`). Escalated baskets take the hybrid answer and skipped baskets keep vision.
+"Clean" baskets are the 25 of 44 where vision alone is exactly right.
+
+| Mode                                         |         F1 |      Top-1 | Box P / R   | Calls / basket | Clean-basket call reduction |
+| -------------------------------------------- | ---------: | ---------: | ----------- | -------------: | --------------------------: |
+| Vision only (edge-v1)                        |     76.63% |     89.19% | 87.4 / 82.8 |              0 |                           - |
+| Hybrid, every basket                         |     81.06% |     92.17% | 88.5 / 85.8 |           1.00 |                          0% |
+| **Hybrid, backend gate `system1_high` 0.60** | **81.06%** | **92.17%** | -           |       **0.59** |                     **64%** |
+| Hybrid, backend gate 0.72 (backend default)  |     81.06% |     92.17% | -           |           0.73 |                         44% |
+| Hybrid, backend gate 0.50                    |     80.30% |     91.30% | -           |           0.48 |                         76% |
+
+Typesafe latency per basket call: p50 420 ms, p95 565 ms. With the gate at 0.60 the hybrid
+passes the internal F1 (>= 80%) and Top-1 (>= 91%) gates, while vision alone does not. A
+`system1_high` anywhere in 0.57-0.85 keeps the full-hybrid F1. 0.60 is the lowest value with
+margin, and it cuts calls by 41% overall and 64% on clean baskets (target >= 50%; 0.65 gives
+52%). The hard-coded relaxed-count mismatch rule (det 0.25-0.50 or sim 0.35-0.48) escalates 7%
+more baskets. Without it, the same gate scores 81.23% (Top-1 93.75%) with 68% clean-basket
+reduction. Its 0.48 cutoff came from the champion's scale and may deserve a card key later.
+
+Card thresholds (`models.json` -> `embedder.thresholds`, read by `system1.rs` when
+`embedder.id` matches): `system1_high` 0.60, `system1_margin` 0.10 (= backend `MIN_MARGIN`),
+`match` 0.75, `margin` 0.05. The match pair follows `classify.rs` semantics: on the 111
+localized vision crops, centroid cosine >= 0.75 with a 0.05 margin is right 96.9% of the time
+and covers 57.7% of crops. At 0.70 precision drops to 92.2%, and at the backend default 0.80
+coverage is only 40.5%. The backend scores against individual references rather than centroids,
+so treat match/margin as a starting point. Full report:
+[`results/edge-v1_system1_gate.json`](results/edge-v1_system1_gate.json); detector frontier:
+[`results/w7_detector_frontier.json`](results/w7_detector_frontier.json).
 
 ## Reproduce
 

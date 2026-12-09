@@ -22,7 +22,13 @@
     "letterbox_fill": [128, 128, 128],
     "mean": [0.5, 0.5, 0.5],
     "std": [0.5, 0.5, 0.5],
-    "output_dim": 768
+    "output_dim": 768,
+    "thresholds": {
+      "system1_high": 0.6,
+      "system1_margin": 0.1,
+      "match": 0.75,
+      "margin": 0.05
+    }
   },
   "extra": {
     "hf_repo": "datamonsterr/taphoa-vn-recognition-models",
@@ -146,6 +152,20 @@
         "loadavg_1m": 6.28564453125
       }
     },
-    "teacher": "iter_015_so400m_384_v3 (SigLIP2-SO400M-384 ArcFace EMA, 1152-D)"
+    "teacher": "iter_015_so400m_384_v3 (SigLIP2-SO400M-384 ArcFace EMA, 1152-D)",
+    "system1": {
+      "source": "ml/edge/system1_gate.py on R1 val_dev, Gallery v3, Typesafe jev dual_head_scene_batch (44 calls)",
+      "vision_f1": 0.7663,
+      "vision_top1": 0.8919,
+      "hybrid_all_f1": 0.8106,
+      "hybrid_all_top1": 0.9217,
+      "gated_f1": 0.8106,
+      "gated_top1": 0.9217,
+      "escalated_baskets": 0.591,
+      "clean_basket_call_reduction": 0.64,
+      "api_p50_ms": 420,
+      "api_p95_ms": 565,
+      "match_note": "match 0.75 / margin 0.05 gives 96.9% Top-1 precision at 57.7% coverage on centroid scores"
+    }
   }
 }

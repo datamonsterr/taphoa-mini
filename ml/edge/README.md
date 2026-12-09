@@ -15,7 +15,8 @@ All scripts use `PY=~/.cache/taphoa-ml/venv-gpu-cu126/bin/python`. Large files l
 | `asym_eval.py`                  | Asymmetric eval (teacher-indexed gallery, student queries) through the locked harness                                                                                                              |
 | `train_detector.py`             | YOLO11 class-agnostic fine-tune and ONNX export with in-graph NMS                                                                                                                                  |
 | `publish.py`                    | Writes `models.json`, uploads to HF `edge/<version>/`, pins the revision, re-verifies SHA-256                                                                                                      |
-| `make_fixture.py`               | Rust/Python parity fixture `fixtures/edge-v1-reference.json` (Gallery v2 crops by path + synthetic images)                                                                                         |
+| `make_fixture.py`               | Rust/Python parity fixture `fixtures/<version>-reference.json` (Gallery v2 crops by path + synthetic images)                                                                                       |
+| `system1_gate.py`               | Calibrates the backend System-1 gate (`embedder.thresholds`) with Typesafe `dual_head_scene_batch` on `val_dev` (<= 44 calls, cached)                                                              |
 
 No `val_dev`, `locked_test` or `unseen_index_test` image and no unseen-SKU reference is used for
 training. `val_dev` is the dev split for checkpoint choice and post-processing (as in autoresearch);

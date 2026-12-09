@@ -1,4 +1,4 @@
-"""Write the Rust/Python embedder parity fixture ``ml/edge/fixtures/edge-v1-reference.json`` (issue #502, W1).
+"""Write the Rust/Python embedder parity fixture ``ml/edge/fixtures/<version>-reference.json`` (issue #502).
 
 Cases (no image bytes are committed, see ADR 0014):
 - ``synthetic``: images the Rust test can rebuild from parameters (solid colour, gradient).
@@ -55,12 +55,14 @@ def main() -> None:
     parser.add_argument("--models-json", type=Path, default=ROOT / "ml" / "edge" / "models.json")
     parser.add_argument("--model-dir", type=Path, required=True)
     parser.add_argument("--dataset-revision", required=True, help="pinned revision of taphoa-vn-100sku-dataset")
-    parser.add_argument("--output", type=Path, default=ROOT / "ml" / "edge" / "fixtures" / "edge-v1-reference.json")
+    parser.add_argument("--output", type=Path, help="default: ml/edge/fixtures/<card version>-reference.json")
     args = parser.parse_args()
 
     import onnxruntime as ort
 
-    spec = json.loads(args.models_json.read_text())["embedder"]
+    card = json.loads(args.models_json.read_text())
+    spec = card["embedder"]
+    args.output = args.output or ROOT / "ml" / "edge" / "fixtures" / f"{card['version']}-reference.json"
     path = args.model_dir / spec["path"]
     if eh.sha256_file(path) != spec["sha256"]:
         raise SystemExit(f"{path} does not match models.json sha256")

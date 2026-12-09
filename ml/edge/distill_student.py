@@ -111,6 +111,22 @@ class Student(nn.Module):
         return F.normalize(self.vision(pixel_values=pixel_values).pooler_output, dim=-1)
 
 
+def resize_positions(state: dict, model: Student) -> dict:
+    """Bicubic-resize a checkpoint's baked position grid to the model's side (e.g. 192 -> 224 fine-tune)."""
+    key = "vision.vision_model.embeddings.position_embedding.weight"
+    key = key if key in state else "vision.embeddings.position_embedding.weight"
+    target = model.state_dict()
+    if key not in state or state[key].shape == target[key].shape:
+        return state
+    old, new = int(state[key].shape[0] ** 0.5), int(target[key].shape[0] ** 0.5)
+    grid = state[key].reshape(1, old, old, -1).permute(0, 3, 1, 2)
+    grid = F.interpolate(grid, size=(new, new), mode="bicubic", align_corners=False)
+    state = dict(state, **{key: grid.permute(0, 2, 3, 1).reshape(new * new, -1).contiguous()})
+    for name in [k for k in state if k.endswith("position_ids")]:
+        state[name] = target[name]
+    return state
+
+
 def kd_loss(student, projected, teacher, tau: float, w_rel: float, w_mse: float):
     teacher = F.normalize(teacher, dim=-1)
     cos = 1 - (F.normalize(projected, dim=-1) * teacher).sum(-1).mean()
@@ -209,7 +225,7 @@ def train(args: argparse.Namespace) -> None:
     model = Student(BASES[args.base], args.side).to(device)
     init = torch.load(args.init, map_location="cpu", weights_only=False) if args.init else None
     if init:
-        model.load_state_dict(init["model"])
+        model.load_state_dict(resize_positions(init["model"], model))
     # Gallery anchors: <= 4 canonical Gallery v3 views per seen SKU (what enrollment embeds).
     anchors: dict[str, list[dict]] = {}
     for row in sorted(rows, key=lambda r: r["i"]):
