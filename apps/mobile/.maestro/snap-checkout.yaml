@@ -1,0 +1,45 @@
+appId: com.datamonsterr.taphoamini
+---
+- runFlow: subflows/launch.yaml
+- runFlow: subflows/sign-in.yaml
+- runFlow:
+    file: subflows/create-store.yaml
+    env:
+      STORE_NAME: 'Tạp hóa Chụp và bán'
+      OWNER_NAME: 'Cô Ba'
+- runFlow: subflows/snap-bank-account.yaml
+- runFlow:
+    file: subflows/snap-enroll-scene.yaml
+    env:
+      PRODUCT_NAME: 'Banh snap'
+      PRICE: '17000'
+# Retry capture while the reference image is being indexed.
+- repeat:
+    while:
+      notVisible: 'Thanh toán, 1 món, 17\.000đ'
+    times: 6
+    commands:
+      - runFlow:
+          when:
+            visible: 'Chụp lại'
+          commands:
+            - tapOn: 'Chụp lại'
+            - extendedWaitUntil:
+                visible: 'Sẵn sàng quét'
+                timeout: 15000
+      - tapOn: 'Chụp để quét'
+      - extendedWaitUntil:
+          visible: 'Chụp lại'
+          timeout: 15000
+      - extendedWaitUntil:
+          notVisible: 'Đang nhận diện…'
+          timeout: 45000
+- assertVisible:
+    id: 'live-camera-photo'
+- assertVisible: 'Thanh toán, 1 món, 17\.000đ'
+- takeScreenshot: snap-checkout-01-result
+- tapOn: 'Thanh toán, 1 món, 17\.000đ'
+- extendedWaitUntil:
+    visible: 'Mã VietQR 17\.000đ'
+    timeout: 20000
+- takeScreenshot: snap-checkout-02-vietqr

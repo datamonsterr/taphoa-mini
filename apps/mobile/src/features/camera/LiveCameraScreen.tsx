@@ -21,6 +21,12 @@ import { LiveCameraControls } from './CameraControls';
 import type { PictureTaker } from './capture';
 import { styles } from './cameraStyles';
 import { setQuantity } from './liveCameraCartEdits';
+import {
+  recordCapture,
+  recordInteraction,
+  useCheckoutBasketSync,
+  useLiveCameraInteractions,
+} from './liveCameraInteractions';
 import { LiveCameraCart } from './LiveCameraCart';
 import { LiveCameraFinder } from './LiveCameraFinder';
 import type { ClientFeedbackEvent } from './liveMode';
@@ -73,6 +79,8 @@ export function LiveCameraScreen({
   const nativeCamera = useNativeCameraEnabled();
   const canDetect = nativeCamera && isNativeObjectDetectorAvailable();
   const canEnroll = useCanEnroll();
+  const { preserveReviewOnPayRef, onVideoStart, cancelStandaloneSweep } =
+    useLiveCameraInteractions();
   const [enrolling, setEnrolling] = useState(false);
   const enrollmentGeneration = useRef(0);
   const [formOpen, setFormOpen] = useState(false);
@@ -98,6 +106,7 @@ export function LiveCameraScreen({
     cameraReady: ready,
     focused,
     videoAvailable,
+    onVideoStart,
     onCaptured: () => setFormOpen(true),
   });
   const { captureQuickPhoto, cancelCapture, segmentCurrent } = useQuickCapture({
@@ -221,6 +230,10 @@ export function LiveCameraScreen({
       cameraRef,
       onCameraNotReady: () => setReady(false),
       onPrepare: prepareCapture,
+      onShutter: () => {
+        preserveReviewOnPayRef.current = false;
+        recordCapture();
+      },
       onReset: resetScene,
       onScan: (scan) => {
         applyDetections(scan);
@@ -229,8 +242,17 @@ export function LiveCameraScreen({
       },
     });
 
+  useCheckoutBasketSync({
+    count,
+    uncertain: scene.uncertain,
+    hasScene: !!latest,
+    preserveReviewOnPayRef,
+    settled: !undo && !stillScanning,
+  });
+
   useEffect(() => {
     if (!focused) {
+      cancelStandaloneSweep();
       enrollmentGeneration.current += 1;
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setHolding(false);
@@ -240,7 +262,13 @@ export function LiveCameraScreen({
       setScanningBarcode(false);
       resetCapture();
     }
-  }, [focused, resetCapture, scanningRef, setScanningBarcode]);
+  }, [
+    focused,
+    resetCapture,
+    scanningRef,
+    setScanningBarcode,
+    cancelStandaloneSweep,
+  ]);
   const micOn = !!latest && (listening || micStarting);
   const toggleMic = () => {
     if (micOn) {
@@ -276,6 +304,7 @@ export function LiveCameraScreen({
     stopVoice();
   };
   const closeEnrollment = () => {
+    cancelStandaloneSweep();
     enrollmentGeneration.current += 1;
     stopOneTrip();
     cancelCapture();
@@ -289,6 +318,9 @@ export function LiveCameraScreen({
     if (useQuickEnrollStore.getState().active) dispatch({ type: 'toggle' });
   };
   const pay = () => {
+    recordInteraction('pay');
+    // The camera scene is discarded during navigation, but its review count belongs to this sale.
+    preserveReviewOnPayRef.current = true;
     resetCapture();
     router.push('/pay');
   };
@@ -398,6 +430,7 @@ export function LiveCameraScreen({
             onSwap: scene.swapFromChip,
             onRequestSwap: requestSwap,
             onSetQty: (item, qty) => {
+              recordInteraction('qty_change');
               setQuantity(item, qty);
               if (tutorialStep === 3) setTutorialStep(4);
             },

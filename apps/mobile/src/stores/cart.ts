@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 
+import { useCheckoutInteractions } from '@/features/checkout/interactions';
 import type { BBox } from '@/lib/bbox';
 
 export type CartLine = {
@@ -148,7 +149,11 @@ export const useCartStore = create<CartState>()((set) => ({
           : s.lines.map((l) => (l === line ? changed : l)),
       };
     }),
-  clear: () => set({ lines: [] }),
+  clear: () => {
+    const checkout = useCheckoutInteractions.getState();
+    if (checkout.startedAt !== null) checkout.cancel();
+    set({ lines: [] });
+  },
   addMany: (added) =>
     set((s) => {
       const lines = [...s.lines];

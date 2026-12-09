@@ -37,6 +37,7 @@ import { useSpokenTotal } from './speak';
 import { payStrings } from './strings';
 import { TransferPanel } from './TransferPanel';
 import { useSaleSubmit } from './useSaleSubmit';
+import { useCheckoutInteractions } from '../checkout/interactions';
 import { buildVietQr } from './vietqr';
 
 /** How long the green "received" state shows before returning to the camera. */
@@ -168,6 +169,8 @@ export function PayScreen() {
       <PayToggle
         value={method}
         onChange={(next) => {
+          if (next !== method)
+            useCheckoutInteractions.getState().record('method_change');
           setMethod(next);
           if (next === 'credit' && !customer) setPicker(true);
         }}

@@ -59,5 +59,12 @@ export function useCameraReview({
     if (ids) ids.push(id);
     else detectionIdsByRow.set(key, [id]);
   }
-  return { presentation, detectionIdsByRow, reviewRanks };
+  const reviewIds = new Set([
+    ...pending.map(({ id }) => id),
+    ...[...detectionIdsByRow.values()].flat(),
+  ]);
+  const uncertain = [...reviewIds].filter(
+    (id) => presentation.get(id)?.uncertain,
+  ).length;
+  return { presentation, detectionIdsByRow, reviewRanks, uncertain };
 }

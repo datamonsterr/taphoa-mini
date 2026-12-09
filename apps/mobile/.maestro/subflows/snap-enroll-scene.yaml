@@ -1,0 +1,26 @@
+appId: com.datamonsterr.taphoamini
+---
+# Enroll the emulator's virtual camera scene for recognition. Inputs: PRODUCT_NAME, PRICE.
+- longPressOn: 'Chụp để quét'
+- extendedWaitUntil:
+    visible:
+      id: 'inline-enroll-bar'
+    timeout: 35000
+- tapOn: 'Tên (không bắt buộc)'
+- inputText: ${PRODUCT_NAME}
+- pressKey: Enter
+- tapOn: 'Giá bán'
+- inputText: ${PRICE}
+- pressKey: Enter
+- extendedWaitUntil:
+    visible:
+      text: 'Lưu sản phẩm'
+      enabled: true
+    timeout: 90000
+- tapOn: 'Lưu sản phẩm'
+- extendedWaitUntil:
+    visible: 'Đã thêm ${PRODUCT_NAME}'
+    timeout: 30000
+- extendedWaitUntil:
+    visible: 'Sẵn sàng quét'
+    timeout: 15000

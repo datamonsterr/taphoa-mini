@@ -20,10 +20,8 @@ import {
 import { restoreLine, swapProduct } from './liveCameraCartEdits';
 import { useCameraReview, type CameraScene } from './liveCameraReview';
 import type { ClientFeedbackEvent } from './liveMode';
-import {
-  detectionBbox,
-  resolveLiveDetections,
-} from './liveScanDetections';
+import { detectionBbox, resolveLiveDetections } from './liveScanDetections';
+import { recordInteraction } from './liveCameraInteractions';
 import type { PendingCartDetection } from './SegmentedCartList';
 import { useLiveAgent } from './useLiveAgent';
 import { useLiveCameraUndo } from './useLiveCameraUndo';
@@ -244,6 +242,7 @@ export function useLiveCameraScene({
   ) => {
     const restore = replaceProduct(item, product, true);
     if (!restore) return;
+    recordInteraction('chip_replace');
     offerUndo(
       fill(t('segmentSwapDone'), { name: product.name }),
       restore,
@@ -303,6 +302,7 @@ export function useLiveCameraScene({
     product: DraftProduct,
   ) => {
     if (!latest || !pendingRef.current.includes(detection)) return;
+    recordInteraction('chip_replace');
     const { id, scanId, cropUri, alternatives } = detection;
     const fromCamera = missed?.id === id;
     const original = latest.scan.detections.find((item) => item.id === id);
@@ -352,6 +352,7 @@ export function useLiveCameraScene({
   >['onTap'] = ({ detection, point, segmentation }) => {
     if (!latest) return;
     if (detection) {
+      recordInteraction('segment_tap');
       const item = getDetectionProduct(detection.id);
       setSwapRequest(item && { id: cartLineKey(item) });
       setHighlightedId(detection.id);
@@ -359,6 +360,7 @@ export function useLiveCameraScene({
       return;
     }
     if (segmentation && missed) {
+      recordInteraction('segment_tap');
       const item = getDetectionProduct(missed.id);
       setSwapRequest(item && { id: cartLineKey(item) });
       setHighlightedId(missed.id);
@@ -367,6 +369,7 @@ export function useLiveCameraScene({
     }
     const { scan, imageSize } = latest;
     if (!scan.image.id) return;
+    recordInteraction('add_missed');
     segmentRequest.current?.abort();
     const controller = new AbortController();
     segmentRequest.current = controller;
@@ -472,6 +475,7 @@ export function useLiveCameraScene({
           (id === missed?.id ? missed.productId : latest?.products.get(id)),
     );
   const highlightRow = (id: string) => {
+    recordInteraction('row_tap');
     const matches = (detectionId: string) => {
       const item = getDetectionProduct(detectionId);
       return !!item && cartLineKey(item) === id;
@@ -492,13 +496,14 @@ export function useLiveCameraScene({
         : undefined;
 
   const missedProduct = missed && getDetectionProduct(missed.id);
-  const { presentation, detectionIdsByRow, reviewRanks } = useCameraReview({
-    latest,
-    missedId: missed?.id,
-    lines,
-    pending,
-    getDetectionProduct,
-  });
+  const { presentation, detectionIdsByRow, reviewRanks, uncertain } =
+    useCameraReview({
+      latest,
+      missedId: missed?.id,
+      lines,
+      pending,
+      getDetectionProduct,
+    });
 
   const removeCartItem = (
     item: CartLine,
@@ -549,6 +554,7 @@ export function useLiveCameraScene({
     presentation,
     detectionIdsByRow,
     reviewRanks,
+    uncertain,
     missedProduct,
     dismissPending,
     confirmDetection,

@@ -45,6 +45,7 @@ type Basket = { items: number; uncertain: number };
 type InteractionState = Basket & {
   startedAt: number | null;
   counts: InteractionCounts;
+  hadContents: boolean;
   start: (now: number) => void;
   record: (kind: InteractionKind) => void;
   setBasket: (basket: Basket) => void;
@@ -53,7 +54,13 @@ type InteractionState = Basket & {
   reset: () => void;
 };
 
-const emptyBasket = { startedAt: null, counts: {}, items: 0, uncertain: 0 };
+const emptyBasket = {
+  startedAt: null,
+  counts: {},
+  items: 0,
+  uncertain: 0,
+  hadContents: false,
+};
 
 /**
  * Start the basket on first capture, then record that capture. Finish when payment is
@@ -73,7 +80,13 @@ export const useCheckoutInteractions = create<InteractionState>((set, get) => {
       set({ counts: { ...counts, [kind]: (counts[kind] ?? 0) + 1 } });
     },
     setBasket: ({ items, uncertain }) => {
-      if (get().startedAt !== null) set({ items, uncertain });
+      if (get().startedAt !== null) {
+        set({
+          items,
+          uncertain,
+          hadContents: get().hadContents || items > 0 || uncertain > 0,
+        });
+      }
     },
     finish: ({ method, now }) => {
       const { startedAt, counts, items, uncertain } = get();

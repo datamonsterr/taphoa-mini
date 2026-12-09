@@ -8,6 +8,8 @@ import { newUuid } from '@/lib/uuid';
 import { cartLineKey, useCartStore, type CartLine } from '@/stores/cart';
 import type { PayMethod } from '@/components/ui';
 
+import { useCheckoutInteractions } from '../checkout/interactions';
+
 export type SaleInput = {
   lines: CartLine[];
   total: number;
@@ -25,6 +27,7 @@ export function useSaleSubmit() {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState(false);
   const [done, setDone] = useState(false);
+  const submitted = useRef(false);
   const [saleId] = useState(newUuid);
   const lineIds = useRef(new Map<string, string>()).current;
   // The device time of the first "Đã nhận": a retry must resend it, or the server sees another body.
@@ -40,7 +43,8 @@ export function useSaleSubmit() {
       cashGiven,
       memo,
     }: SaleInput) => {
-      if (lines.length === 0) return;
+      if (lines.length === 0 || submitted.current) return;
+      const { startedAt } = useCheckoutInteractions.getState();
       const scanIds = [
         ...new Set(lines.flatMap((l) => (l.scanId ? [l.scanId] : []))),
       ];
@@ -84,6 +88,7 @@ export function useSaleSubmit() {
       };
       // Recorded on the device first: the sale is safe even with no network, and the outbox sends
       // it (idempotent on `saleId`) as soon as the server answers.
+      submitted.current = true;
       setSaving(true);
       setSaveError(false);
       enqueueSale(qc, body).then(
@@ -91,10 +96,19 @@ export function useSaleSubmit() {
           void Haptics.notificationAsync(
             Haptics.NotificationFeedbackType.Success,
           );
+          const checkout = useCheckoutInteractions.getState();
+          if (startedAt !== null && checkout.startedAt === startedAt) {
+            checkout.setBasket({
+              items: lines.reduce((count, line) => count + line.qty, 0),
+              uncertain: checkout.uncertain,
+            });
+            checkout.finish({ method, now: Date.now() });
+          }
           clearCart();
           setDone(true);
         },
         () => {
+          submitted.current = false;
           setSaving(false);
           setSaveError(true);
         },

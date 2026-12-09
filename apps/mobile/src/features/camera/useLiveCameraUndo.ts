@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 
+import { useCheckoutInteractions } from '@/features/checkout/interactions';
 import { fill, useT } from '@/lib/i18n';
+import { selectCount, useCartStore } from '@/stores/cart';
 
 import type { ClientFeedbackEvent } from './liveMode';
+import { recordInteraction } from './liveCameraInteractions';
 import { strings } from './strings';
 
 export function useLiveCameraUndo(
@@ -16,7 +19,25 @@ export function useLiveCameraUndo(
     removed?: Promise<string | undefined>;
   }>();
   const undoTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  useEffect(() => () => clearTimeout(undoTimer.current), []);
+  useEffect(() => {
+    const unsubscribe = useCheckoutInteractions.subscribe((state, previous) => {
+      if (state.startedAt === null && previous.startedAt !== null) {
+        clearTimeout(undoTimer.current);
+        setUndo(undefined);
+      }
+    });
+    return () => {
+      unsubscribe();
+      clearTimeout(undoTimer.current);
+      const checkout = useCheckoutInteractions.getState();
+      if (
+        checkout.startedAt !== null &&
+        !selectCount(useCartStore.getState())
+      ) {
+        checkout.cancel();
+      }
+    };
+  }, []);
   const offerUndo = (
     message: string,
     restore: () => void,
@@ -40,6 +61,7 @@ export function useLiveCameraUndo(
     },
     event?: ClientFeedbackEvent,
   ) => {
+    recordInteraction('remove');
     const { restore, removed } = apply();
     offerUndo(
       fill(t('segmentRemoved'), { name }),
@@ -50,6 +72,7 @@ export function useLiveCameraUndo(
   };
   const runUndo = () => {
     if (!undo) return;
+    recordInteraction('undo');
     clearTimeout(undoTimer.current);
     undo.restore();
     const { event, removed } = undo;
