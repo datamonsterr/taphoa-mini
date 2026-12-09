@@ -428,7 +428,9 @@ pub async fn http_span(request: Request, next: Next) -> Response {
     let _ = span.set_parent(parent);
     let route = route.unwrap_or("").to_owned();
     async move {
-        let response = next.run(request).await;
+        let mut response = next.run(request).await;
+        let duration_ms = start.elapsed().as_secs_f64() * 1000.0;
+        append_server_timing(response.headers_mut(), duration_ms);
         let span = tracing::Span::current();
         let status = response.status();
         span.record("http.response.status_code", i64::from(status.as_u16()));
@@ -441,13 +443,21 @@ pub async fn http_span(request: Request, next: Next) -> Response {
         tracing::info!(
             http.route = route,
             http.response.status_code = status.as_u16(),
-            duration_ms = start.elapsed().as_secs_f64() * 1000.0,
+            duration_ms,
             "request completed"
         );
         response
     }
     .instrument(span)
     .await
+}
+
+/// Expose backend time as `Server-Timing: app;dur=<ms>` so clients can separate it from network
+/// latency. Appends to any existing Server-Timing header rather than overwriting it.
+fn append_server_timing(headers: &mut axum::http::HeaderMap, duration_ms: f64) {
+    if let Ok(value) = axum::http::HeaderValue::from_str(&format!("app;dur={duration_ms:.1}")) {
+        headers.append("server-timing", value);
+    }
 }
 
 /// Instrument an adapter future without recording arguments, keys or payloads.
@@ -752,6 +762,50 @@ fn sql_name(sql: &str) -> (String, Option<String>) {
 mod tests {
     use super::*;
     use opentelemetry_sdk::{logs::InMemoryLogExporter, trace::InMemorySpanExporter};
+
+    #[tokio::test]
+    async fn http_span_adds_parsable_server_timing_and_keeps_existing_entries() {
+        use axum::{Router, body::Body, routing::get};
+        use tower::ServiceExt;
+        let app = Router::new()
+            .route("/ok", get(|| async { "ok" }))
+            .route(
+                "/other",
+                get(|| async { ([("server-timing", "db;dur=1.0")], "ok") }),
+            )
+            .layer(axum::middleware::from_fn(http_span));
+        let response = app
+            .clone()
+            .oneshot(axum::http::Request::get("/ok").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let values: Vec<_> = response.headers().get_all("server-timing").iter().collect();
+        assert_eq!(values.len(), 1);
+        let dur = values[0]
+            .to_str()
+            .unwrap()
+            .strip_prefix("app;dur=")
+            .expect("app;dur= prefix");
+        assert!(dur.parse::<f64>().unwrap() >= 0.0, "{dur}");
+        assert_eq!(dur.split('.').nth(1).map(str::len), Some(1), "{dur}");
+        let response = app
+            .oneshot(
+                axum::http::Request::get("/other")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let values: Vec<_> = response
+            .headers()
+            .get_all("server-timing")
+            .iter()
+            .map(|v| v.to_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(values.len(), 2);
+        assert_eq!(values[0], "db;dur=1.0");
+        assert!(values[1].starts_with("app;dur="));
+    }
 
     fn config_with_endpoint(endpoint: &str) -> TelemetryConfig {
         TelemetryConfig::from_lookup(

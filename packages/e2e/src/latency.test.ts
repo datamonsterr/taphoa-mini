@@ -4,6 +4,7 @@ import {
   RECOGNITION_QUANTILE,
   decideLatency,
   latencySampleCount,
+  parseServerTimingApp,
   percentile,
 } from './latency.js';
 
@@ -120,5 +121,28 @@ describe('spec quantiles', () => {
     expect(decideLatency(twelve, { budgetMs: 200 }).quantile).toBe(
       HOT_QUANTILE,
     );
+  });
+});
+
+describe('parseServerTimingApp', () => {
+  it('reads the app duration, also among other entries', () => {
+    expect(parseServerTimingApp('app;dur=12.3')).toBe(12.3);
+    expect(parseServerTimingApp('db;dur=1.0, app;dur=25.0')).toBe(25);
+    expect(parseServerTimingApp('db;dur=1.0, app;desc="x";dur=4.5')).toBe(4.5);
+  });
+
+  it('returns undefined when missing or malformed', () => {
+    for (const value of [
+      null,
+      undefined,
+      '',
+      'db;dur=1.0',
+      'app',
+      'app;dur=',
+      'app;dur=-1',
+      'app;dur=abc',
+    ]) {
+      expect(parseServerTimingApp(value)).toBeUndefined();
+    }
   });
 });
