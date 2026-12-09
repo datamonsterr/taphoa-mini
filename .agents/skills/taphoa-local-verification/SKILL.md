@@ -13,12 +13,12 @@ pnpm lint && pnpm lint:api && pnpm typecheck && pnpm test
 pnpm check:rules
 ```
 
-The current root package lacks a `check:rules` script. Report that gate as unavailable when absent. Run root tasks sequentially to limit Cargo lock and host contention. For a narrower check, use `pnpm --filter <package> <task>`.
+Run root tasks sequentially to limit Cargo lock and host contention. For a narrower check, use `pnpm --filter <package> <task>`.
 
 ```sh
 pnpm --filter @taphoa/mobile test:coverage
 pnpm --filter @taphoa/mobile check:bundle
-mise exec actionlint@1.7.12 -- actionlint
+mise x actionlint@1.7.12 shellcheck@0.11.0 -- actionlint
 ```
 
 Run mobile checks for app changes and actionlint for workflow edits. Run Rust checks from `apps/backend` with the worktree's isolated Cargo target.

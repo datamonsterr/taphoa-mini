@@ -38,7 +38,7 @@ healthz_budget="${HEALTHZ_P95_MS:-400}"
 
 if [ -f "$suite/package.json" ]; then
   if [ -z "${CLERK_SECRET_KEY:-}" ]; then
-    echo "CLERK_SECRET_KEY must be set: the e2e suite creates Clerk users and session tokens (GitHub secret CLERK_SECRET_KEY, see docs/deploy.md)" >&2
+    echo "CLERK_SECRET_KEY must be set: the e2e suite creates Clerk users and session tokens (GitHub secret CLERK_SECRET_KEY, see .agents/skills/taphoa-deploy-ops/SKILL.md)" >&2
     exit 1
   fi
   echo "Running e2e suite in $suite against $base"

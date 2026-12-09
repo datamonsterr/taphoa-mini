@@ -92,7 +92,7 @@ jobs:
           BACKEND_URL_TEST: ${{ vars.BACKEND_URL_TEST }}
         run: |
           if [ -z "$RAILWAY_TOKEN_TEST" ] || [ -z "$BACKEND_URL_TEST" ]; then
-            echo "::notice::Secret RAILWAY_TOKEN_TEST or variable BACKEND_URL_TEST is not set; skipping the test deploy (see docs/deploy.md)."
+            echo "::notice::Secret RAILWAY_TOKEN_TEST or variable BACKEND_URL_TEST is not set; skipping the test deploy (see .agents/skills/taphoa-deploy-ops/SKILL.md)."
           else
             echo "configured=true" >> "$GITHUB_OUTPUT"
           fi
@@ -109,7 +109,7 @@ jobs:
         env:
           RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN_TEST }}
         # Read-only `railway config plan`; fails with variable names (never values) when the
-        # backend variables differ from .railway/railway.ts. A human applies them (docs/deploy.md).
+        # backend variables differ from .railway/railway.ts. A human applies them (.agents/skills/taphoa-deploy-ops/SKILL.md).
         run: |
           bash scripts/ci/install-railway-sdk.sh
           python3 -I scripts/ci/railway_drift.py test
