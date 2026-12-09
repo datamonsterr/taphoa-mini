@@ -87,6 +87,13 @@ Ideas to test, each as one autoresearch iteration with a `results.tsv` row:
 
 ### E4 Snap checkout UX (mobile + API)
 
+Status: S4.1–S4.4 implemented in the app with Jest coverage ([spec](../specs/snap-checkout-ux.md)).
+Scripted Jest flows give 2 (happy), 3 (uncertain chip fix, false positive, quantity, method
+change) and 4 (confident-wrong fix, missed item, remove + undo) interactions. Maestro flows
+`snap-checkout.yaml` and `snap-checkout-fix.yaml` pass syntax checks; device runs are pending.
+M3 over `val_dev` waits on the S5.1 simulator. Enrollment prefill runs against a typed test
+double until `GET /v1/products/prefill` ships.
+
 - **S4.1** As a seller, I want one capture to produce the cart with colored, labeled segments.
   - AC1: each segment has a distinct color shared with its cart row; tap segment ↔ row highlight.
   - AC2: uncertain items get a dashed outline and float to the top of the list.
