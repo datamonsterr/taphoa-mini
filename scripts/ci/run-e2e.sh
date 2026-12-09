@@ -5,9 +5,9 @@
 #   LATENCY_P95_MS     network-adjusted hot-endpoint p95 budget in ms (default 200)
 #   RECOGNITION_RUNS   recognition samples per probe (default 12; p90 ignores one outlier)
 #   RECOGNITION_BUDGET_MS recognition p90 budget in ms (default 3000)
-#   HEALTHZ_P95_MS     /healthz probe p95 budget in ms (default 400); the probe measures the
-#                      runner-to-Railway network more than the server, and jitter of 200+ ms
-#                      happens, so the hot-endpoint budget is enforced by the e2e latency test
+#   HEALTHZ_P95_MS     /healthz probe p95 budget in ms (default 400); latency_check.py applies it
+#                      to the backend's Server-Timing app duration, so runner-to-Railway jitter
+#                      (200+ ms happens) cannot fail it; client round trips are printed too
 #   READYZ_P95_MS      /readyz p95 budget in ms (default 500); it pings Postgres, Redis and the
 #                      bucket, so it is a dependency check, not a hot endpoint
 #   LATENCY_SAMPLES    samples per latency probe (default 20)
