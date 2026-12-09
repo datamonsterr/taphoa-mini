@@ -1,9 +1,10 @@
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import { PressableScale, Text } from '@/components/ui';
+import { validBarcode } from '@/features/camera/barcode';
 import {
   isApiError,
   useAddProductImage,
@@ -12,6 +13,7 @@ import {
   useUploadImage,
   type Candidate,
 } from '@/lib/api';
+import { fetchProductPrefill, type ProductPrefill } from '@/lib/api/prefill';
 import { parseCrop } from '@/lib/bbox';
 import { formatVnd } from '@/lib/format';
 import { newUuid } from '@/lib/uuid';
@@ -47,6 +49,7 @@ export function EnrollScreen() {
   // catalog item; saving then resolves that line.
   const {
     photoUri,
+    imageId,
     crop,
     manualLineId,
     name: nameParam,
@@ -55,6 +58,7 @@ export function EnrollScreen() {
     barcode: barcodeParam,
   } = useLocalSearchParams<{
     photoUri?: string;
+    imageId?: string;
     scanId?: string;
     detectionId?: string;
     crop?: string;
@@ -77,7 +81,7 @@ export function EnrollScreen() {
   const [preparing, setPreparing] = useState(
     () => (!!photoUri && !!cropRect) || remoteCrop,
   );
-  const [photos, setPhotos] = useState<ProductPhoto[]>(() =>
+  const [capturedPhotos, setPhotos] = useState<ProductPhoto[]>(() =>
     photoUri && !cropRect ? [{ id: newUuid(), uri: photoUri }] : [],
   );
   useEffect(() => {
@@ -105,6 +109,49 @@ export function EnrollScreen() {
     // The route params never change while the sheet is open.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [photoUri, crop, cropUrl]);
+  const [barcode, setBarcode] = useState(barcodeParam ?? '');
+  const lookupBarcode = validBarcode(barcode) ? barcode : undefined;
+  const [prefillResult, setPrefillResult] = useState<{
+    barcode: string | undefined;
+    imageId: string | undefined;
+    product: ProductPrefill | null;
+  }>();
+  useEffect(() => {
+    if (!lookupBarcode && !imageId) return;
+    const controller = new AbortController();
+    void fetchProductPrefill(
+      {
+        ...(lookupBarcode ? { barcode: lookupBarcode } : {}),
+        ...(imageId ? { image_id: imageId } : {}),
+      },
+      controller.signal,
+    )
+      .then((product) => {
+        if (!controller.signal.aborted) {
+          setPrefillResult({
+            barcode: lookupBarcode,
+            imageId,
+            product: product?.basis === 'none' ? null : product,
+          });
+        }
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [lookupBarcode, imageId]);
+  const prefill =
+    prefillResult &&
+    prefillResult.barcode === lookupBarcode &&
+    prefillResult.imageId === imageId
+      ? prefillResult.product
+      : null;
+  const suggestedImage = prefill?.image_url;
+  const photos = useMemo(
+    () =>
+      suggestedImage
+        ? [{ id: suggestedImage, uri: suggestedImage }, ...capturedPhotos]
+        : capturedPhotos,
+    [capturedPhotos, suggestedImage],
+  );
   const values = useRef<ProductValues>({
     name: nameParam ?? '',
     barcode: barcodeParam ?? '',
@@ -131,9 +178,13 @@ export function EnrollScreen() {
         for (const [index, photo] of photos.slice(0, 1).entries()) {
           let id = uploaded.get(photo.id);
           if (!id) {
+            const uri =
+              photo.uri === suggestedImage
+                ? await toLocalPhoto(photo.uri)
+                : photo.uri;
             const image = await upload.mutateAsync({
               file: {
-                uri: photo.uri,
+                uri,
                 name: `enroll-${index + 1}.jpg`,
                 type: 'image/jpeg',
               },
@@ -208,6 +259,7 @@ export function EnrollScreen() {
     },
     [
       photos,
+      suggestedImage,
       uploaded,
       upload,
       createProduct,
@@ -248,8 +300,12 @@ export function EnrollScreen() {
       initialName={nameParam}
       initialPrice={priceParam}
       initialBarcode={barcodeParam}
+      prefill={prefill}
       barcodeError={barcodeError}
-      onBarcodeChange={() => setBarcodeError('')}
+      onBarcodeChange={(next) => {
+        setBarcode(next);
+        setBarcodeError('');
+      }}
       onClose={close}
       formSupplement={
         duplicate ? (
