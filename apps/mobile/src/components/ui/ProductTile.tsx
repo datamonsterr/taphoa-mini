@@ -7,8 +7,7 @@ import { StyleSheet, View } from 'react-native';
 
 import { Text } from './ScaledText';
 
-import { strings } from '@/features/stock/strings';
-import type { Product } from '@/lib/api/types';
+import { stockLabels, type StockBadgeStatus } from '@/lib/stockLabels';
 import { useT } from '@/lib/i18n';
 import { StockBadge } from './StockBadge';
 
@@ -25,7 +24,7 @@ export type ProductTileProps = {
   price: number;
   imageUri?: string;
   stockQuantity?: number | null;
-  stockStatus?: Product['stock_status'];
+  stockStatus?: StockBadgeStatus;
   onPress?: () => void;
   /** When set, a `+` on the photo adds the product to the cart (S3 grid sale). */
   onAdd?: () => void;
@@ -43,7 +42,7 @@ export const ProductTile = memo(function ProductTile({
   stockQuantity = null,
   stockStatus = 'untracked',
 }: ProductTileProps) {
-  const t = useT(strings);
+  const t = useT(stockLabels);
   const priceText = formatVnd(price);
   const elder = useSettingsStore((s) => s.elderMode);
   return (

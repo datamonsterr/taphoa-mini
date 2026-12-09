@@ -1,24 +1,10 @@
-import { Image } from 'expo-image';
 import { router } from 'expo-router';
-import {
-  ArrowLeft,
-  Banknote,
-  Check,
-  ChevronRight,
-  MessageCircleText,
-  Plus,
-  QrCode,
-  ReceiptText,
-  Trash2,
-  X,
-  ZoomIn,
-} from '@/components/icons';
+import { ArrowLeft, MessageCircleText, Plus } from '@/components/icons';
 import { onlineManager } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  Modal,
   Platform,
   ScrollView,
   StyleSheet,
@@ -33,61 +19,39 @@ import { formatDayMonth } from '@/features/digest/utils';
 import {
   useConfirmReceipt,
   useDiscardReceipt,
-  useProduct,
   isApiError,
   useReceipt,
   type Receipt,
   type ReceiptConfirm,
-  type ReceiptLine,
 } from '@/lib/api';
 import { formatVnd } from '@/lib/format';
 import { fill, useT } from '@/lib/i18n';
 import { businessDate } from '@/lib/date';
-import {
-  camera,
-  colors,
-  fontFamily,
-  fontSize,
-  radius,
-  space,
-  typography,
-} from '@/theme';
+import { colors, radius, space, typography } from '@/theme';
+import { ReceiptPhotoModal, ReceiptPhotoStrip } from './ReceiptPhoto';
 import { ProductPicker } from './ProductPicker';
-import { ReceiptLineStatus, receiptLineStatus } from './ReceiptLineStatus';
-import { ReceiptPriceKeypad, ReceiptPricePill } from './ReceiptPrice';
-import { ReceiptQuantityStepper } from './ReceiptQuantityStepper';
+import { receiptLineStatus } from './ReceiptLineStatus';
+import { Action, ReceiptActionBar } from './ReceiptActionBar';
+import { ReceiptLineRow } from './ReceiptLineRow';
+import {
+  lineTotal,
+  validReceiptLine,
+  type EditableLine,
+} from './receiptReviewLine';
 import { ReceiptSummaryLine } from './ReceiptSummaryLine';
 import { useReceiptNotice } from './ReceiptToast';
 import { strings } from './strings';
+
+export { Action } from './ReceiptActionBar';
 
 const back = () => {
   if (router.canGoBack()) router.back();
   else router.replace('/receipts');
 };
 
-type EditableLine = {
-  key: string;
-  line?: ReceiptLine;
-  name: string;
-  quantity: number;
-  unitPrice: number;
-  productId: string | null;
-};
-// The API stores line amounts. Preserve their precision when deriving a unit price,
-// and round the derived amount once to whole đồng for confirmation.
 /** A request that failed while the phone is offline says so instead of "try again". */
 const failureKind = (): 'save' | 'offline' =>
   onlineManager.isOnline() ? 'save' : 'offline';
-const lineTotal = (line: EditableLine) =>
-  Math.round(line.quantity * line.unitPrice);
-const valid = (line: EditableLine) =>
-  line.productId !== null &&
-  Number.isInteger(line.quantity) &&
-  line.quantity >= 1 &&
-  line.quantity <= 2147483647 &&
-  Number.isFinite(line.unitPrice) &&
-  line.unitPrice >= 0 &&
-  Number.isSafeInteger(lineTotal(line));
 
 export function ReceiptReviewScreen({ id }: { id: string }) {
   const t = useT(strings);
@@ -146,41 +110,6 @@ export function ReceiptReviewScreen({ id }: { id: string }) {
   );
 }
 
-function ProductChip({
-  line,
-  readonly,
-  disabled,
-  onPress,
-}: {
-  line: EditableLine;
-  readonly: boolean;
-  disabled: boolean;
-  onPress: () => void;
-}) {
-  const t = useT(strings);
-  const product = useProduct(line.productId ?? undefined);
-  const name =
-    product.data?.name ??
-    line.line?.candidates.find((c) => c.product_id === line.productId)?.name ??
-    line.name;
-  if (readonly) return <Text style={typography.label}>{name}</Text>;
-  return (
-    <PressableScale
-      accessibilityRole="button"
-      accessibilityLabel={`${name}, ${t('changeProduct')}`}
-      disabled={disabled}
-      accessibilityState={{ disabled }}
-      onPress={onPress}
-      style={styles.product}
-    >
-      <Text numberOfLines={1} style={[styles.name, styles.grow]}>
-        {name}
-      </Text>
-      <Icon icon={ChevronRight} size={20} color={colors.inkMuted} />
-    </PressableScale>
-  );
-}
-
 function Review({ receipt }: { receipt: Receipt }) {
   const t = useT(strings);
   const [lines, setLines] = useState<EditableLine[]>(() =>
@@ -218,7 +147,7 @@ function Review({ receipt }: { receipt: Receipt }) {
   const canConfirm =
     lines.length > 0 &&
     lines.length <= 100 &&
-    lines.every(valid) &&
+    lines.every(validReceiptLine) &&
     Number.isSafeInteger(total) &&
     total > 0 &&
     !busy;
@@ -342,31 +271,11 @@ function Review({ receipt }: { receipt: Receipt }) {
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
       >
-        <PressableScale
-          accessibilityRole="button"
-          accessibilityLabel={t('photo')}
-          onPress={() => setPhoto(true)}
-          style={[styles.photoStrip, readonly && styles.summaryPhoto]}
-        >
-          {readonly ? (
-            <Icon icon={ReceiptText} color={colors.cameraMuted} />
-          ) : (
-            <Image
-              source={{ uri: receipt.image_url }}
-              style={styles.thumbnail}
-              contentFit="cover"
-            />
-          )}
-          <Text
-            numberOfLines={1}
-            style={[styles.photoLabel, readonly && styles.photoLabelCentre]}
-          >
-            {!readonly && receipt.ocr_line_count != null
-              ? fill(t('photoLines'), { count: receipt.ocr_line_count })
-              : t('photo')}
-          </Text>
-          {readonly ? null : <Icon icon={ZoomIn} color={colors.cameraMuted} />}
-        </PressableScale>
+        <ReceiptPhotoStrip
+          receipt={receipt}
+          readonly={readonly}
+          onOpen={() => setPhoto(true)}
+        />
         {lines.map((line, index) =>
           readonly ? (
             <ReceiptSummaryLine
@@ -379,74 +288,21 @@ function Review({ receipt }: { receipt: Receipt }) {
               onPick={() => setPicker(line.key)}
             />
           ) : (
-            <View
+            <ReceiptLineRow
               key={line.key}
-              testID="receipt-review-line"
-              style={[styles.line, !line.productId && styles.unmatched]}
-            >
-              <View style={styles.fields}>
-                <View style={styles.grow}>
-                  <ProductChip
-                    line={line}
-                    readonly={readonly}
-                    disabled={busy}
-                    onPress={() => setPicker(line.key)}
-                  />
-                </View>
-                <ReceiptLineStatus
-                  productId={line.productId}
-                  price={line.unitPrice}
-                />
-                {!readonly ? (
-                  <PressableScale
-                    accessibilityRole="button"
-                    accessibilityLabel={`${t('drop')} ${line.name}`}
-                    accessibilityState={{ disabled: busy }}
-                    disabled={busy}
-                    hitSlop={10}
-                    onPress={() => {
-                      setLines((current) =>
-                        current.filter((l) => l.key !== line.key),
-                      );
-                      if (editingPrice === line.key) setEditingPrice(null);
-                    }}
-                    style={styles.drop}
-                  >
-                    <Icon icon={Trash2} size={20} color={colors.inkMuted} />
-                  </PressableScale>
-                ) : null}
-              </View>
-              {line.line?.raw_text ? (
-                <Text style={styles.meta}>
-                  {fill(t('source'), { text: line.line.raw_text })}
-                </Text>
-              ) : null}
-              <View style={styles.amounts}>
-                <ReceiptQuantityStepper
-                  name={line.name}
-                  value={line.quantity}
-                  disabled={busy}
-                  onChange={(quantity) => change(line.key, { quantity })}
-                />
-                <Text style={styles.meta}>×</Text>
-                <ReceiptPricePill
-                  name={line.name}
-                  price={line.unitPrice}
-                  disabled={busy}
-                  editing={editingPrice === line.key}
-                  onPress={() => setEditingPrice(line.key)}
-                />
-                <Text
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.7}
-                  accessibilityLabel={`${t('cost')}: ${line.name}`}
-                  style={styles.lineTotal}
-                >
-                  {formatVnd(lineTotal(line))}
-                </Text>
-              </View>
-            </View>
+              line={line}
+              disabled={busy}
+              editingPrice={editingPrice === line.key}
+              onPick={() => setPicker(line.key)}
+              onDrop={() => {
+                setLines((current) =>
+                  current.filter((l) => l.key !== line.key),
+                );
+                if (editingPrice === line.key) setEditingPrice(null);
+              }}
+              onQuantityChange={(quantity) => change(line.key, { quantity })}
+              onEditPrice={() => setEditingPrice(line.key)}
+            />
           ),
         )}
         {!readonly ? (
@@ -500,90 +356,21 @@ function Review({ receipt }: { receipt: Receipt }) {
           </Text>
         ) : null}
       </ScrollView>
-      <View style={styles.footer}>
-        {!readonly && priceLine ? (
-          <ReceiptPriceKeypad
-            key={priceLine.key}
-            name={priceLine.name}
-            price={priceLine.unitPrice}
-            onChange={(unitPrice) => change(priceLine.key, { unitPrice })}
-            onDone={() => setEditingPrice(null)}
-          />
-        ) : (
-          <>
-            <View style={styles.fields}>
-              <Text style={[typography.label, styles.grow]}>
-                {readonly ? t('total') : fill(t('itemTotal'), { count })}
-              </Text>
-              <Text
-                accessibilityLabel={t('total')}
-                accessibilityLiveRegion="polite"
-                style={styles.total}
-              >
-                {formatVnd(total)}
-              </Text>
-            </View>
-            {error ? (
-              <Text accessibilityRole="alert" style={styles.error}>
-                {t(error === 'offline' ? 'offlineError' : 'saveError')}
-              </Text>
-            ) : null}
-            {!readonly ? (
-              <>
-                <View
-                  accessibilityRole="radiogroup"
-                  accessibilityLabel={t('payment')}
-                  style={styles.fields}
-                >
-                  {(['cash_box', 'other'] as const).map((value) => (
-                    <PressableScale
-                      key={value}
-                      accessibilityRole="radio"
-                      accessibilityLabel={t(value)}
-                      accessibilityState={{
-                        checked: paidWith === value,
-                        disabled: busy,
-                      }}
-                      disabled={busy}
-                      onPress={() => setPaidWith(value)}
-                      style={[
-                        styles.toggle,
-                        paidWith === value && styles.toggleOn,
-                      ]}
-                    >
-                      <Icon
-                        icon={value === 'cash_box' ? Banknote : QrCode}
-                        color={paidWith === value ? colors.onInk : colors.ink}
-                      />
-                    </PressableScale>
-                  ))}
-                  <Text style={[styles.meta, styles.grow]}>
-                    {t('expenseHint')}
-                  </Text>
-                </View>
-                <Action
-                  label={t('confirm')}
-                  success
-                  disabled={!canConfirm}
-                  onPress={() => void save()}
-                />
-                <PressableScale
-                  accessibilityRole="button"
-                  accessibilityLabel={t('discard')}
-                  disabled={busy}
-                  onPress={discardDraft}
-                  style={styles.discard}
-                >
-                  <Text style={styles.error}>{t('discard')}</Text>
-                </PressableScale>
-                {busy ? (
-                  <ActivityIndicator accessibilityLabel={t('saving')} />
-                ) : null}
-              </>
-            ) : null}
-          </>
-        )}
-      </View>
+      <ReceiptActionBar
+        readonly={readonly}
+        priceLine={priceLine}
+        count={count}
+        total={total}
+        error={error}
+        busy={busy}
+        canConfirm={canConfirm}
+        paidWith={paidWith}
+        onPriceChange={(lineKey, unitPrice) => change(lineKey, { unitPrice })}
+        onPriceDone={() => setEditingPrice(null)}
+        onPaymentChange={setPaidWith}
+        onSave={() => void save()}
+        onDiscard={discardDraft}
+      />
       {chosenLine ? (
         <ProductPicker
           line={chosenLine.line ?? { candidates: [] }}
@@ -594,59 +381,12 @@ function Review({ receipt }: { receipt: Receipt }) {
           }}
         />
       ) : null}
-      <Modal
+      <ReceiptPhotoModal
+        uri={receipt.image_url}
         visible={photo}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setPhoto(false)}
-      >
-        <View style={styles.photo}>
-          <Image
-            testID="receipt-full-photo"
-            source={{ uri: receipt.image_url }}
-            contentFit="contain"
-            style={styles.fullPhoto}
-          />
-          <CircleButton
-            icon={X}
-            accessibilityLabel={t('closePhoto')}
-            onPress={() => setPhoto(false)}
-          />
-        </View>
-      </Modal>
+        onClose={() => setPhoto(false)}
+      />
     </>
-  );
-}
-
-export function Action({
-  label,
-  onPress,
-  disabled = false,
-  success = false,
-  check = false,
-}: {
-  label: string;
-  onPress: () => void;
-  disabled?: boolean;
-  success?: boolean;
-  check?: boolean;
-}) {
-  return (
-    <PressableScale
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      accessibilityState={{ disabled }}
-      disabled={disabled}
-      onPress={onPress}
-      style={[
-        styles.action,
-        success && styles.success,
-        disabled && styles.disabled,
-      ]}
-    >
-      {success || check ? <Icon icon={Check} color={colors.onInk} /> : null}
-      <Text style={styles.actionText}>{label}</Text>
-    </PressableScale>
   );
 }
 
@@ -664,69 +404,7 @@ const styles = StyleSheet.create({
     gap: space[2],
   },
   grow: { flex: 1, minWidth: 0 },
-  name: {
-    fontFamily: fontFamily.semibold,
-    fontSize: fontSize[17],
-    lineHeight: 22,
-  },
   meta: { ...typography.caption, color: colors.inkMuted },
-  thumbnail: {
-    width: 32,
-    height: 44,
-    borderRadius: space[1],
-    backgroundColor: colors.surfaceSoft,
-  },
-  photoStrip: {
-    minHeight: 64,
-    paddingHorizontal: space[4],
-    borderRadius: radius.md,
-    backgroundColor: camera.viewfinderBg,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: space[3],
-  },
-  summaryPhoto: { minHeight: 96, justifyContent: 'center' },
-  photoLabel: {
-    fontFamily: fontFamily.medium,
-    fontSize: fontSize[15],
-    lineHeight: 20,
-    color: colors.cameraMuted,
-    flex: 1,
-  },
-  photoLabelCentre: { flexGrow: 0, flexShrink: 0, flexBasis: 'auto' },
-  line: {
-    gap: space[2],
-    padding: space[3],
-    borderRadius: radius.md,
-    backgroundColor: colors.surfaceSoft,
-  },
-  unmatched: { backgroundColor: colors.warningSoft },
-  product: {
-    minHeight: 40,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: space[2],
-  },
-  fields: { flexDirection: 'row', alignItems: 'center', gap: space[2] },
-  // Board 19b: stepper, ×, unit price and line total share one row.
-  amounts: { flexDirection: 'row', alignItems: 'center', gap: space[1] },
-  lineTotal: {
-    fontFamily: fontFamily.extrabold,
-    fontSize: fontSize[16],
-    lineHeight: 22,
-    textAlign: 'right',
-    flex: 1,
-    flexShrink: 0,
-    minWidth: 0,
-    fontVariant: ['tabular-nums'],
-  },
-  drop: {
-    width: 36,
-    height: 36,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: radius.full,
-  },
   addLine: {
     minHeight: 56,
     alignSelf: 'flex-start',
@@ -737,51 +415,6 @@ const styles = StyleSheet.create({
     borderRadius: radius.full,
     backgroundColor: colors.surfaceSoft,
   },
-  footer: { padding: space[4], gap: space[3] },
-  total: {
-    fontFamily: fontFamily.extrabold,
-    fontSize: fontSize[28],
-    lineHeight: 32,
-    fontVariant: ['tabular-nums'],
-  },
-  toggle: {
-    minWidth: 72,
-    minHeight: 56,
-    borderRadius: radius.full,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.surfaceSoft,
-  },
-  toggleOn: { backgroundColor: colors.ink },
-  action: {
-    flexDirection: 'row',
-    gap: space[2],
-    minHeight: 64,
-    padding: space[3],
-    borderRadius: radius.full,
-    backgroundColor: colors.ink,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  success: { backgroundColor: colors.success },
-  actionText: { ...typography.label, color: colors.onInk },
-  disabled: { opacity: 0.4 },
   error: { ...typography.caption, color: colors.danger },
   notice: { ...typography.caption, color: colors.warning },
-  discard: {
-    minHeight: 56,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: radius.full,
-  },
-  photo: {
-    flex: 1,
-    padding: space[8],
-    paddingTop: 64,
-    paddingBottom: 64,
-    alignItems: 'center',
-    gap: space[4],
-    backgroundColor: colors.cameraBg,
-  },
-  fullPhoto: { flex: 1, width: '100%' },
 });

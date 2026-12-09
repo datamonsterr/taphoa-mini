@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { ScaledText } from '@/components/ui';
+import { camera, colors, tutorialColors } from '@/theme';
 import { tutorialSteps } from './tutorialSteps';
 
 type Props = {
@@ -82,12 +83,12 @@ export function InteractiveTutorialOverlay({
 const styles = StyleSheet.create({
   anchor: { position: 'absolute', top: 54, left: 16, right: 16, zIndex: 20 },
   card: {
-    backgroundColor: '#fff',
+    backgroundColor: colors.surface,
     borderRadius: 18,
     padding: 16,
     gap: 8,
     elevation: 8,
-    shadowColor: '#000',
+    shadowColor: camera.shadow,
     shadowOpacity: 0.18,
     shadowRadius: 12,
   },
@@ -104,14 +105,19 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   dots: { flexDirection: 'row', gap: 6 },
-  dot: { width: 7, height: 7, borderRadius: 4, backgroundColor: '#cbd5e1' },
-  active: { width: 20, backgroundColor: '#15803d' },
-  action: { color: '#15803d', padding: 8 },
+  dot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: tutorialColors.inactiveDot,
+  },
+  active: { width: 20, backgroundColor: tutorialColors.action },
+  action: { color: tutorialColors.action, padding: 8 },
   sample: {
     alignSelf: 'flex-start',
     paddingVertical: 8,
     paddingHorizontal: 12,
     borderRadius: 16,
-    backgroundColor: '#ecfdf5',
+    backgroundColor: tutorialColors.actionSoft,
   },
 });
