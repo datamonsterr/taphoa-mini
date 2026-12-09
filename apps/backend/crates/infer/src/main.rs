@@ -27,7 +27,7 @@ async fn main() -> anyhow::Result<()> {
     let bind = std::env::var("INFERENCE_BIND").unwrap_or_else(|_| "127.0.0.1:8090".into());
     let limits = taphoa_infer::transport::Limits::from_env()?;
     let provider = Provider::from_env().map_err(anyhow::Error::msg)?;
-    // Legacy families are warmed when configured. Edge sessions open on first use.
+    // Legacy and selected edge families are warmed before the listener binds.
     let models = tokio::task::spawn_blocking(load_and_warm).await??;
     let service = Service::new(models, &token, provider.name())?;
     let listener = tokio::net::TcpListener::bind(&bind).await?;
@@ -182,6 +182,27 @@ fn load_and_warm() -> anyhow::Result<Models> {
             Duration::from_secs(idle),
             ort_threads(std::env::var("EDGE_ORT_THREADS").ok().as_deref())?,
         )?;
+        // Open the selected edge sessions now so "container awake" means "models ready".
+        // They stay in the idle-unloading holders; a failure leaves them lazy.
+        let started = std::time::Instant::now();
+        let warmed = (|| -> anyhow::Result<()> {
+            if segmenter == "edge" {
+                let detector = models.segmenter.as_ref().context("edge detector")?;
+                detector.segment(&photo)?;
+            }
+            if embedder == "edge" {
+                let embedder = models.embedder.as_ref().context("edge embedder")?;
+                embedder.embed(&photo)?;
+            }
+            Ok(())
+        })();
+        match warmed {
+            Ok(()) => tracing::info!(
+                warm_ms = started.elapsed().as_millis() as u64,
+                "edge sessions warmed"
+            ),
+            Err(error) => tracing::warn!(%error, "edge warmup failed; sessions stay lazy"),
+        }
     }
     Ok(models)
 }

@@ -28,7 +28,10 @@ fn starts_with_only_the_edge_card() {
         .env("MODEL_DIR", &fixtures)
         .env("INFERENCE_BIND", port.to_string())
         .env("INFERENCE_TOKEN", token)
-        .stdout(Stdio::null())
+        .env("RUST_LOG", "info")
+        .envs(std::env::var_os("ORT_DYLIB_PATH").map(|path| ("ORT_DYLIB_PATH", path)))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
         .spawn()
         .unwrap(),
     );
@@ -61,4 +64,20 @@ fn starts_with_only_the_edge_card() {
             .any(|w| w == b"fixture-embedder@1")
     );
     assert!(!body.windows(b"dinov2".len()).any(|w| w == b"dinov2"));
+    // Sessions are opened before the listener binds, so the first request pays no load.
+    if std::env::var_os("ORT_DYLIB_PATH").is_some() {
+        use std::io::Read as _;
+        let _ = worker.0.kill();
+        let _ = worker.0.wait();
+        let mut log = String::new();
+        worker
+            .0
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut log)
+            .unwrap();
+        assert!(log.contains("edge sessions warmed"), "{log}");
+        assert!(!log.contains("edge warmup failed"), "{log}");
+    }
 }

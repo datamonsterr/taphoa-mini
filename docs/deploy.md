@@ -206,6 +206,16 @@ container asleep. It validates any bearer token supplied. An authenticated
    traffic and verify warm checkout scans meet the 2.1 s p95 target. Record the
    first scan after idle separately. See [issue #502 performance targets](plans/cv-edge-recognition.md).
 
+**Cold start.** The Worker's container sleeps after 15 min idle. On startup the
+Rust worker opens the selected edge detector and embedder sessions and runs one
+tiny inference each before it binds its listener, so a woken container is
+already warm. `POST /v1/recognition/warm` (sent when the camera opens) now makes
+one authenticated `GET /v2/capabilities` call to the Worker, which wakes the
+container and waits for those sessions. The first scan after idle then pays no
+container wake or model load when the camera was opened a few seconds earlier.
+If the edge warm-up inference fails at startup, the sessions stay lazy and load
+on first use.
+
 **Local fallback.** Railway's [Dockerfile builder](https://docs.railway.com/builds/dockerfiles)
 injects build variables through `ARG`. The backend image adds the card, the
 shared downloader and about 24 MiB of installed Python packages. The first

@@ -27,6 +27,8 @@ impl Drop for CallDeadline {
 const HEALTH_INTERVAL: Duration = Duration::from_secs(15);
 const DETECTOR_IDENTITY_TTL: Duration = Duration::from_secs(600);
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
+/// Cold start: container wake plus model load.
+const WAKE_TIMEOUT: Duration = Duration::from_secs(20);
 const FINETUNE_RETRY_DELAY: Duration = Duration::from_secs(15);
 #[derive(Debug)]
 enum Circuit {
@@ -372,6 +374,18 @@ impl RemoteModels {
         });
         Self::log_call(operation, started, &result);
         result
+    }
+    /// Authenticated no-op request that reaches the Rust worker, waking a sleeping container.
+    pub async fn wake(&self) -> Result<(), RemoteError> {
+        tokio::time::timeout(WAKE_TIMEOUT, self.v2_capabilities())
+            .await
+            .unwrap_or_else(|_| {
+                Err(RemoteError {
+                    status: 504,
+                    message: "inference worker timed out".into(),
+                })
+            })
+            .map(drop)
     }
     pub async fn v2_capabilities(&self) -> Result<CapabilitiesResponse, RemoteError> {
         let result: CapabilitiesResponse = self.request_v2("capabilities", None::<&()>).await?;
@@ -1552,6 +1566,7 @@ mod tests {
         encodes: Arc<AtomicUsize>,
         decodes: Arc<AtomicUsize>,
         health_calls: Arc<AtomicUsize>,
+        capability_calls: Arc<AtomicUsize>,
         health_hangs: Arc<std::sync::atomic::AtomicBool>,
         peers: Arc<Mutex<std::collections::HashSet<std::net::SocketAddr>>>,
     }
@@ -1585,6 +1600,19 @@ mod tests {
                 loaded: vec!["sam".into(), "dinov2".into(), "ocr".into()],
                 version: "test".into(),
             }),
+        )
+            .into_response()
+    }
+    async fn fake_capabilities(State(state): State<Fake>) -> axum::response::Response {
+        state.capability_calls.fetch_add(1, Ordering::SeqCst);
+        (
+            [(header::CONTENT_TYPE, CONTENT_TYPE_V2)],
+            wire::encode(&CapabilitiesResponse {
+                version: VERSION_V2.into(),
+                provider: "cpu".into(),
+                models: vec![],
+            })
+            .unwrap(),
         )
             .into_response()
     }
@@ -1638,6 +1666,7 @@ mod tests {
             encodes: Arc::new(AtomicUsize::new(0)),
             decodes: Arc::new(AtomicUsize::new(0)),
             health_calls: Arc::new(AtomicUsize::new(0)),
+            capability_calls: Arc::new(AtomicUsize::new(0)),
             health_hangs: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             peers: Arc::new(Mutex::new(std::collections::HashSet::new())),
         };
@@ -1646,6 +1675,7 @@ mod tests {
             .route("/v1/encode", post(fake_encode))
             .route("/v1/decode-points", post(fake_decode))
             .route("/healthz", get(fake_health))
+            .route("/v2/capabilities", get(fake_capabilities))
             .with_state(fake.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -1958,6 +1988,8 @@ mod tests {
         );
         assert_eq!(loads.load(Ordering::SeqCst), 0);
         assert_eq!(fake.health_calls.load(Ordering::SeqCst), 0);
+        // Warm must reach the worker once so a sleeping container wakes and loads models.
+        assert_eq!(fake.capability_calls.load(Ordering::SeqCst), 1);
         fake.status.store(503, Ordering::SeqCst);
         let remote = state.remote_models.as_ref().unwrap();
         let generation = remote.circuit.lock().unwrap().generation();
