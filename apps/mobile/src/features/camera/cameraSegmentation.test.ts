@@ -8,6 +8,7 @@ import {
   cameraDetectionAt,
   cameraScanImageSize,
   cameraSegmentationGeometry,
+  cameraSegmentPresentation,
   requestCameraSegmentation,
 } from './cameraSegmentation';
 
@@ -49,6 +50,47 @@ test('assigns distinct per-scan colors to colliding product hashes', () => {
 
 const image = { id: 'scan-image', width: 1200, height: 800 };
 const view = { width: 300, height: 400 };
+
+test('links detections and cart rows without renumbering for pending-first display', () => {
+  const scan = {
+    detections: (['matched', 'ambiguous', 'unknown', 'matched'] as const).map(
+      (match, index): Detection => ({
+        id: `detection-${index}`,
+        bbox: [0, 0, 1, 1],
+        score: 1,
+        match,
+        candidates: [],
+      }),
+    ),
+  };
+  const cart = [{ detectionId: 'detection-2' }, { detectionId: 'detection-0' }];
+  const pending = [{ id: 'detection-3' }, { id: 'point-prompt' }];
+  const presentation = cameraSegmentPresentation(scan, cart, pending);
+  const colors = colorsForDetections(scan.detections);
+
+  expect(scan.detections.map(({ id }) => presentation.get(id))).toEqual([
+    { color: colors[0], index: 1, uncertain: false },
+    { color: colors[1], index: 2, uncertain: true },
+    { color: colors[2], index: 3, uncertain: true },
+    { color: colors[3], index: 4, uncertain: true },
+  ]);
+  expect(presentation.get('point-prompt')).toEqual({
+    color: expect.any(String),
+    index: 5,
+    uncertain: true,
+  });
+  expect(colors).not.toContain(presentation.get('point-prompt')?.color);
+  expect(
+    cameraSegmentPresentation(
+      scan,
+      [...cart, { detectionId: 'point-prompt' }],
+      [],
+    ).get('point-prompt'),
+  ).toEqual({
+    ...presentation.get('point-prompt'),
+    uncertain: false,
+  });
+});
 
 test('projects cover bounds and inverts a tap through the centered crop', () => {
   const geometry = cameraSegmentationGeometry(image, view, 'cover')!;

@@ -23,6 +23,8 @@ type CameraScene = Pick<
   | 'latest'
   | 'highlightedId'
   | 'missed'
+  | 'missedProduct'
+  | 'presentation'
   | 'getDetectionProduct'
   | 'onCameraTap'
   | 'dismissDetection'
@@ -68,6 +70,8 @@ export function LiveCameraFinder({
     latest,
     highlightedId,
     missed,
+    missedProduct,
+    presentation,
     getDetectionProduct,
     onCameraTap,
     dismissDetection,
@@ -143,15 +147,19 @@ export function LiveCameraFinder({
             viewSize={viewSize}
             topInset={topInset}
             selectedDetectionId={highlightedId}
+            presentation={presentation}
             segmentation={missed?.segmentation ?? undefined}
+            segmentationDetectionId={missed?.id}
             segmentationSelected={!!missed && highlightedId === missed.id}
-            segmentationLabel={missed && getDetectionProduct(missed.id)?.name}
+            segmentationLabel={missedProduct?.name}
+            segmentationPrice={missedProduct?.price}
             disabled={stillScanning || searching}
             getLabel={(detection) =>
               getDetectionProduct(detection.id)?.name ??
               detection.candidates[0]?.name ??
               unnamed
             }
+            getPrice={(detection) => getDetectionProduct(detection.id)?.price}
             onTap={onCameraTap}
             onDoubleTap={dismissDetection}
             onDismiss={dismissDetection}

@@ -92,7 +92,7 @@
     "web": "expo start --web",
     "lint": "expo lint",
     "typecheck": "tsc --noEmit",
-    "test": "jest && pnpm test:scripts",
+    "test": "pnpm test:scripts && jest",
     "test:dod": "jest --runInBand src/features/__tests__/apkRedesignDoD.test.tsx src/features/camera/QuickEnroll.test.tsx src/features/product/ProductScreen.test.tsx src/features/camera/LiveCameraScreen.test.tsx src/features/camera/CameraSegmentationOverlay.test.tsx src/features/camera/SegmentedCartList.test.tsx src/components/ui/Sheet.test.tsx src/features/tutorial/InteractiveTutorialOverlay.test.tsx src/stores/settings.test.ts src/features/account/AccountScreen.test.tsx",
     "test:e2e": "maestro test .maestro",
     "build": "expo export --platform android --output-dir dist",

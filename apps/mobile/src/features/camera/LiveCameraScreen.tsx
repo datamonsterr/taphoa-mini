@@ -129,7 +129,6 @@ export function LiveCameraScreen({
     undo,
     runUndo,
     emitFeedback,
-    replaceProduct,
     confirmDetection,
   } = scene;
   const {
@@ -388,11 +387,14 @@ export function LiveCameraScreen({
           list={{
             items: scene.lines,
             pending,
+            presentation: scene.presentation,
+            detectionIdsByRow: scene.detectionIdsByRow,
+            swapRequest: scene.swapRequest,
             onConfirm: confirmDetection,
             onRequestProduct: requestProduct,
             highlightedId: scene.highlightedRow,
             onHighlight: scene.highlightRow,
-            onSwap: replaceProduct,
+            onSwap: scene.swapFromChip,
             onRequestSwap: requestSwap,
             onSetQty: (item, qty) => {
               setQuantity(item, qty);

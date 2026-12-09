@@ -1,4 +1,9 @@
-import { fireEvent, render, screen } from '@testing-library/react-native';
+import {
+  fireEvent,
+  render,
+  screen,
+  within,
+} from '@testing-library/react-native';
 import { Platform, processColor } from 'react-native';
 
 import {
@@ -6,7 +11,7 @@ import {
   type CameraSegmentationOverlayProps,
 } from './CameraSegmentationOverlay';
 import type { CameraPointSegmentation } from './cameraSegmentation';
-import { colorForDetection } from './cameraSegmentation';
+import { colorForDetection, colorsForDetections } from './cameraSegmentation';
 
 const viewSize = { width: 300, height: 400 };
 const imageSize = { width: 1200, height: 800 };
@@ -71,7 +76,7 @@ test('highlights and labels a detection, using captured dimensions for older sca
   expect(screen.getByTestId('camera-segmentation-highlight')).toHaveStyle({
     borderWidth: 2,
   });
-  expect(screen.getByText('Orange juice')).toBeVisible();
+  expect(screen.getByText('1 · Orange juice · 12.000đ')).toBeVisible();
   const detection = screen.getByTestId('camera-segmentation-juice');
   expect(detection).toHaveStyle({ left: 25, top: 60, width: 100, height: 160 });
 
@@ -85,11 +90,64 @@ test('highlights and labels a detection, using captured dimensions for older sca
   });
 
   await fireEvent.press(
-    screen.getByRole('button', { name: 'Orange juice', selected: true }),
+    screen.getByRole('button', {
+      name: '1 · Orange juice · 12.000đ',
+      selected: true,
+    }),
   );
   expect(onTap).toHaveBeenLastCalledWith(
     expect.objectContaining({ detection: scan.detections[0] }),
   );
+});
+
+test('shows colored labels, fills and outlines for selected and unselected segments', async () => {
+  const juice = scan.detections[0]!;
+  const tea = {
+    ...juice,
+    id: 'tea',
+    bbox: [600, 140, 150, 240],
+    match: 'ambiguous' as const,
+    candidates: [
+      { name: 'Trà', product_id: 'tea', similarity: 0.8, price: 15000 },
+    ],
+  };
+  const detections = [juice, tea];
+  const [juiceColor, teaColor] = colorsForDetections(detections);
+  await render(
+    overlay({ scan: { ...scan, detections }, selectedDetectionId: 'juice' }),
+  );
+
+  const solidName = '1 · Orange juice · 12.000đ';
+  const dashedName = '? 2 · Trà · 15.000đ';
+  const solid = screen.getByRole('button', { name: solidName, selected: true });
+  const dashed = screen.getByRole('button', {
+    name: dashedName,
+    selected: false,
+  });
+  expect(within(solid).getByText(solidName)).toHaveStyle({
+    backgroundColor: juiceColor,
+  });
+  expect(within(dashed).getByText(dashedName)).toHaveStyle({
+    backgroundColor: teaColor,
+  });
+  expect(screen.getByTestId('camera-segmentation-highlight')).toHaveStyle({
+    borderColor: juiceColor,
+    borderWidth: 2,
+    borderStyle: 'solid',
+  });
+  expect(
+    within(dashed).getByTestId('camera-segmentation-outline-tea'),
+  ).toHaveStyle({
+    borderColor: teaColor,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+  });
+  expect(screen.getByTestId('camera-segmentation-mask-juice')).toHaveStyle({
+    backgroundColor: juiceColor,
+  });
+  expect(screen.getByTestId('camera-segmentation-mask-tea')).toHaveStyle({
+    backgroundColor: teaColor,
+  });
 });
 
 test('renders each detection mask with its deterministic tint and reduced opacity', async () => {
@@ -285,5 +343,7 @@ test('clamps the dismiss button and highlighted label below topInset for top-edg
   expect(screen.getByTestId('camera-segmentation-dismiss-juice')).toHaveStyle({
     top: 24,
   });
-  expect(screen.getByText('Orange juice')).toHaveStyle({ top: 24 });
+  expect(screen.getByText('1 · Orange juice · 12.000đ')).toHaveStyle({
+    top: 24,
+  });
 });

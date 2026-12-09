@@ -1,4 +1,10 @@
-import { act, fireEvent, screen, waitFor } from '@testing-library/react-native';
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react-native';
 import { State } from 'react-native-gesture-handler';
 import {
   fireGestureHandler,
@@ -14,6 +20,8 @@ import { useCartStore } from '@/stores/cart';
 import { createMockFetch, PRODUCT_IDS, resetMockDb } from '@/test/mock';
 import { createTestQueryClient, renderWithProviders } from '@/test/render';
 import { speechMock } from '@/test/speech';
+import { PayScreen } from '@/features/pay/PayScreen';
+import { buildVietQr } from '@/features/pay/vietqr';
 
 import { CameraScreen } from './CameraScreen';
 import type { ObjectDetectionProps } from './NativeLivePreview';
@@ -177,7 +185,7 @@ test('captures and freezes one still, opens the cart, and pays directly', async 
       }),
   );
   const onFeedbackEdit = jest.fn();
-  await renderCamera({ onFeedbackEdit });
+  const camera = await renderCamera({ onFeedbackEdit });
 
   expect(screen.getByTestId('live-camera-preview')).toBeOnTheScreen();
   expect(mockPreview).toHaveBeenLastCalledWith(
@@ -234,10 +242,107 @@ test('captures and freezes one still, opens the cart, and pays directly', async 
     price: 15000,
   });
 
-  await fireEvent.press(
-    screen.getByRole('button', { name: 'Thanh toán, 2 món, 30.000đ' }),
+  const pay = screen.getByRole('button', {
+    name: 'Thanh toán, 2 món, 30.000đ',
+  });
+  expect(within(pay).getByText('Thanh toán · 30.000đ')).toBeVisible();
+  await fireEvent.press(pay);
+  expect(mockPush.mock.calls).toEqual([['/pay']]);
+
+  await camera.unmount();
+  await renderWithProviders(<PayScreen />);
+  expect(
+    screen.getByRole('radio', { name: 'Chuyển khoản', checked: true }),
+  ).toBeVisible();
+  const qr = await screen.findByRole('image', { name: 'Mã VietQR 30.000đ' });
+  const payload: string =
+    within(qr).getByTestId('qr-code').props.accessibilityLabel;
+  expect(payload).toContain('540530000');
+  expect(payload).toBe(
+    buildVietQr({
+      bankBin: '970436',
+      accountNumber: '0123456789',
+      amount: 30000,
+      memo: payload.match(/0809(TH [0-9A-Z]{6})/)?.[1],
+    }),
   );
-  expect(mockPush).toHaveBeenCalledWith('/pay');
+});
+
+test('pressing a segment opens its five swap choices and undo restores the original item', async () => {
+  const detection = scanResult.detections[0]!;
+  const choices = Array.from({ length: 6 }, (_, index) => ({
+    product_id: `alternative-${index}`,
+    name: `Trà ${index + 1}`,
+    price: 15000 + index * 1000,
+    similarity: 0.8,
+    thumbnail_url: `https://example.test/tea-${index}.jpg`,
+  }));
+  jest.spyOn(images, 'createScan').mockResolvedValue({
+    ...scanResult,
+    detections: [
+      { ...detection, candidates: [detection.candidates[0]!, ...choices] },
+      {
+        ...detection,
+        id: 'another-item',
+        bbox: [500, 110, 250, 300],
+        candidates: [choices[0]!],
+      },
+    ],
+  });
+  await renderCamera();
+  await fireEvent(screen.getByTestId('live-camera-finder'), 'layout', {
+    nativeEvent: { layout: { width: 360, height: 480 } },
+  });
+  await shoot();
+  const segment = await screen.findByRole('button', {
+    name: '1 · Coca bàn · 12.000đ',
+  });
+  expect(screen.queryByRole('button', { name: /^Đổi sang Trà/ })).toBeNull();
+
+  await fireEvent.press(segment);
+  expect(
+    screen.getByRole('button', { name: 'Chọn Coca bàn', selected: true }),
+  ).toBeVisible();
+  expect(screen.getAllByRole('button', { name: /^Đổi sang Trà/ })).toHaveLength(
+    5,
+  );
+  const chip = screen.getByRole('button', { name: 'Đổi sang Trà 1, 15.000đ' });
+  expect(within(chip).getByText('Trà 1')).toBeVisible();
+  expect(within(chip).getByText('15.000đ')).toBeVisible();
+  expect(within(chip).getByTestId('line-photo').props.source).toEqual([
+    expect.objectContaining({ uri: choices[0]!.thumbnail_url }),
+  ]);
+
+  await fireEvent.press(chip);
+  expect(
+    screen.getByRole('button', { name: '1 · Trà 1 · 15.000đ' }),
+  ).toBeVisible();
+  const mergedRow = screen.getByRole('button', {
+    name: 'Chọn Trà 1',
+    selected: true,
+  });
+  expect(mergedRow).toHaveProp('accessibilityHint', 'Vùng ảnh số 1, 2');
+  expect(useCartStore.getState().lines[0]).toMatchObject({
+    productId: choices[0]!.product_id,
+    qty: 2,
+  });
+  await fireEvent.press(screen.getByRole('button', { name: 'Hoàn tác' }));
+  expect(
+    screen.getByRole('button', { name: '1 · Coca bàn · 12.000đ' }),
+  ).toBeVisible();
+  expect(useCartStore.getState().lines).toEqual([
+    expect.objectContaining({
+      productId: 'cola',
+      name: 'Coca bàn',
+      qty: 1,
+      price: 12000,
+    }),
+    expect.objectContaining({
+      productId: choices[0]!.product_id,
+      detectionId: 'another-item',
+      qty: 1,
+    }),
+  ]);
 });
 
 test('Retake returns to preview and ignores an in-flight scan', async () => {
@@ -422,7 +527,7 @@ test('highlights the list from the camera and the camera from the list, then add
   setApiTransport(async (input, init) => {
     const request = new Request(input, init);
     const { pathname } = new URL(request.url);
-    if (pathname === '/v1/segment/points') {
+    if (pathname === '/v1/segment/points' && request.method === 'POST') {
       segment(await request.json());
       return Response.json({
         bbox: [820, 700, 180, 200],
@@ -472,6 +577,15 @@ test('highlights the list from the camera and the camera from the list, then add
     image_id: 'image-live',
     points: [{ x: 900, y: 750, label: 1 }],
   });
+  const pendingRow = screen.getByRole('button', {
+    name: 'Chọn ảnh Sản phẩm, cần kiểm tra',
+    selected: true,
+  });
+  expect(within(pendingRow).getByText('3')).toBeVisible();
+  expect(within(pendingRow).getByText('Kiểm tra')).toBeVisible();
+  expect(
+    screen.getByRole('button', { name: '? 3 · Sản phẩm · Chưa có giá' }),
+  ).toBeVisible();
   await fireEvent.press(screen.getByRole('button', { name: 'Chọn sản phẩm' }));
   await fireEvent.press(
     await screen.findByTestId(`voice-search-${PRODUCT_IDS.pepsi}`),
