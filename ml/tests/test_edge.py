@@ -50,7 +50,7 @@ def test_models_json_follows_backend_contract():
 
 def test_parity_fixture_matches_card():
     card = json.loads((EDGE / "models.json").read_text())
-    fixture = json.loads((EDGE / "fixtures" / "parity.json").read_text())
+    fixture = json.loads((EDGE / "fixtures" / "edge-v1-reference.json").read_text())
     assert fixture["embedder"]["sha256"] == card["embedder"]["sha256"]
     assert fixture["min_cosine"] >= 0.999
     assert {case["source"] for case in fixture["cases"]} == {"synthetic", "gallery_v2"}

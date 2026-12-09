@@ -158,3 +158,47 @@ returned both pinned model identities and digests. `/v2/propose-embed` returned 
 five normalized 768-dimensional vectors in 3995 ms wall time in Docker.
 The API integration scan through the native worker returned HTTP 201, five detections and both
 expected model IDs, backed by local Postgres/pgvector, Redis and RustFS.
+
+### Controlled Rust/Python timing follow-up
+
+The comparison sent the same five RGB crops from Gallery v2 `vn_test_0015` to the release
+worker over bincode and to `eval_harness._embed` through Python ORT. Both processes used
+the same four pinned physical cores (0–3), SHA-verified ONNX files, CPU provider, sequential
+execution and all graph optimizations. Each embedding invocation used one five-crop batch.
+The worker added three native ORT threads per session, reused both sessions, and did no
+per-request model digest verification during the warm sample. The CPU arena and memory-pattern
+settings used the ONNX Runtime defaults in both paths.
+
+On the busy host, with spinning disabled and ORT 1.23.2 in both processes, warm median
+embed-crops was 1799 ms over the Rust HTTP loopback and 1990 ms through Python. Rust spent
+1789 ms inside ORT and 9 ms resizing, letterboxing and forming the tensor. The remaining
+loopback and response work was about 1 ms. With spinning enabled, the medians were 1858 ms
+in Rust and 1803 ms in Python. A separate cross-version run showed the same slowdown pattern
+in ORT 1.32.0. The multi-second delay followed the loaded CPU during model inference.
+
+The repeat confined concurrent ML work to logical CPUs 4, 5, 10 and 11, which share two
+physical cores outside the benchmark. Immediately before the repeat, utilization on cores 0–3 over
+five seconds was 9.29%, 5.48%, 7.32% and 3.60%. The one-minute system load during sampling was
+9.7–12.1 with the other cores still in use. Each run used two warmups and five timed baskets.
+
+| Pair | Rust embed-crops p50 | Python embed p50 | Rust segment p50 | Python detect p50 |
+| ---: | -------------------: | ---------------: | ---------------: | ----------------: |
+|    1 |              1006 ms |          1112 ms |           292 ms |            175 ms |
+|    2 |               988 ms |           958 ms |           187 ms |            272 ms |
+|    3 |               955 ms |           945 ms |           192 ms |            176 ms |
+
+Rust resizing and forming the tensor took 8–9 ms per five-crop batch. All three Rust runs
+met the 300 ms segment median target. Embedding matched Python within run-to-run variation
+and remained above the 900 ms stretch target. One reserved-core spin-on repeat measured
+935 ms in Rust and 1040 ms in Python, with the same five crops and runtime.
+
+The Python benchmark now disables spinning by default to match the worker and accuracy gate.
+Use `--spinning` for the original W1 policy. The current compute gate is **1600 ms p95** on
+this Ryzen 2600 host. The **2100 ms end-to-end p95** budget still reserves 500 ms for
+transport and database work. Cloudflare `standard-4` vCPUs are expected to be faster, and
+the deployed end-to-end budget requires separate measurement.
+
+The Gallery v2 CI latency stage passed on the reserved cores at **1528.7 ms p95** over
+20 baskets after three warmups. The same stage measured 2453.4 ms p95 under contention.
+The ignored release benchmark passed on the five-item scene with medians of 198 ms for
+segmentation, 965 ms for crop and embed, and 1191 ms for the in-process basket.

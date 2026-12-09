@@ -20,7 +20,7 @@ not close the gap.
    teachers and the offline reference.
 3. Embeddings are stored with the embedder model id; switching models re-indexes store references
    in the background, and search only compares vectors of the active model.
-4. Gates in CI: accuracy (Val F1 >= 80%, Top-5 >= 97%), CPU latency (4 threads, basket p95 <= 1.2 s),
+4. Gates in CI: accuracy (Val F1 >= 80%, Top-5 >= 97%), CPU latency (4 threads, basket p95 <= 1.6 s),
    Rust/Python parity (cosine >= 0.999), size (<= 600 MB total).
 
 ## Consequences

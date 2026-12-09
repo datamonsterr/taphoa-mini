@@ -3,7 +3,8 @@
 One basket = one detector pass on a letterboxed scene + one batched embedder call on 5 crops,
 including the same Python preprocessing as ``eval_harness.py``. ONNX Runtime CPU only.
 The process pins itself to ``--cpus`` (``sched_setaffinity``, same effect as ``taskset -c``)
-and uses ``intra_op_num_threads=--threads``. Run one pair per process so peak RSS is per pair.
+and uses ``intra_op_num_threads=--threads``. Spinning is off like the Rust worker and CI gate.
+Use ``--spinning`` to reproduce the original W1 bench policy. Run one pair per process so peak RSS is per pair.
 
     PY=~/.cache/taphoa-ml/venv-gpu-cu126/bin/python
     $PY ml/autoresearch/edge_bench.py --detector det.onnx --detector-size 640 \
@@ -28,7 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from eval_harness import DEFAULT_CONFIG, _crop, _detect, _embed, sha256_file
 
 
-def _session(path: Path, threads: int):
+def _session(path: Path, threads: int, *, spinning: bool):
     import onnxruntime as ort
 
     options = ort.SessionOptions()
@@ -36,6 +37,8 @@ def _session(path: Path, threads: int):
     options.inter_op_num_threads = 1
     options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
     options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    for pool in ("intra_op", "inter_op"):
+        options.add_session_config_entry(f"session.{pool}.allow_spinning", "1" if spinning else "0")
     return ort.InferenceSession(str(path), sess_options=options, providers=["CPUExecutionProvider"])
 
 
@@ -55,8 +58,8 @@ def bench(args: argparse.Namespace) -> dict:
     os.sched_setaffinity(0, cpus)
     rss_before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     t0 = time.perf_counter()
-    detector = _session(args.detector, args.threads)
-    embedder = _session(args.embedder, args.threads)
+    detector = _session(args.detector, args.threads, spinning=args.spinning)
+    embedder = _session(args.embedder, args.threads, spinning=args.spinning)
     load_ms = (time.perf_counter() - t0) * 1000
 
     cfg = dict(DEFAULT_CONFIG)
@@ -84,7 +87,9 @@ def bench(args: argparse.Namespace) -> dict:
 
     for _ in range(args.warmup):
         basket()
+    load_before = os.getloadavg()[0]
     total, det, emb = zip(*(basket() for _ in range(args.runs)), strict=True)
+    load_after = os.getloadavg()[0]
     det_mb = args.detector.stat().st_size / 2**20
     emb_mb = args.embedder.stat().st_size / 2**20
     return {
@@ -92,13 +97,18 @@ def bench(args: argparse.Namespace) -> dict:
         "detector_sha256": sha256_file(args.detector), "embedder_sha256": sha256_file(args.embedder),
         "detector_size_px": args.detector_size, "embedder_size_px": args.embedder_size,
         "crops": args.crops, "runs": args.runs, "warmup": args.warmup,
-        "threads": args.threads, "cpus": cpus,
+        "threads": args.threads, "cpus": cpus, "spinning": args.spinning,
         "basket": _stats(list(total)), "detector_pass": _stats(list(det)), "embed_5crop": _stats(list(emb)),
         "session_load_ms": round(load_ms, 1),
         "files_mb": {"detector": round(det_mb, 1), "embedder": round(emb_mb, 1), "total": round(det_mb + emb_mb, 1)},
         "peak_rss_mb": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1),
         "rss_before_load_mb": round(rss_before / 1024, 1),
-        "host": {"cpu": platform.processor() or platform.machine(), "loadavg_1m": os.getloadavg()[0]},
+        "host": {
+            "cpu": platform.processor() or platform.machine(),
+            "loadavg_1m": load_after,
+            "loadavg_1m_before": load_before,
+            "loadavg_1m_after": load_after,
+        },
     }
 
 
@@ -115,6 +125,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--image", type=Path, help="scene image (default: 1280x960 noise)")
     parser.add_argument("--crops", type=int, default=5)
     parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument("--spinning", action="store_true", help="enable ORT thread spinning as in the W1 benchmark")
     parser.add_argument("--cpus", default="0,1,2,3", help="CPU ids to pin to (distinct physical cores)")
     parser.add_argument("--warmup", type=int, default=5)
     parser.add_argument("--runs", type=int, default=30)

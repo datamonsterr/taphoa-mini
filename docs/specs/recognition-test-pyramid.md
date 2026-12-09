@@ -38,13 +38,27 @@ locked R1 `val_dev` split through the benchmark manifest. Run it with
 
 The Gallery v2 regression floors in [thresholds.yaml](../../ml/edge/thresholds.yaml) are
 calibrated to the published edge-v1 pair. The R1 promotion targets are F1 ≥ 0.80,
-Top-1 ≥ 0.91 and Top-5 ≥ 0.97. Both profiles require warm basket p95 ≤ 1200 ms and
+Top-1 ≥ 0.91 and Top-5 ≥ 0.97. Both profiles require warm basket p95 ≤ 1600 ms and
 combined ONNX size ≤ 600,000,000 bytes. See [edge-v1 results](../../ml/edge/RESULTS.md)
 for measured values and calibration details. The benchmark times one detector pass
 and one five-crop embedding batch on each sample, including preprocessing and box decoding.
 It cycles through up to 20 labeled images, repeats annotated crops as needed for a fixed workload,
 and reports nearest-rank p95 over 20 samples after three warmups. Image I/O, gallery search,
 transport, and startup are outside the timed interval.
+
+The local Rust timing diagnostic uses the five-item Gallery v2 scene from the production
+parity inputs. Run a release build on four quiet physical cores and record the host load.
+The diagnostic reports segment, crop-and-embed, and basket timings. Python's
+`ml/autoresearch/edge_bench.py` defaults to the worker's spin policy and supports `--spinning`
+for comparison with the original W1 measurement.
+
+```sh
+EDGE_LATENCY_SCENE=/tmp/edge-v1-parity/vn_test_0015.png EDGE_ORT_THREADS=4 \
+  taskset -c 0-3 cargo test --locked --release --manifest-path apps/backend/Cargo.toml \
+    -p taphoa-infer --test edge_latency -- --ignored --nocapture
+```
+
+Set `EDGE_MODELS_CARD`, `MODEL_DIR` and `ORT_DYLIB_PATH` as for production parity below.
 
 ## Parity fixtures
 

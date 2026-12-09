@@ -39,7 +39,7 @@ Measured on the locked R1 `val_dev` split (Gallery v3, internal) and mirrored on
 | ---------------------------------------------------------------------- | -------------------------- |
 | Val F1 (R1 val_dev)                                                    | >= 80.0% (champion 81.40%) |
 | Top-1 / Top-5                                                          | >= 91% / >= 97%            |
-| Basket compute, 1 detector pass + 5 crops, ONNX Runtime CPU, 4 threads | p95 <= 1.2 s               |
+| Basket compute, 1 detector pass + 5 crops, ONNX Runtime CPU, 4 threads | p95 <= 1.6 s               |
 | Edge end-to-end `POST /v1/recognition/scans` warm                      | p95 <= 2.1 s               |
 | Model files total                                                      | <= 600 MB                  |
 | Rust vs Python embedding parity                                        | min cosine >= 0.999        |

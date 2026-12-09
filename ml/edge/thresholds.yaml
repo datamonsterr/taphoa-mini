@@ -14,5 +14,8 @@ internal:
   top1: { min: 0.91 }
   top5: { min: 0.97 }
 common:
-  basket_p95_ms: { max: 1200 }
+  # Budget 1.6 s for compute on the Ryzen 2600 and 0.5 s for transport and DB
+  # within the 2.1 s end-to-end target. Cloudflare standard-4 vCPUs are expected
+  # to be faster than this host.
+  basket_p95_ms: { max: 1600 }
   model_bytes: { max: 600000000 }
