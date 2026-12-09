@@ -36,6 +36,7 @@ type Args = {
   cameraReady: boolean;
   focused: boolean;
   videoAvailable?: boolean;
+  onVideoStart?: () => void;
   /** All angles are taken (their cut-outs may still be on the way): open the sheet. */
   onCaptured: () => void;
 };
@@ -123,6 +124,7 @@ export function useOneTripCapture({
   cameraReady,
   focused,
   videoAvailable,
+  onVideoStart,
   onCaptured,
 }: Args) {
   const dispatch = useQuickEnrollStore((s) => s.dispatch);
@@ -255,6 +257,7 @@ export function useOneTripCapture({
       }
     }
 
+    if (videoAvailable) onVideoStart?.();
     const keyframes = videoAvailable ? await startVideo() : null;
     if (signal.aborted) {
       keyframes?.forEach(({ photo }) => discardProbePhoto(photo.uri));
@@ -319,6 +322,7 @@ export function useOneTripCapture({
     dispatch,
     startVideo,
     videoAvailable,
+    onVideoStart,
   ]);
 
   const frameCount = video?.state.keyframes.length ?? stillCount;

@@ -7,6 +7,8 @@ import { Platform } from 'react-native';
  */
 export async function toLocalPhoto(url: string): Promise<string> {
   if (Platform.OS === 'web' || !/^https?:/.test(url)) return url;
-  const file = await File.downloadFileAsync(url, new Directory(Paths.cache));
+  const file = await File.downloadFileAsync(url, new Directory(Paths.cache), {
+    idempotent: true,
+  });
   return file.uri;
 }

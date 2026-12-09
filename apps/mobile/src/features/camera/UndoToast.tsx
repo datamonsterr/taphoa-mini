@@ -1,11 +1,15 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { colors, radius, space, typography } from '@/theme';
+import { useT } from '@/lib/i18n';
+
+import { strings } from './strings';
 
 type Props = { message: string; onUndo: () => void };
 
-/** One-tap undo for a removal; the caller decides how long it stays. */
+/** One-tap undo for a cart edit; the caller decides how long it stays. */
 export function UndoToast({ message, onUndo }: Props) {
+  const t = useT(strings);
   return (
     <View
       testID="undo-toast"
@@ -17,11 +21,11 @@ export function UndoToast({ message, onUndo }: Props) {
       </Text>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel="Hoàn tác"
+        accessibilityLabel={t('undo')}
         onPress={onUndo}
         style={styles.action}
       >
-        <Text style={styles.actionLabel}>Hoàn tác</Text>
+        <Text style={styles.actionLabel}>{t('undo')}</Text>
       </Pressable>
     </View>
   );

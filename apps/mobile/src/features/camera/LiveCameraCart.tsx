@@ -2,6 +2,7 @@ import type { ComponentProps } from 'react';
 import { Pressable, Text, View } from 'react-native';
 
 import { SheetDismissHandle } from '@/components/ui/Sheet';
+import { fill, useT } from '@/lib/i18n';
 import type { CartLine } from '@/stores/cart';
 
 import { CatalogSearch } from '../voice/CatalogSearch';
@@ -11,6 +12,7 @@ import {
   SegmentedCartList,
   type PendingCartDetection,
 } from './SegmentedCartList';
+import { strings } from './strings';
 
 export type Search = {
   query: string;
@@ -47,6 +49,7 @@ export function LiveCameraCart({
   total: string;
   pay: () => void;
 }) {
+  const t = useT(strings);
   return (
     <View
       testID={search ? undefined : 'live-camera-cart'}
@@ -108,11 +111,16 @@ export function LiveCameraCart({
           {count > 0 ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`Thanh toán, ${count} món, ${total}`}
+              accessibilityLabel={fill(t('livePayAccessibility'), {
+                count,
+                total,
+              })}
               onPress={pay}
               style={styles.livePay}
             >
-              <Text style={styles.livePayTitle}>Thanh toán · {total}</Text>
+              <Text style={styles.livePayTitle}>
+                {fill(t('livePay'), { total })}
+              </Text>
             </Pressable>
           ) : null}
         </>

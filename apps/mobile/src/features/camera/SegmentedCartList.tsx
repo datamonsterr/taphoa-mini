@@ -22,16 +22,22 @@ import {
   useNativeGesture,
 } from 'react-native-gesture-handler';
 
-import { Plus, RefreshCw, Trash2, X } from '@/components/icons';
+import { RefreshCw, Trash2, X } from '@/components/icons';
 import { Icon } from '@/components/ui/Icon';
 import { formatVnd } from '@/lib/format';
+import { fill, useT } from '@/lib/i18n';
 import { cartLineKey, type CartLine } from '@/stores/cart';
 import { colors, radius, space, typography } from '@/theme';
 
 import { LineThumb } from '../checkout/LineThumb';
 import type { DraftProduct } from '../voice/draft';
+import {
+  cameraSegmentPresentation,
+  type CameraSegmentPresentation,
+} from './cameraSegmentation';
 import type { ClientFeedbackEvent } from './liveMode';
 import { QuantityWheel } from './QuantityWheel';
+import { strings } from './strings';
 
 const MIN_ROW_HEIGHT = 52;
 /** Top-5 shortlist: the server's top_k. */
@@ -81,6 +87,10 @@ export type PendingCartDetection = {
 type Props = {
   items: SegmentedCartItem[];
   pending?: PendingCartDetection[];
+  presentation?: ReadonlyMap<string, CameraSegmentPresentation>;
+  detectionIdsByRow?: ReadonlyMap<string, string[]>;
+  reviewRanks?: ReadonlyMap<string, number>;
+  swapRequest?: { id: string };
   /** Cart rows use item.key or cartLineKey(item). Pending rows use detection.id. */
   highlightedId?: string | null;
   onHighlight?: (id: string) => void;
@@ -89,7 +99,11 @@ type Props = {
   listening?: boolean;
   /** One-tap dismiss of a pending detection (false positive). */
   onDismiss?: (detection: PendingCartDetection) => void;
-  onSwap: (item: SegmentedCartItem, product: DraftProduct) => void;
+  onSwap: (
+    item: SegmentedCartItem,
+    product: DraftProduct,
+    swapped?: Promise<string | undefined>,
+  ) => void;
   onRequestSwap?: (item: SegmentedCartItem) => void;
   onSetQty: (item: SegmentedCartItem, quantity: number) => void;
   /** `removed` resolves the server event id of the `remove_fp` sent for this removal. */
@@ -102,9 +116,14 @@ type Props = {
   ) => Promise<string | undefined> | void;
 };
 
-type Row =
+type CartRow =
   | { id: string; detection: PendingCartDetection }
   | { id: string; item: SegmentedCartItem };
+type Row = CartRow & {
+  segments: CameraSegmentPresentation[];
+  uncertain: boolean;
+  reviewRank: number;
+};
 
 function CartScrollView({
   gesture,
@@ -124,6 +143,10 @@ function CartScrollView({
 export const SegmentedCartList = memo(function SegmentedCartList({
   items,
   pending,
+  presentation,
+  detectionIdsByRow,
+  reviewRanks,
+  swapRequest,
   highlightedId,
   onHighlight,
   onConfirm,
@@ -136,18 +159,59 @@ export const SegmentedCartList = memo(function SegmentedCartList({
   onRemove,
   onFeedbackEdit,
 }: Props) {
-  const [openKey, setOpenKey] = useState<string>();
+  const t = useT(strings);
+  const [swapChoice, setSwapChoice] = useState<{
+    request: Props['swapRequest'];
+    openKey?: string;
+  }>();
+  const openKey =
+    swapChoice?.request === swapRequest ? swapChoice?.openKey : swapRequest?.id;
+  const setOpenKey = (openKey?: string) =>
+    setSwapChoice({ request: swapRequest, openKey });
+  const [closedUncertain, setClosedUncertain] = useState<
+    ReadonlyMap<string, Props['swapRequest']>
+  >(new Map());
   const list = useRef<FlatList<Row>>(null);
   const scrollGesture = useNativeGesture({});
   const scrollRetry = useRef<ReturnType<typeof setTimeout>>(undefined);
   const scrollAttempts = useRef(0);
-  const rows = useMemo<Row[]>(
-    () => [
+  const rows = useMemo<Row[]>(() => {
+    const byId =
+      presentation ?? cameraSegmentPresentation(undefined, items, pending);
+    const cartRows: CartRow[] = [
       ...(pending ?? []).map((detection) => ({ id: detection.id, detection })),
       ...items.map((item) => ({ id: item.key ?? cartLineKey(item), item })),
-    ],
-    [items, pending],
-  );
+    ];
+    return cartRows
+      .map((row) => {
+        const ids =
+          'detection' in row
+            ? [row.detection.id]
+            : (detectionIdsByRow?.get(row.id) ?? [row.item.detectionId]);
+        const segments = ids.flatMap((id) => {
+          const segment = id && byId.get(id);
+          return segment ? [segment] : [];
+        });
+        return {
+          ...row,
+          segments,
+          reviewRank: Math.min(
+            ...ids.map(
+              (id) =>
+                (id === undefined ? undefined : reviewRanks?.get(id)) ??
+                Number.MAX_SAFE_INTEGER,
+            ),
+          ),
+          uncertain:
+            'detection' in row || segments.some((segment) => segment.uncertain),
+        };
+      })
+      .sort(
+        (first, second) =>
+          first.reviewRank - second.reviewRank ||
+          Number(second.uncertain) - Number(first.uncertain),
+      );
+  }, [detectionIdsByRow, items, pending, presentation, reviewRanks]);
   const highlightedIndex = rows.findIndex(({ id }) => id === highlightedId);
 
   useEffect(() => {
@@ -192,71 +256,101 @@ export const SegmentedCartList = memo(function SegmentedCartList({
       }}
       ListEmptyComponent={
         <Text style={styles.empty}>
-          {listening ? 'Đang chờ sản phẩm…' : 'Giỏ hàng trống'}
+          {t(listening ? 'waitingForProduct' : 'emptyCart')}
         </Text>
       }
       renderItem={({ item: row }) => {
-        const { id } = row;
+        const { id, segments, uncertain } = row;
         const selected = id === highlightedId;
         const highlight = onHighlight ? () => onHighlight(id) : undefined;
+        const reviewLabel = uncertain ? `, ${t('segmentNeedsCheck')}` : '';
+        const mainSegment = segments[0];
+        const accessibilityHint =
+          mainSegment &&
+          fill(t('segmentRowHint'), {
+            indices: segments.map(({ index }) => index).join(', '),
+          });
+        const stripe = mainSegment && (
+          <View
+            testID={`segment-stripe-${'detection' in row ? id : (row.item.detectionId ?? id)}`}
+            pointerEvents="none"
+            style={[
+              styles.stripe,
+              {
+                borderColor: mainSegment.color,
+                borderStyle: uncertain ? 'dashed' : 'solid',
+                ...(!uncertain && { backgroundColor: mainSegment.color }),
+              },
+            ]}
+          />
+        );
+        const badges = (segments.length > 0 || uncertain) && (
+          <View style={styles.badges}>
+            {segments.map(({ color, index }) => (
+              <Text
+                key={index}
+                style={[styles.indexBadge, { borderColor: color }]}
+              >
+                {index}
+              </Text>
+            ))}
+            {uncertain && (
+              <Text style={styles.reviewBadge}>{t('segmentCheck')}</Text>
+            )}
+          </View>
+        );
 
         if ('detection' in row) {
           const { detection } = row;
-          const [suggestion, ...alternatives] = detection.alternatives;
+          const [suggestion] = detection.alternatives;
+          const name = suggestion?.name ?? t('unnamed');
           const add = (product: DraftProduct) =>
             onConfirm?.(detection, product);
 
           return (
             <View style={[styles.item, selected && styles.selected]}>
+              {stripe}
               <View style={styles.row}>
                 <Pressable
                   accessibilityRole={highlight ? 'button' : undefined}
                   accessibilityLabel={
                     highlight
-                      ? `Chọn ảnh ${suggestion?.name ?? 'sản phẩm'}`
-                      : undefined
+                      ? fill(t('selectSegmentPhoto'), { name }) + reviewLabel
+                      : t('chooseSegmentProductToAdd') + reviewLabel
                   }
+                  accessibilityHint={accessibilityHint}
                   accessibilityState={{ selected }}
-                  accessible={!!highlight}
+                  accessible
                   onPress={highlight}
                   style={styles.info}
                 >
                   <LineThumb uri={detection.cropUri} dimension={40} />
                   <View style={styles.details}>
-                    <Text style={styles.name}>Chọn sản phẩm để thêm</Text>
-                    {suggestion && (
-                      <Text style={styles.price} numberOfLines={1}>
-                        {suggestion.name} · {formatVnd(suggestion.price)}
-                      </Text>
-                    )}
+                    {badges}
+                    <Text style={styles.name}>
+                      {t('chooseSegmentProductToAdd')}
+                    </Text>
                   </View>
                 </Pressable>
-                {suggestion ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={`Thêm ${suggestion.name}, ${formatVnd(suggestion.price)}`}
-                    disabled={!onConfirm}
-                    style={[styles.chip, styles.add]}
-                    onPress={() => add(suggestion)}
-                  >
-                    <Icon icon={Plus} size={16} color={colors.onAccent} />
-                    <Text style={styles.addLabel}>Thêm</Text>
-                  </Pressable>
-                ) : (
+                {!suggestion && (
                   <Pressable
                     accessibilityRole="button"
                     disabled={!onRequestProduct}
                     style={styles.chip}
                     onPress={() => onRequestProduct?.(detection)}
                   >
-                    <Text style={styles.chipLabel}>Chọn sản phẩm</Text>
+                    <Text style={styles.chipLabel}>
+                      {t('chooseSegmentProduct')}
+                    </Text>
                   </Pressable>
                 )}
                 {onDismiss && (
                   <Pressable
                     testID={`pending-dismiss:${id}`}
                     accessibilityRole="button"
-                    accessibilityLabel={`Bỏ qua ${suggestion?.name ?? 'sản phẩm'}`}
+                    accessibilityLabel={fill(t('dismissPendingProduct'), {
+                      name,
+                    })}
                     style={styles.action}
                     onPress={() => onDismiss(detection)}
                   >
@@ -264,13 +358,16 @@ export const SegmentedCartList = memo(function SegmentedCartList({
                   </Pressable>
                 )}
               </View>
-              {alternatives.length > 0 && (
+              {suggestion && (
                 <View style={styles.alternatives}>
-                  {alternatives.slice(0, MAX_CHIPS - 1).map((product) => (
+                  {detection.alternatives.slice(0, MAX_CHIPS).map((product) => (
                     <ProductChip
                       key={product.id}
                       testID={`pending-chip:${id}:${product.id}`}
-                      label={`Thêm ${product.name}, ${formatVnd(product.price)}`}
+                      label={fill(t('addSegmentProduct'), {
+                        name: product.name,
+                        price: formatVnd(product.price),
+                      })}
                       product={product}
                       disabled={!onConfirm}
                       onPress={() => add(product)}
@@ -288,11 +385,23 @@ export const SegmentedCartList = memo(function SegmentedCartList({
           item.alternatives?.filter(
             (product) => product.id !== item.productId,
           ) ?? [];
-        const isSwapOpen = openKey === id;
+        const lastClose = closedUncertain.get(id);
+        const closed =
+          closedUncertain.has(id) &&
+          !(swapRequest?.id === id && lastClose !== swapRequest);
+        const isSwapOpen =
+          alternatives.length > 0 && (uncertain ? !closed : openKey === id);
         const canSwap = alternatives.length > 0 || !!onRequestSwap;
         const swap = () => {
-          if (alternatives.length) setOpenKey(isSwapOpen ? undefined : id);
-          else onRequestSwap?.(item);
+          if (!alternatives.length) onRequestSwap?.(item);
+          else if (uncertain) {
+            setClosedUncertain((current) => {
+              const next = new Map(current);
+              if (isSwapOpen) next.set(id, swapRequest);
+              else next.delete(id);
+              return next;
+            });
+          } else setOpenKey(isSwapOpen ? undefined : id);
         };
         const emit = (
           event: Pick<
@@ -310,12 +419,21 @@ export const SegmentedCartList = memo(function SegmentedCartList({
 
         return (
           <View style={[styles.item, selected && styles.selected]}>
+            {stripe}
             <View style={styles.row}>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={
-                  highlight ? `Chọn ${item.name}` : `Đổi ${item.name}`
+                  fill(
+                    t(
+                      highlight ? 'selectSegmentProduct' : 'swapSegmentProduct',
+                    ),
+                    {
+                      name: item.name,
+                    },
+                  ) + reviewLabel
                 }
+                accessibilityHint={accessibilityHint}
                 accessibilityState={
                   highlight ? { selected } : { selected, expanded: isSwapOpen }
                 }
@@ -325,6 +443,7 @@ export const SegmentedCartList = memo(function SegmentedCartList({
               >
                 <LineThumb key={uri} uri={uri} dimension={40} />
                 <View style={styles.details}>
+                  {badges}
                   <Text numberOfLines={1} style={styles.name}>
                     {item.name}
                   </Text>
@@ -340,7 +459,9 @@ export const SegmentedCartList = memo(function SegmentedCartList({
                 {highlight && (
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel={`Đổi ${item.name}`}
+                    accessibilityLabel={fill(t('swapSegmentProduct'), {
+                      name: item.name,
+                    })}
                     accessibilityState={{ expanded: isSwapOpen }}
                     disabled={!canSwap}
                     onPress={swap}
@@ -361,7 +482,9 @@ export const SegmentedCartList = memo(function SegmentedCartList({
                 />
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={`Xóa ${item.name}`}
+                  accessibilityLabel={fill(t('removeSegmentProduct'), {
+                    name: item.name,
+                  })}
                   style={styles.action}
                   onPress={() => {
                     if (isSwapOpen) setOpenKey(undefined);
@@ -383,26 +506,33 @@ export const SegmentedCartList = memo(function SegmentedCartList({
                   <ProductChip
                     key={product.id}
                     testID={`swap-chip:${id}:${product.id}`}
-                    label={`Đổi sang ${product.name}, ${formatVnd(product.price)}`}
+                    label={fill(t('swapSegmentTo'), {
+                      name: product.name,
+                      price: formatVnd(product.price),
+                    })}
                     product={product}
                     onPress={() => {
                       setOpenKey(undefined);
-                      onSwap(item, product);
-                      emit({ type: 'swap', selectedProductId: product.id });
+                      const swapped = emit({
+                        type: 'swap',
+                        selectedProductId: product.id,
+                      });
+                      if (swapped) onSwap(item, product, swapped);
+                      else onSwap(item, product);
                     }}
                   />
                 ))}
                 {onRequestSwap ? (
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel="Tìm sản phẩm khác"
+                    accessibilityLabel={t('findOtherProduct')}
                     style={styles.chip}
                     onPress={() => {
                       setOpenKey(undefined);
                       onRequestSwap(item);
                     }}
                   >
-                    <Text style={styles.chipLabel}>Tìm khác</Text>
+                    <Text style={styles.chipLabel}>{t('findOther')}</Text>
                   </Pressable>
                 ) : null}
               </View>
@@ -427,6 +557,16 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.surfacePressed,
     paddingHorizontal: space[1],
+    paddingLeft: space[2],
+  },
+  stripe: {
+    position: 'absolute',
+    left: 0,
+    top: space[1],
+    bottom: space[1],
+    width: space[1],
+    borderWidth: 1,
+    borderRadius: radius.sm,
   },
   selected: {
     backgroundColor: colors.accentSoft,
@@ -448,6 +588,21 @@ const styles = StyleSheet.create({
     gap: space[2],
   },
   details: { flex: 1 },
+  badges: { flexDirection: 'row', flexWrap: 'wrap', gap: space[1] },
+  indexBadge: {
+    ...typography.caption,
+    color: colors.ink,
+    borderWidth: 1,
+    borderRadius: radius.sm,
+    paddingHorizontal: space[1],
+  },
+  reviewBadge: {
+    ...typography.caption,
+    color: colors.warning,
+    backgroundColor: colors.warningSoft,
+    borderRadius: radius.sm,
+    paddingHorizontal: space[1],
+  },
   name: { ...typography.label, color: colors.ink },
   price: { ...typography.caption, color: colors.inkMuted },
   controls: { marginLeft: 'auto', flexDirection: 'row', alignItems: 'center' },
@@ -479,13 +634,6 @@ const styles = StyleSheet.create({
   },
   chipPrice: { ...typography.caption, color: colors.inkMuted },
   chipLabel: { ...typography.caption, color: colors.accent },
-  add: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: space[1],
-    backgroundColor: colors.accent,
-  },
-  addLabel: { ...typography.caption, color: colors.onAccent },
   empty: {
     ...typography.body,
     color: colors.inkMuted,

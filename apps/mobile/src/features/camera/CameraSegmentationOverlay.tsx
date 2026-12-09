@@ -1,7 +1,8 @@
 import { PostHogMaskView } from '@/components/ui/ReplayMask';
 import type { Detection, Scan } from '@/lib/api/types';
 import type { Fit, Rect, Size } from '@/lib/bbox';
-import { useT } from '@/lib/i18n';
+import { formatVnd } from '@/lib/format';
+import { fill, useT } from '@/lib/i18n';
 import { camera, colors, space, typography } from '@/theme';
 import { Image } from 'expo-image';
 import {
@@ -19,9 +20,10 @@ import {
   cameraDetectionAt,
   cameraScanImageSize,
   cameraSegmentationGeometry,
+  cameraSegmentPresentation,
   type CameraPointSegmentation,
+  type CameraSegmentPresentation,
   type CameraSegmentationPoint,
-  colorsForDetections,
 } from './cameraSegmentation';
 import { strings } from './strings';
 
@@ -43,11 +45,15 @@ export type CameraSegmentationOverlayProps = {
   /** Inset from the top of the overlay (e.g. status bar) to keep labels and dismiss clear. */
   topInset?: number;
   selectedDetectionId?: string;
+  presentation?: ReadonlyMap<string, CameraSegmentPresentation>;
   segmentation?: CameraPointSegmentation;
+  segmentationDetectionId?: string;
   segmentationSelected?: boolean;
   segmentationLabel?: string;
+  segmentationPrice?: number;
   disabled?: boolean;
   getLabel?: (detection: Detection) => string;
+  getPrice?: (detection: Detection) => number | undefined;
   onTap: (tap: CameraSegmentationTap) => void;
   onDoubleTap?: (detection: Detection) => void;
   /** One-tap × on the highlighted box. */
@@ -60,6 +66,16 @@ const position = ({ x, y, width, height }: Rect) => ({
   width,
   height,
 });
+
+function labelTextColor(color: string) {
+  const channel = (start: number) => {
+    const value = parseInt(color.slice(start, start + 2), 16) / 255;
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  };
+  const luminance =
+    channel(1) * 0.2126 + channel(3) * 0.7152 + channel(5) * 0.0722;
+  return luminance > 0.179 ? camera.shadow : colors.onInk;
+}
 
 function pressLocation(event?: GestureResponderEvent) {
   if (!event?.nativeEvent) return null;
@@ -90,23 +106,29 @@ export function CameraSegmentationOverlay({
   mirrored = false,
   topInset = 0,
   selectedDetectionId,
+  presentation = cameraSegmentPresentation(scan),
   segmentation,
+  segmentationDetectionId,
   segmentationSelected,
   segmentationLabel,
+  segmentationPrice,
   disabled = false,
   getLabel,
+  getPrice,
   onTap,
   onDoubleTap,
   onDismiss,
 }: CameraSegmentationOverlayProps) {
-  const detectionColors = colorsForDetections(scan.detections);
   const pendingTap = useRef<{
     id: string;
     timer: ReturnType<typeof setTimeout>;
   } | null>(null);
-  useEffect(() => () => {
-    if (pendingTap.current) clearTimeout(pendingTap.current.timer);
-  });
+  useEffect(
+    () => () => {
+      if (pendingTap.current) clearTimeout(pendingTap.current.timer);
+    },
+    [],
+  );
   const t = useT(strings);
   const unnamed = t('unnamed');
   const image = cameraScanImageSize(scan.image, imageSize);
@@ -118,11 +140,12 @@ export function CameraSegmentationOverlay({
     segmentation?.imageId === scan.image.id ? segmentation : undefined;
   const samRect = current ? geometry.boxAt(current.bbox) : null;
   const mask = samRect && current?.mask;
+  const samStyle = segmentationDetectionId
+    ? presentation.get(segmentationDetectionId)
+    : undefined;
   const selected = scan.detections.find(({ id }) => id === selectedDetectionId);
   const labelFor = (detection: Detection) =>
-    getLabel?.(detection) ||
-    (detection.match === 'matched' && detection.candidates[0]?.name) ||
-    unnamed;
+    getLabel?.(detection) || detection.candidates[0]?.name || unnamed;
   const emitTap = (point: CameraSegmentationPoint, target?: Detection) => {
     const detection =
       target ??
@@ -198,7 +221,7 @@ export function CameraSegmentationOverlay({
             source={{ uri: `data:image/png;base64,${mask.png_base64}` }}
             contentFit="fill"
             cachePolicy="none"
-            tintColor={colors.accent}
+            tintColor={samStyle?.color ?? colors.accent}
             style={[
               styles.mask,
               position(geometry.imageRect),
@@ -206,10 +229,20 @@ export function CameraSegmentationOverlay({
             ]}
           />
         </PostHogMaskView>
+      ) : samRect ? (
+        <View
+          pointerEvents="none"
+          style={[
+            styles.fallbackMask,
+            position(samRect),
+            { backgroundColor: samStyle?.color ?? colors.accent },
+          ]}
+        />
       ) : null}
-      {scan.detections.map((detection, index) => {
+      {scan.detections.map((detection) => {
         const rect = geometry.boxAt(detection.bbox);
         if (!rect) return null;
+        const color = presentation.get(detection.id)?.color ?? colors.accent;
         const detectionMask = detection.mask;
         return detectionMask?.png_base64 ? (
           <Image
@@ -220,7 +253,7 @@ export function CameraSegmentationOverlay({
             }}
             contentFit="fill"
             cachePolicy="none"
-            tintColor={detectionColors[index]!}
+            tintColor={color}
             style={[
               styles.mask,
               position(geometry.imageRect),
@@ -235,18 +268,28 @@ export function CameraSegmentationOverlay({
             style={[
               styles.fallbackMask,
               position(rect),
-              { backgroundColor: detectionColors[index]! },
+              { backgroundColor: color },
             ]}
           />
         );
       })}
       {targets.map(({ testID, rect, detection }) => {
+        const segment = detection ? presentation.get(detection.id) : samStyle;
+        const color = segment?.color ?? colors.accent;
         const highlighted = detection
           ? detection === selected
           : (segmentationSelected ?? !selected);
-        const label = detection
+        const name = detection
           ? labelFor(detection)
           : segmentationLabel || unnamed;
+        const price = detection
+          ? (getPrice?.(detection) ?? detection.candidates[0]?.price)
+          : segmentationPrice;
+        const priceLabel =
+          price === undefined ? t('noPrice') : formatVnd(price);
+        const label = segment
+          ? `${segment.uncertain ? '? ' : ''}${segment.index} · ${name} · ${priceLabel}`
+          : name;
         const left = Math.max(0, rect.x);
         const top = Math.max(0, rect.y);
         const labelTop = Math.max(topInset, rect.y);
@@ -290,15 +333,19 @@ export function CameraSegmentationOverlay({
                   ? detection
                     ? 'camera-segmentation-highlight'
                     : 'camera-segmentation-sam-highlight'
-                  : undefined
+                  : detection && `camera-segmentation-outline-${detection.id}`
               }
               style={[
                 StyleSheet.absoluteFill,
                 styles.border,
-                highlighted && styles.highlight,
+                {
+                  borderColor: color,
+                  borderWidth: highlighted ? 2 : 1,
+                  borderStyle: segment?.uncertain ? 'dashed' : 'solid',
+                },
               ]}
             />
-            {highlighted ? (
+            {segment || highlighted ? (
               <Text
                 pointerEvents="none"
                 numberOfLines={1}
@@ -308,6 +355,8 @@ export function CameraSegmentationOverlay({
                     left: left - rect.x,
                     top: labelTop - rect.y,
                     maxWidth: viewSize.width - left,
+                    backgroundColor: color,
+                    color: labelTextColor(color),
                   },
                 ]}
               >
@@ -326,7 +375,7 @@ export function CameraSegmentationOverlay({
               <Pressable
                 testID={`camera-segmentation-dismiss-${selected.id}`}
                 accessibilityRole="button"
-                accessibilityLabel={`Bỏ ${label}`}
+                accessibilityLabel={fill(t('dismissSegment'), { name: label })}
                 hitSlop={space[1]}
                 style={[
                   styles.dismiss,
@@ -357,19 +406,13 @@ const styles = StyleSheet.create({
   target: { position: 'absolute' },
   highlightOrder: { zIndex: 1 },
   border: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: camera.badgeOffLine,
     borderRadius: space[1],
   },
-  highlight: { borderWidth: 2, borderColor: colors.accent },
   label: {
-    ...typography.label,
+    ...typography.caption,
     position: 'absolute',
-    backgroundColor: colors.accent,
-    color: colors.onAccent,
     borderBottomRightRadius: space[1],
     paddingHorizontal: space[2],
-    paddingVertical: space[1],
   },
   dismiss: {
     position: 'absolute',

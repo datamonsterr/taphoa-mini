@@ -319,6 +319,7 @@ describe('success responses match the documented schema', () => {
       'multi',
       'unknown',
       'ambiguous',
+      'mixed',
     ] as const) {
       setMockScenario(scenario);
       const single = await call(

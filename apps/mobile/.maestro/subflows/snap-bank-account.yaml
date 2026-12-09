@@ -1,0 +1,24 @@
+appId: com.datamonsterr.taphoamini
+---
+# Add a test-only payee so the fresh store can render a VietQR.
+- runFlow: open-account.yaml
+- scrollUntilVisible:
+    element: 'Tài khoản ngân hàng VietQR'
+- tapOn: 'Tài khoản ngân hàng VietQR'
+- tapOn: 'Gõ tên ngân hàng, ví dụ Vietcombank'
+- inputText: 'Vietcomb'
+- tapOn: 'Vietcombank'
+- tapOn: 'Số tài khoản'
+- inputText: '0000000000'
+- tapOn: 'Chủ tài khoản'
+- inputText: 'E2E TEST'
+- pressKey: Enter
+- assertVisible: 'Lưu'
+- tapOn: 'Lưu'
+- extendedWaitUntil:
+    notVisible: 'Tài khoản nhận tiền'
+    timeout: 15000
+- tapOn: 'Mở camera'
+- extendedWaitUntil:
+    visible: 'Sẵn sàng quét'
+    timeout: 30000

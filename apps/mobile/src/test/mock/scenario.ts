@@ -1,4 +1,5 @@
-export type MockScenario = 'auto' | 'match' | 'multi' | 'unknown' | 'ambiguous';
+export type MockScenario =
+  'auto' | 'match' | 'multi' | 'unknown' | 'ambiguous' | 'mixed';
 
 let scenario: MockScenario = 'auto';
 

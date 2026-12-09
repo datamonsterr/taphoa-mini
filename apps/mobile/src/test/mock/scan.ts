@@ -30,7 +30,7 @@ const LOOKALIKES: (keyof typeof PRODUCT_IDS)[][] = [
 ];
 
 type Outcome = 'matched' | 'ambiguous' | 'unknown';
-type Plan = { boxes: number; outcome: Outcome };
+type Plan = { boxes: number; outcome: Outcome; firstOutcome?: Outcome };
 
 function plan(mode: ScanMode, singleSeq: number): Plan {
   const scenario = getMockScenario();
@@ -43,6 +43,8 @@ function plan(mode: ScanMode, singleSeq: number): Plan {
       return { boxes: 1, outcome: 'unknown' };
     case 'ambiguous':
       return { boxes: 1, outcome: 'ambiguous' };
+    case 'mixed':
+      return { boxes: 2, outcome: 'matched', firstOutcome: 'ambiguous' };
     default:
       if (mode === 'multi') return { boxes: 3, outcome: 'matched' };
       return { boxes: 1, outcome: singleSeq % 3 === 0 ? 'unknown' : 'matched' };
@@ -106,20 +108,23 @@ export function buildScan(input: {
   const seq = db.scanCount;
   db.scanCount += 1;
   if (input.mode === 'single') db.singleScanCount += 1;
-  const { boxes, outcome } = plan(input.mode, db.singleScanCount);
+  const { boxes, outcome, firstOutcome } = plan(input.mode, db.singleScanCount);
 
-  const detections: Detection[] = boxesFor(boxes).map((bbox, i) => ({
-    id: newUuid(),
-    bbox,
-    score: Math.round((0.97 - i * 0.02) * 100) / 100,
-    mask: { ...MOCK_MASK },
-    match: outcome,
-    candidates: candidatesFor(
-      LOOKALIKES[(seq + i) % LOOKALIKES.length]!,
-      input.topK,
-      outcome,
-    ),
-  }));
+  const detections: Detection[] = boxesFor(boxes).map((bbox, i) => {
+    const match = i === 0 ? (firstOutcome ?? outcome) : outcome;
+    return {
+      id: newUuid(),
+      bbox,
+      score: Math.round((0.97 - i * 0.02) * 100) / 100,
+      mask: { ...MOCK_MASK },
+      match,
+      candidates: candidatesFor(
+        LOOKALIKES[(seq + i) % LOOKALIKES.length]!,
+        input.topK,
+        match,
+      ),
+    };
+  });
 
   const detected =
     consumeNextScanDocument() || db.documentImageIds.has(input.image.id);

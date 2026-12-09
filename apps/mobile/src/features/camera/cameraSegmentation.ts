@@ -6,6 +6,7 @@ import type {
   SegmentPointsResponse,
 } from '@/lib/api/types';
 import { fitImage, type Fit, type Rect, type Size } from '@/lib/bbox';
+import type { CartLine } from '@/stores/cart';
 
 import { detectionColors, scanDetectionColors } from '@/theme';
 
@@ -42,6 +43,47 @@ export function colorsForDetections(detections: Detection[]): string[] {
     }
     return color;
   });
+}
+
+export type CameraSegmentPresentation = {
+  color: string;
+  index: number;
+  uncertain: boolean;
+};
+
+export function cameraSegmentPresentation(
+  scan: Pick<Scan, 'detections'> | undefined,
+  items: readonly Pick<CartLine, 'detectionId'>[] = [],
+  pending: readonly { id: string }[] = [],
+  resolvedIds?: ReadonlySet<string>,
+): ReadonlyMap<string, CameraSegmentPresentation> {
+  const detections = scan?.detections ?? [];
+  const colors = colorsForDetections(detections);
+  const pendingIds = new Set(pending.map(({ id }) => id));
+  const presentation = new Map(
+    detections.map(({ id, match }, index) => [
+      id,
+      {
+        color: colors[index]!,
+        index: index + 1,
+        uncertain:
+          !resolvedIds?.has(id) && (match !== 'matched' || pendingIds.has(id)),
+      },
+    ]),
+  );
+  let nextColor = new Set(colors).size;
+  for (const id of [
+    ...items.map(({ detectionId }) => detectionId),
+    ...pendingIds,
+  ]) {
+    if (id === undefined || presentation.has(id)) continue;
+    presentation.set(id, {
+      color: scanDetectionColors[nextColor++ % scanDetectionColors.length]!,
+      index: presentation.size + 1,
+      uncertain: !resolvedIds?.has(id) && pendingIds.has(id),
+    });
+  }
+  return presentation;
 }
 
 export type CameraSegmentationPoint = {

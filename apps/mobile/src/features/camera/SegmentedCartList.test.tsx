@@ -3,6 +3,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react-native';
 import type { ComponentProps } from 'react';
 import { FlatList } from 'react-native';
@@ -13,6 +14,11 @@ import {
 } from 'react-native-gesture-handler/jest-utils';
 
 import { SegmentedCartList, type SegmentedCartItem } from './SegmentedCartList';
+import {
+  cameraSegmentPresentation,
+  colorsForDetections,
+} from './cameraSegmentation';
+import type { Detection } from '@/lib/api/types';
 
 const tea = {
   id: 'tea',
@@ -107,6 +113,74 @@ test('opens inline alternatives and emits scan context when an alternative is ch
     originalProductId: 'cola',
     selectedProductId: 'tea',
   });
+});
+
+test('links numbered cart and pending rows and puts uncertain rows first in stable order', async () => {
+  const uncertain = {
+    ...item,
+    productId: 'review',
+    detectionId: 'review',
+    name: 'Cà phê',
+  };
+  const last = {
+    ...item,
+    productId: 'water',
+    detectionId: 'water',
+    name: 'Nước',
+  };
+  const detections = [item, uncertain, last].map((line): Detection => ({
+    id: line.detectionId,
+    bbox: [0, 0, 1, 1],
+    score: 1,
+    match: line === uncertain ? 'ambiguous' : 'matched',
+    candidates: [],
+  }));
+  const [firstColor, reviewColor] = colorsForDetections(detections);
+  const pending = { id: 'missed', scanId: 'scan', alternatives: [tea] };
+  await setup([item, uncertain, last], {
+    presentation: cameraSegmentPresentation(
+      { detections },
+      [item, uncertain, last],
+      [pending],
+    ),
+    pending: [pending],
+    onHighlight: jest.fn(),
+    onConfirm: jest.fn(),
+  });
+
+  const rows = screen.getAllByRole('button', {
+    name: /^Chọn (ảnh Trà|Cà phê|Coca|Nước)/,
+  });
+  expect(rows.map((row) => row.props.accessibilityLabel)).toEqual([
+    'Chọn ảnh Trà, cần kiểm tra',
+    'Chọn Cà phê, cần kiểm tra',
+    'Chọn Coca',
+    'Chọn Nước',
+  ]);
+  const [pendingRow, reviewRow, matchedRow] = rows;
+  expect(within(pendingRow!).getByText('4')).toBeVisible();
+  expect(within(reviewRow!).getByText('2', { exact: true })).toBeVisible();
+  expect(within(matchedRow!).getByText('1')).toBeVisible();
+  expect(within(pendingRow!).getByText('Kiểm tra')).toBeVisible();
+  expect(within(reviewRow!).getByText('Kiểm tra')).toBeVisible();
+  expect(screen.getByTestId('segment-stripe-missed')).toHaveStyle({
+    borderStyle: 'dashed',
+  });
+  expect(screen.getByTestId('segment-stripe-review')).toHaveStyle({
+    borderColor: reviewColor,
+    borderStyle: 'dashed',
+  });
+  expect(screen.getByTestId('segment-stripe-finding')).toHaveStyle({
+    backgroundColor: firstColor,
+    borderStyle: 'solid',
+  });
+  expect(
+    screen.getByRole('button', { name: 'Đổi sang Trà, 15.000đ' }),
+  ).toBeVisible();
+  const primary = screen.getByRole('button', { name: 'Thêm Trà, 15.000đ' });
+  expect(within(primary).getByTestId('line-photo').props.source).toEqual([
+    expect.objectContaining({ uri: tea.imageUrl }),
+  ]);
 });
 
 test('asks for catalog swap when the detection has no alternatives', async () => {
@@ -237,7 +311,7 @@ test('adds the suggested product directly and still offers alternative products'
   expect(screen.queryByText('Đang chờ sản phẩm…')).not.toBeOnTheScreen();
   expect(screen.getByText('Chọn sản phẩm để thêm')).toBeOnTheScreen();
   const row = screen.getByRole('button', {
-    name: 'Chọn ảnh Trà',
+    name: 'Chọn ảnh Trà, cần kiểm tra',
     selected: true,
   });
   await fireEvent.press(row);

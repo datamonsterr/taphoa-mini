@@ -30,6 +30,7 @@ export function useLiveCameraCapture({
   cameraRef,
   onCameraNotReady,
   onPrepare,
+  onShutter,
   onScan,
   onReset,
 }: {
@@ -38,6 +39,8 @@ export function useLiveCameraCapture({
   cameraRef: RefObject<PictureTaker | null>;
   onCameraNotReady: () => void;
   onPrepare: () => void;
+  /** Fired once the scan is allowed to proceed, just before the photo is taken. */
+  onShutter: () => void;
   onScan: (scan: LiveScan) => void;
   onReset: () => void;
 }) {
@@ -90,6 +93,7 @@ export function useLiveCameraCapture({
       ) {
         throw new Error(SCAN_OFFLINE_MESSAGE);
       }
+      onShutter();
       const photo = await takePhoto(cameraRef.current, { shutterSound: false });
       if (mine !== generation.current) {
         discardProbePhoto(photo.uri);
