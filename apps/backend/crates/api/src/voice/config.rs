@@ -15,7 +15,7 @@ pub const MULTIPART_OVERHEAD: usize = 64 * 1024;
 pub enum VoiceProvider {
     #[default]
     OpenRouter,
-    /// Direct Google Gemini API (`GEMINI_API_KEY`); model ids are bare (`gemini-2.5-flash-lite`).
+    /// Direct Google Gemini API (`GEMINI_API_KEY`); model ids are bare (`gemini-3.5-flash-lite`).
     Gemini,
     /// Deterministic local/e2e model; forbidden in production.
     Scripted,
@@ -230,11 +230,11 @@ impl VoiceConfig {
                 "VOICE_REQUIRE_ZDR=1 cannot be honored with VOICE_MODEL_PROVIDER=gemini \
                  (the Gemini API has no zero-data-retention option); unset it or use openrouter"
             );
-            config.models = DEFAULT_MODELS
+            config.models = gemini::DEFAULT_MODELS
                 .split(',')
                 .filter_map(gemini::normalize_model)
                 .collect();
-            config.parse_models = DEFAULT_PARSE_MODELS
+            config.parse_models = gemini::DEFAULT_PARSE_MODELS
                 .split(',')
                 .filter_map(gemini::normalize_model)
                 .collect();
@@ -465,12 +465,12 @@ mod tests {
         ]))
         .unwrap();
         assert_eq!(c.provider, VoiceProvider::Gemini);
-        assert_eq!(c.models, ["gemini-3.1-flash-lite", "gemini-2.5-flash-lite"]);
+        assert_eq!(c.models, ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"]);
         assert_eq!(
             c.parse_models,
-            ["gemini-2.5-flash-lite", "gemini-3.1-flash-lite"]
+            ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
         );
-        assert_eq!(c.stt_model, "gemini-2.5-flash-lite");
+        assert_eq!(c.stt_model, "gemini-3.5-flash-lite");
         let c = VoiceConfig::from_lookup(lookup(&[
             ("VOICE_MODEL_PROVIDER", "gemini"),
             ("GEMINI_API_KEY", "k"),

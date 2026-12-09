@@ -302,9 +302,9 @@ and a JSON response schema; key sent in `x-goog-api-key`). Understanding, transc
 STT fallback) and the text parse all go to Gemini, so this mode makes no OpenRouter calls.
 The default is still `openrouter`.
 
-- Models are bare Gemini IDs. Defaults: `VOICE_MODELS=gemini-3.1-flash-lite,gemini-2.5-flash-lite`,
-  `VOICE_PARSE_MODELS=gemini-2.5-flash-lite,gemini-3.1-flash-lite`,
-  `VOICE_STT_MODEL=gemini-2.5-flash-lite`. Overrides accept bare IDs or `google/` slugs.
+- Models are bare Gemini IDs. Defaults: `VOICE_MODELS=gemini-3.1-flash-lite,gemini-3.5-flash-lite`,
+  `VOICE_PARSE_MODELS=gemini-3.5-flash-lite,gemini-3.1-flash-lite`,
+  `VOICE_STT_MODEL=gemini-3.5-flash-lite`. Overrides accept bare IDs or `google/` slugs.
 - A missing `GEMINI_API_KEY` is a startup error in this mode.
 - `VOICE_REQUIRE_ZDR=1` is a startup error in this mode: the Gemini API offers no per-request
   zero-data-retention switch (Google keeps prompts and outputs for abuse monitoring, 55 days

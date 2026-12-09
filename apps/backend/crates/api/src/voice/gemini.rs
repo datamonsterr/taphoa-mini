@@ -17,7 +17,11 @@ use serde_json::{Value, json};
 use std::{fmt, time::Duration};
 
 pub const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com";
-pub const DEFAULT_STT_MODEL: &str = "gemini-2.5-flash-lite";
+/// Gemini defaults differ from the OpenRouter slugs: the Gemini API closed
+/// `gemini-2.5-flash-lite` to new keys, so direct mode uses 3.5 flash-lite instead.
+pub const DEFAULT_MODELS: &str = "gemini-3.1-flash-lite,gemini-3.5-flash-lite";
+pub const DEFAULT_PARSE_MODELS: &str = "gemini-3.5-flash-lite,gemini-3.1-flash-lite";
+pub const DEFAULT_STT_MODEL: &str = "gemini-3.5-flash-lite";
 
 /// Gemini model id from a configured slug: `google/gemini-2.5-flash-lite` and
 /// `gemini-2.5-flash-lite` both give `gemini-2.5-flash-lite`. `None` when the id is not a plain
