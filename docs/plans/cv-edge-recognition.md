@@ -1,6 +1,6 @@
 # Plan: best CV recognition on Cloudflare (issue #502)
 
-Status: in progress · Date: 2026-12-08 · ADR: `docs/adr/0015-cv-on-cloudflare-containers.md`
+Status: accepted below target (see ADR 0015 Outcome) · Date: 2026-12-08 · ADR: `docs/adr/0015-cv-on-cloudflare-containers.md`
 
 ## Findings (investigation, 2026-12-08)
 

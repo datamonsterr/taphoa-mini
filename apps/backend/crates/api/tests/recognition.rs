@@ -2576,7 +2576,14 @@ async fn edge_scan_uses_real_worker_for_five_item_basket() {
 #[test]
 fn startup_rejects_invalid_system1_configuration() {
     let cases: &[(&[(&str, &str)], &str)] = &[
-        (&[("SYSTEM1_PROVIDER", "typesafe")], "requires an API key"),
+        (
+            &[
+                ("SYSTEM1_PROVIDER", "typesafe"),
+                ("TYPESAFE_API_KEY", "fixture-key"),
+                ("JEV_URL", "not-a-url"),
+            ],
+            "invalid System-1 provider URL",
+        ),
         (
             &[
                 ("SYSTEM1_PROVIDER", "typesafe"),
