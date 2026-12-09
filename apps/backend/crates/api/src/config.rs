@@ -147,6 +147,11 @@ impl Config {
         if (edge_segmenter || embedder_name == "edge") && edge_card.is_none() {
             bail!("edge models require EDGE_MODELS_CARD");
         }
+        if embedder_name == "edge"
+            && let Some(card) = &edge_card
+        {
+            crate::vector::register_edge_model(&card.embedder.model.id);
+        }
         let inference_url = get("INFERENCE_URL").filter(|url| !url.trim().is_empty());
         let inference_token = inference_url
             .as_ref()

@@ -183,7 +183,7 @@ async fn search_sql(
     vector: &[f32],
     duplicate_threshold: f32,
 ) -> ApiResult<Vec<DuplicateHit>> {
-    let rows: Vec<(Uuid, f32)> = if vector.len() == 768 {
+    let rows: Vec<(Uuid, f32)> = if crate::vector::uses_voting(model_name, vector.len()) {
         let (fetch, votes) = crate::vector::search_limits(5, crate::vector::embed_knn());
         let mut tx = pool(state)?.begin().await?;
         sqlx::query("SET LOCAL hnsw.ef_search = 100")
@@ -207,7 +207,12 @@ async fn search_sql(
         tx.commit().await?;
         rows
     } else {
-        sqlx::query_as(crate::recognition::pgvector::SEARCH_SQL)
+        let sql = if vector.len() == 768 {
+            crate::recognition::pgvector::SEARCH_SQL_768_MAX
+        } else {
+            crate::recognition::pgvector::SEARCH_SQL
+        };
+        sqlx::query_as(sql)
             .bind(vector_text(vector))
             .bind(store_id)
             .bind(model_name)

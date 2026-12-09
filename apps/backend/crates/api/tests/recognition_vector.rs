@@ -1288,3 +1288,59 @@ async fn iterative_scan_finds_matches_despite_many_competing_rows_from_other_sto
     assert_eq!(hits[0].product_id, product);
     assert!(hits[0].similarity > 0.999);
 }
+
+/// Edge-card embedders live in the 768-d column but were calibrated on max(reference,
+/// prototype) cosine, so an exact re-scan of an enrolled crop must score ~1.0 even when the
+/// product's other references are unrelated; SigLIP2 keeps top-three voting.
+#[tokio::test]
+#[ignore = "real Postgres required"]
+async fn edge_model_scores_768_by_max_reference_while_siglip_votes() {
+    use taphoa_api::vector::register_edge_model;
+
+    let Some(pool) = pool().await else { return };
+    let _tidy = Tidy::start(pool.clone()).await;
+    let index = PgVectorIndex::new(pool.clone());
+    let store = new_store(&pool).await;
+    let edge = "edge-test-768";
+    let siglip = "siglip2-b16-224-onnx@1/lb224";
+    register_edge_model(edge);
+    let wide = |at: usize| {
+        let mut v = vec![0.; 768];
+        v[at] = 1.;
+        v
+    };
+    for model in [edge, siglip] {
+        let product = new_product(&pool, store).await;
+        for at in [0, 1, 2] {
+            index
+                .upsert(
+                    store,
+                    product,
+                    new_image(&pool, store).await,
+                    model,
+                    wide(at),
+                )
+                .await
+                .unwrap();
+        }
+    }
+    let hits = index.search(store, edge, &wide(0), 5).await.unwrap();
+    assert_eq!(hits.len(), 1);
+    assert!(
+        hits[0].similarity > 0.999,
+        "edge scored {}",
+        hits[0].similarity
+    );
+    let batch = index
+        .search_batch(store, edge, &[&wide(0)], 5)
+        .await
+        .unwrap();
+    assert!(batch[0][0].similarity > 0.999);
+
+    let hits = index.search(store, siglip, &wide(0), 5).await.unwrap();
+    assert!(
+        (hits[0].similarity - 1. / 3.).abs() < 1e-4,
+        "siglip scored {}",
+        hits[0].similarity
+    );
+}

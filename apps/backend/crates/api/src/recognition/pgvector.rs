@@ -1,10 +1,10 @@
 //! Postgres adapter of [`VectorIndex`] over the pgvector `product_embeddings`
-//! table (architecture §5.3, data-model §3.3). Search returns either max cosine
-//! similarity (384-d legacy) or top-three reference voting (768-d retrieval v2),
+//! table (architecture §5.3, data-model §3.3). Search returns max cosine similarity (384-d
+//! legacy and edge-card embedders) or top-three reference voting (SigLIP2 768-d retrieval v2),
 //! scoped by model identity and dimension.
 use super::service::{ScanCatalog, scan_catalog_sql};
 use crate::vector::{
-    ScanSearch, VectorHit, VectorIndex, embed_knn, embedding_column, search_limits,
+    ScanSearch, VectorHit, VectorIndex, embed_knn, embedding_column, search_limits, uses_voting,
 };
 use async_trait::async_trait;
 use pgvector::Vector;
@@ -59,6 +59,13 @@ pub const SEARCH_SQL_768: &str =
 const BATCH_SEARCH_384: &str = "SELECT q.ordinality, hit.product_id, hit.similarity
     FROM unnest($3::vector[]) WITH ORDINALITY AS q(embedding, ordinality)
     CROSS JOIN LATERAL scan_search_products(q.embedding, $1, $2, $4, $5) AS hit";
+/// Edge-card embedders: max(reference, prototype) cosine over `embedding_768` (migration 2308).
+/// Parameters: query, store, model, reference overfetch, product limit.
+pub const SEARCH_SQL_768_MAX: &str =
+    "SELECT product_id, similarity FROM scan_search_products_768_max($1::vector, $2, $3, $4, $5)";
+const BATCH_SEARCH_768_MAX: &str = "SELECT q.ordinality, hit.product_id, hit.similarity
+    FROM unnest($3::vector[]) WITH ORDINALITY AS q(embedding, ordinality)
+    CROSS JOIN LATERAL scan_search_products_768_max(q.embedding, $1, $2, $4, $5) AS hit";
 const BATCH_SEARCH_768: &str = "SELECT q.ordinality, hit.product_id, hit.similarity
     FROM unnest($3::vector[]) WITH ORDINALITY AS q(embedding, ordinality)
     CROSS JOIN LATERAL scan_search_products_768(q.embedding, $1, $2, $4, $5, $6) AS hit";
@@ -144,7 +151,7 @@ impl VectorIndex for PgVectorIndex {
         if embeddings.is_empty() {
             return Ok(Vec::new());
         }
-        let batch = SearchBatch::new(embeddings, limit)?;
+        let batch = SearchBatch::new(model, embeddings, limit)?;
         let sql = sqlx::AssertSqlSafe(format!(
             "{} ORDER BY q.ordinality, hit.similarity DESC, hit.product_id",
             batch.sql()
@@ -178,7 +185,7 @@ impl VectorIndex for PgVectorIndex {
         embeddings: &[&[f32]],
         limit: usize,
     ) -> anyhow::Result<ScanSearch> {
-        let batch = SearchBatch::new(embeddings, limit)?;
+        let batch = SearchBatch::new(model, embeddings, limit)?;
         let sql = scan_catalog_sql(batch.sql());
         let query = sqlx::query_as::<_, ScanCatalog>(sql)
             .bind(store_id)
@@ -215,6 +222,7 @@ impl VectorIndex for PgVectorIndex {
 
 struct SearchBatch {
     dim: usize,
+    voting: bool,
     vectors: Vec<Vector>,
     fetch: i64,
     limit: i64,
@@ -222,14 +230,15 @@ struct SearchBatch {
 }
 
 impl SearchBatch {
-    fn new(embeddings: &[&[f32]], limit: usize) -> anyhow::Result<Self> {
+    fn new(model: &str, embeddings: &[&[f32]], limit: usize) -> anyhow::Result<Self> {
         let dim = embeddings.first().map_or(384, |embedding| embedding.len());
         for embedding in embeddings {
             validate(embedding)?;
             anyhow::ensure!(embedding.len() == dim, "mixed embedding dimensions");
         }
         let fetch = limit.saturating_mul(OVERFETCH).max(OVERFETCH_FLOOR);
-        let (fetch, votes) = if dim == 768 {
+        let voting = uses_voting(model, dim);
+        let (fetch, votes) = if voting {
             let (fetch, votes) = search_limits(limit, embed_knn());
             (fetch, Some(i64::try_from(votes).unwrap_or(i64::MAX)))
         } else {
@@ -237,6 +246,7 @@ impl SearchBatch {
         };
         Ok(Self {
             dim,
+            voting,
             vectors: embeddings
                 .iter()
                 .map(|embedding| Vector::from(embedding.to_vec()))
@@ -250,7 +260,8 @@ impl SearchBatch {
     fn sql(&self) -> &'static str {
         match self.dim {
             384 => BATCH_SEARCH_384,
-            768 => BATCH_SEARCH_768,
+            768 if self.voting => BATCH_SEARCH_768,
+            768 => BATCH_SEARCH_768_MAX,
             _ => BATCH_SEARCH_OTHER,
         }
     }
