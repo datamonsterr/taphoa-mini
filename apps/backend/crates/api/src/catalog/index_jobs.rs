@@ -5,7 +5,7 @@ use crate::{
     AppState,
     events::{self, Event},
     recognition::service::CROP_PADDING,
-    storage::ObjectStore,
+    storage::{ObjectNotFound, ObjectStore},
 };
 use anyhow::{Context, ensure};
 use serde_json::json;
@@ -63,6 +63,8 @@ pub async fn enqueue(
 
 /// Queue products whose prototype is missing or stale in the active model. The
 /// partial unique index lets multiple instances perform the same startup sweep.
+/// A product whose latest same-model job failed is skipped until an image newer
+/// than that failure exists, so unfixable products are not retried every deploy.
 pub async fn enqueue_model_backfill(
     pool: &PgPool,
     model: &str,
@@ -73,6 +75,17 @@ pub async fn enqueue_model_backfill(
          SELECT p.store_id, p.id, $1 FROM products p
          WHERE NOT p.archived AND ($2::uuid IS NULL OR p.store_id=$2)
            AND EXISTS (SELECT 1 FROM product_images pi WHERE pi.product_id=p.id)
+           AND NOT EXISTS (
+                SELECT 1 FROM (
+                    SELECT status, updated_at FROM index_jobs
+                    WHERE product_id=p.id AND target_model=$1
+                    ORDER BY created_at DESC, id DESC LIMIT 1
+                ) last
+                WHERE last.status='failed' AND NOT EXISTS (
+                    SELECT 1 FROM product_images pi
+                    WHERE pi.product_id=p.id AND pi.created_at>last.updated_at
+                )
+           )
            AND NOT EXISTS (
                 SELECT 1 FROM product_prototypes pp
                 WHERE pp.product_id=p.id AND pp.model=$1
@@ -342,7 +355,7 @@ async fn process_next_inner(
                 &job,
                 format!("{error:#}"),
                 unavailable,
-                error.is::<profile::InsufficientViews>(),
+                error.is::<profile::InsufficientViews>() || error.is::<ObjectNotFound>(),
                 config,
             )
             .await?;

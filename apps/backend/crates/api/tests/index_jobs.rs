@@ -130,7 +130,7 @@ impl ObjectStore for MemStore {
             .unwrap()
             .get(key)
             .cloned()
-            .ok_or_else(|| anyhow::anyhow!("object {key} not found"))
+            .ok_or_else(|| taphoa_api::storage::ObjectNotFound(key.to_string()).into())
     }
 }
 
@@ -1406,5 +1406,96 @@ async fn profile_curation_insufficient_views_falls_back_to_submitted_references(
     assert_eq!(payload["data"]["index_status"], "ready");
     assert_eq!(payload["data"]["reference_count"], 3);
 
+    cleanup(&pool, store_id).await;
+}
+
+/// A reference whose object is gone (NoSuchKey) can never succeed: fail at once.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn missing_storage_object_fails_permanently_after_one_attempt() {
+    let _guard = serial_guard().await;
+    let pool = pool().await;
+    let storage = Arc::new(MemStore::default());
+    let embedder: Arc<dyn Embedder> = Arc::new(MockEmbedder);
+    let store_id = new_store(&pool).await;
+    let product_id = new_product(&pool, store_id).await;
+    let key = format!("img/{}.png", Uuid::new_v4());
+    let image_id = new_image(&pool, store_id, &storage, &key).await;
+    attach_image(&pool, product_id, image_id, 0).await;
+    storage.objects.lock().unwrap().remove(&key);
+    let mut tx = pool.begin().await.unwrap();
+    let job_id = enqueue(&mut tx, store_id, product_id).await.unwrap();
+    tx.commit().await.unwrap();
+
+    let processed = process_next(
+        &pool,
+        store_id,
+        embedder,
+        storage,
+        Arc::new(tokio::sync::Semaphore::new(2)),
+        &test_config(),
+    )
+    .await
+    .unwrap();
+    assert!(processed);
+    let (status, attempts, error): (String, i32, Option<String>) =
+        sqlx::query_as("SELECT status, attempts, last_error FROM index_jobs WHERE id=$1")
+            .bind(job_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!((status.as_str(), attempts), ("failed", 1), "{error:?}");
+    cleanup(&pool, store_id).await;
+}
+
+/// A failed backfill is not re-queued until a newer image gives it a reason to run.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL"]
+async fn backfill_skips_failed_same_model_job_until_new_image() {
+    let _guard = serial_guard().await;
+    let pool = pool().await;
+    let storage = MemStore::default();
+    let store_id = new_store(&pool).await;
+    let product_id = new_product(&pool, store_id).await;
+    let image = new_image(
+        &pool,
+        store_id,
+        &storage,
+        &format!("img/{}.png", Uuid::new_v4()),
+    )
+    .await;
+    attach_image(&pool, product_id, image, 0).await;
+    let model = format!("backfill-test-{}", Uuid::new_v4());
+
+    let backfill = || index_jobs::enqueue_model_backfill(&pool, &model, Some(store_id));
+    assert_eq!(backfill().await.unwrap(), 1);
+    assert_eq!(backfill().await.unwrap(), 0, "queued job is a conflict");
+    sqlx::query(
+        "UPDATE index_jobs SET status='failed', updated_at=now() WHERE product_id=$1 AND target_model=$2",
+    )
+    .bind(product_id)
+    .bind(&model)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(backfill().await.unwrap(), 0, "failed and nothing new");
+    let other = format!("{model}-other");
+    assert_eq!(
+        index_jobs::enqueue_model_backfill(&pool, &other, Some(store_id))
+            .await
+            .unwrap(),
+        1,
+        "a different model still backfills"
+    );
+
+    let newer = new_image(
+        &pool,
+        store_id,
+        &storage,
+        &format!("img/{}.png", Uuid::new_v4()),
+    )
+    .await;
+    attach_image(&pool, product_id, newer, 1).await;
+    assert_eq!(backfill().await.unwrap(), 1, "new image re-queues");
     cleanup(&pool, store_id).await;
 }

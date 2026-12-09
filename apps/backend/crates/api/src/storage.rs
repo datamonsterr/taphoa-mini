@@ -15,6 +15,12 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+/// The object does not exist (S3 `NoSuchKey`). Retrying cannot help, so callers
+/// detect it with `error.is::<ObjectNotFound>()`.
+#[derive(Debug, thiserror::Error)]
+#[error("object {0} not found")]
+pub struct ObjectNotFound(pub String);
+
 pub struct SignedUrl {
     pub url: String,
     pub expires_at: DateTime<Utc>,
@@ -283,7 +289,13 @@ impl ObjectStore for S3Store {
                 .bucket(&self.bucket)
                 .key(key)
                 .send()
-                .await?;
+                .await
+                .map_err(|error| match error.as_service_error() {
+                    Some(service) if service.is_no_such_key() => {
+                        anyhow::Error::new(ObjectNotFound(key.to_string())).context(error)
+                    }
+                    _ => anyhow::Error::new(error),
+                })?;
             Ok(object.body.collect().await?.into_bytes().to_vec())
         })
         .await
@@ -376,7 +388,7 @@ impl ObjectStore for MemoryObjectStore {
             .unwrap()
             .get(key)
             .cloned()
-            .ok_or_else(|| anyhow::anyhow!("object {key} not found"))
+            .ok_or_else(|| ObjectNotFound(key.to_string()).into())
     }
 
     async fn exists(&self, key: &str) -> anyhow::Result<bool> {
@@ -478,7 +490,7 @@ pub(crate) mod tests {
                 .unwrap()
                 .get(key)
                 .cloned()
-                .ok_or_else(|| anyhow::anyhow!("object {key} not found"))
+                .ok_or_else(|| ObjectNotFound(key.to_string()).into())
         }
         async fn exists(&self, key: &str) -> anyhow::Result<bool> {
             self.head_bucket().await?;
