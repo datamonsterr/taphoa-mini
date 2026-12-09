@@ -120,7 +120,13 @@ async fn attempt<T>(
     ),
 ) -> Result<T, ModelError> {
     let (kind, index, deadline) = site;
-    let span = telemetry::model_call_span(slug, kind, index, model.server_address());
+    let span = telemetry::model_call_span(
+        slug,
+        kind,
+        index,
+        model.server_address(),
+        model.provider_name(),
+    );
     let started = Instant::now();
     let result = match tokio::time::timeout_at(deadline.into(), run.instrument(span.clone())).await
     {
@@ -140,6 +146,7 @@ async fn attempt<T>(
         error: None,
         span_id: assistant::span_id(&span),
         generation_id: None,
+        provider: model.provider_name(),
     };
     match &result {
         Ok(value) => {

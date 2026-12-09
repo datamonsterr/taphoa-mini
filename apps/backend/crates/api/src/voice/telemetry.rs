@@ -29,8 +29,9 @@ pub struct CallRecord {
     pub finish_reason: Option<String>,
     pub error: Option<ModelError>,
     pub span_id: Option<String>,
-    /// OpenRouter generation id (`gen-...`).
+    /// Provider generation id (OpenRouter `gen-...`, Gemini `responseId`).
     pub generation_id: Option<String>,
+    pub provider: &'static str,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -68,13 +69,19 @@ pub fn utterance_span(id: Uuid, mode: &str, entry: &str) -> Span {
     )
 }
 
-pub fn model_call_span(model: &str, kind: &'static str, index: usize, address: &str) -> Span {
+pub fn model_call_span(
+    model: &str,
+    kind: &'static str,
+    index: usize,
+    address: &str,
+    provider: &'static str,
+) -> Span {
     tracing::info_span!(
         "voice model call",
         otel.name = "voice.model_call",
         otel.kind = "client",
         gen_ai.operation.name = "chat",
-        gen_ai.provider.name = "openrouter",
+        gen_ai.provider.name = provider,
         gen_ai.request.model = model,
         gen_ai.response.model = tracing::field::Empty,
         gen_ai.usage.input_tokens = tracing::field::Empty,
@@ -185,7 +192,7 @@ pub fn generations(
                     "$ai_trace_id": trace,
                     "$ai_session_id": utterance,
                     "$ai_model": call.response_model.as_deref().unwrap_or(&call.model),
-                    "$ai_provider": "openrouter",
+                    "$ai_provider": call.provider,
                     "$ai_input_tokens": call.usage.input_tokens,
                     "$ai_output_tokens": call.usage.output_tokens,
                     "$ai_latency": call.latency.as_secs_f64(),

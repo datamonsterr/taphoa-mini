@@ -7,6 +7,7 @@ pub mod audio;
 pub mod clean;
 pub mod config;
 mod draft;
+pub mod gemini;
 pub mod hint;
 pub mod matching;
 pub mod model;

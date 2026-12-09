@@ -108,6 +108,10 @@ pub trait VoiceModel: Send + Sync {
     fn server_address(&self) -> &str {
         "openrouter.ai"
     }
+    /// `gen_ai.provider.name` and `$ai_provider` for telemetry.
+    fn provider_name(&self) -> &'static str {
+        "openrouter"
+    }
     /// One audio-native call: transcript and parse together.
     async fn parse_audio(
         &self,
@@ -200,7 +204,7 @@ fn response_format() -> Value {
     json!({"type": "json_schema", "json_schema": {"name": "VoiceParse", "strict": true, "schema": voice_parse_schema()}})
 }
 
-fn language_note(language: Language) -> &'static str {
+pub(super) fn language_note(language: Language) -> &'static str {
     match language {
         Language::Vi => "Ngôn ngữ nói: vi",
         Language::En => "Spoken language: en",
@@ -310,7 +314,7 @@ fn generation_id_of(body: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn strip_fences(text: &str) -> &str {
+pub(super) fn strip_fences(text: &str) -> &str {
     let t = text.trim();
     let t = t
         .strip_prefix("```json")
@@ -420,6 +424,7 @@ fn http_error(status: u16, body: &Value) -> ModelError {
             matches!(
                 *s,
                 "openrouter_key_limit"
+                    | "openrouter_credits"
                     | "openrouter_account_balance"
                     | "openrouter_in_flight_budget"
             )

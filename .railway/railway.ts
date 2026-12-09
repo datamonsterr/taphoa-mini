@@ -120,6 +120,8 @@ export default defineRailway((ctx) => {
       // Set by the deploy workflow to the deployed git SHA.
       SERVICE_VERSION: preserve(),
       OPENROUTER_API_KEY: preserve(),
+      // Required when VOICE_MODEL_PROVIDER=gemini (direct Google Gemini voice calls).
+      GEMINI_API_KEY: preserve(),
       ZAI_API_KEY: preserve(),
       EXPO_ACCESS_TOKEN: preserve(),
       DECISIONS_MODEL: 'inception/mercury-decide',
@@ -141,7 +143,8 @@ export default defineRailway((ctx) => {
       ASSISTANT_FEEDBACK_QUESTION_ID: preserve(),
       // Optional per-environment survey comment question.
       ASSISTANT_FEEDBACK_COMMENT_QUESTION_ID: preserve(),
-      // Unset means openrouter; the backend refuses `scripted` unless VOICE_ALLOW_SCRIPTED=1.
+      // Unset means openrouter; `gemini` needs GEMINI_API_KEY and refuses VOICE_REQUIRE_ZDR=1;
+      // the backend refuses `scripted` unless VOICE_ALLOW_SCRIPTED=1.
       VOICE_MODEL_PROVIDER: preserve(),
       // Per-environment audio-native model order (default google/gemini-3.1-flash-lite,google/gemini-2.5-flash-lite).
       VOICE_MODELS: preserve(),

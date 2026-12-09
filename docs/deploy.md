@@ -281,6 +281,9 @@ usage costs for paid generations. Its default model list is
 OpenRouter can require **at least $0.50 of remaining key
 allowance for audio**, even when text requests succeed and the account has credit.
 If voice logs show `spend_limit`, HTTP/code `402`, and
+`limit_source=openrouter_credits` (also logged as `openrouter_account_balance`), the
+**account balance** is below the $0.50 audio minimum, not the key limit: top up the
+OpenRouter account (or switch voice to Gemini, below). With
 `limit_source=openrouter_key_limit`, raise the environment key's limit in
 [OpenRouter Settings → API Keys](https://openrouter.ai/settings/keys) so its remaining
 allowance stays above that minimum (leave headroom for ongoing usage). Keep a finite
@@ -289,6 +292,29 @@ requires updating Railway's `OPENROUTER_API_KEY`. Model/routing/timeout changes 
 resolve this rejection. Voice warnings retain the HTTP status, router code, limit
 source, and a bounded operational message prefix; unrecognized prose and provider
 raw metadata are redacted because they can contain request content.
+
+#### Voice on Gemini (no OpenRouter credit needed)
+
+Set `VOICE_MODEL_PROVIDER=gemini` and `GEMINI_API_KEY` (an
+[AI Studio](https://aistudio.google.com/apikey) key on a billing-enabled project) to call the
+Gemini API directly (`generativelanguage.googleapis.com`, `generateContent` with inline audio
+and a JSON response schema; key sent in `x-goog-api-key`). Understanding, transcription (the
+STT fallback) and the text parse all go to Gemini, so this mode makes no OpenRouter calls.
+The default is still `openrouter`.
+
+- Models are bare Gemini IDs. Defaults: `VOICE_MODELS=gemini-3.1-flash-lite,gemini-2.5-flash-lite`,
+  `VOICE_PARSE_MODELS=gemini-2.5-flash-lite,gemini-3.1-flash-lite`,
+  `VOICE_STT_MODEL=gemini-2.5-flash-lite`. Overrides accept bare IDs or `google/` slugs.
+- A missing `GEMINI_API_KEY` is a startup error in this mode.
+- `VOICE_REQUIRE_ZDR=1` is a startup error in this mode: the Gemini API offers no per-request
+  zero-data-retention switch (Google keeps prompts and outputs for abuse monitoring, 55 days
+  per the Gemini API usage policies), so the backend refuses to start rather than silently
+  ignore the flag. Keep `openrouter` if ZDR is required.
+- Failures keep the OpenRouter mapping: timeout, 429 as rate limited, other 4xx/5xx as
+  upstream errors, with the same redacted warning fields (`openrouter_code` carries the Gemini
+  HTTP code; the message is a bounded prefix plus the gRPC `status` such as
+  `RESOURCE_EXHAUSTED`). Telemetry reports `gemini` as the provider.
+- TTS (`VOICE_TTS_PROVIDER`) is ElevenLabs and independent of both providers.
 
 The scheduled `eval.yml` workflow checks `GET /api/v1/key` once a day using the
 repository's `OPENROUTER_API_KEY`. It opens one `budget-alert` issue when that
@@ -308,6 +334,8 @@ jobs can distinguish it from an evaluation failure.
 | `ASSISTANT_MODELS`                       | Z.AI defaults to `glm-5.3-flash`                                         | Per environment, `preserve()`                                                 |
 | `ZAI_API_KEY`                            | Required with the `zai` provider                                         | Per environment, `preserve()`                                                 |
 | `OPENROUTER_API_KEY`                     | Used by voice STT and the optional OpenRouter assistant provider         | Per environment, `preserve()`                                                 |
+| `GEMINI_API_KEY`                         | Required when `VOICE_MODEL_PROVIDER=gemini`                              | Per environment, `preserve()`                                                 |
+| `VOICE_MODEL_PROVIDER`                   | `openrouter` (default), `gemini` or `scripted`                           | Per environment, `preserve()`                                                 |
 | `ASSISTANT_ZAI_URL`                      | `https://api.z.ai/api/paas/v4/chat/completions`                          | Local mocks can override the default                                          |
 | `ASSISTANT_DAILY_MESSAGES_PER_STORE`     | `60` user messages per store per business day                            | Per environment, `preserve()`                                                 |
 | `ASSISTANT_ALLOW_EVAL_HEADERS`           | Backend default `0`; `1` enables eval run/model headers and pinned dates | Per environment, `preserve()`; `1` on `test` only, `0` or unset in production |
