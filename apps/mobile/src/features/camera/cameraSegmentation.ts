@@ -55,6 +55,7 @@ export function cameraSegmentPresentation(
   scan: Pick<Scan, 'detections'> | undefined,
   items: readonly Pick<CartLine, 'detectionId'>[] = [],
   pending: readonly { id: string }[] = [],
+  resolvedIds?: ReadonlySet<string>,
 ): ReadonlyMap<string, CameraSegmentPresentation> {
   const detections = scan?.detections ?? [];
   const colors = colorsForDetections(detections);
@@ -65,7 +66,8 @@ export function cameraSegmentPresentation(
       {
         color: colors[index]!,
         index: index + 1,
-        uncertain: match !== 'matched' || pendingIds.has(id),
+        uncertain:
+          !resolvedIds?.has(id) && (match !== 'matched' || pendingIds.has(id)),
       },
     ]),
   );
@@ -78,7 +80,7 @@ export function cameraSegmentPresentation(
     presentation.set(id, {
       color: scanDetectionColors[nextColor++ % scanDetectionColors.length]!,
       index: presentation.size + 1,
-      uncertain: pendingIds.has(id),
+      uncertain: !resolvedIds?.has(id) && pendingIds.has(id),
     });
   }
   return presentation;

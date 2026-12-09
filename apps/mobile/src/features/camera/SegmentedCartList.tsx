@@ -89,6 +89,7 @@ type Props = {
   pending?: PendingCartDetection[];
   presentation?: ReadonlyMap<string, CameraSegmentPresentation>;
   detectionIdsByRow?: ReadonlyMap<string, string[]>;
+  reviewRanks?: ReadonlyMap<string, number>;
   swapRequest?: { id: string };
   /** Cart rows use item.key or cartLineKey(item). Pending rows use detection.id. */
   highlightedId?: string | null;
@@ -121,6 +122,7 @@ type CartRow =
 type Row = CartRow & {
   segments: CameraSegmentPresentation[];
   uncertain: boolean;
+  reviewRank: number;
 };
 
 function CartScrollView({
@@ -143,6 +145,7 @@ export const SegmentedCartList = memo(function SegmentedCartList({
   pending,
   presentation,
   detectionIdsByRow,
+  reviewRanks,
   swapRequest,
   highlightedId,
   onHighlight,
@@ -192,14 +195,23 @@ export const SegmentedCartList = memo(function SegmentedCartList({
         return {
           ...row,
           segments,
+          reviewRank: Math.min(
+            ...ids.map(
+              (id) =>
+                (id === undefined ? undefined : reviewRanks?.get(id)) ??
+                Number.MAX_SAFE_INTEGER,
+            ),
+          ),
           uncertain:
             'detection' in row || segments.some((segment) => segment.uncertain),
         };
       })
       .sort(
-        (first, second) => Number(second.uncertain) - Number(first.uncertain),
+        (first, second) =>
+          first.reviewRank - second.reviewRank ||
+          Number(second.uncertain) - Number(first.uncertain),
       );
-  }, [detectionIdsByRow, items, pending, presentation]);
+  }, [detectionIdsByRow, items, pending, presentation, reviewRanks]);
   const highlightedIndex = rows.findIndex(({ id }) => id === highlightedId);
 
   useEffect(() => {

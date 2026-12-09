@@ -18,12 +18,11 @@ import {
   type CameraPointSegmentation,
 } from './cameraSegmentation';
 import { restoreLine, swapProduct } from './liveCameraCartEdits';
-import { useCameraReview } from './liveCameraReview';
+import { useCameraReview, type CameraScene } from './liveCameraReview';
 import type { ClientFeedbackEvent } from './liveMode';
 import {
   detectionBbox,
   resolveLiveDetections,
-  type LiveScan,
 } from './liveScanDetections';
 import type { PendingCartDetection } from './SegmentedCartList';
 import { useLiveAgent } from './useLiveAgent';
@@ -51,7 +50,7 @@ export function useLiveCameraScene({
   const t = useT(strings);
   const pendingRef = useRef<PendingCartDetection[]>([]);
   const [pending, setPending] = useState<PendingCartDetection[]>([]);
-  const [latest, setLatest] = useState<LiveScan>();
+  const [latest, setLatest] = useState<CameraScene>();
   const [highlightedId, setHighlightedId] = useState<string>();
   const [swapRequest, setSwapRequest] = useState<{ id: string }>();
   const [missed, setMissed] = useState<MissedItem>();
@@ -75,7 +74,7 @@ export function useLiveCameraScene({
     clearSegmentation();
   }, [clearSegmentation, updatePending]);
   const applyDetections = useCallback(
-    (scene: LiveScan, preserveMissed?: string) => {
+    (scene: CameraScene, preserveMissed?: string) => {
       const resolved = resolveLiveDetections(
         scene,
         scene.visible,
@@ -88,7 +87,17 @@ export function useLiveCameraScene({
         ...resolved.pending,
         ...pendingRef.current.filter(({ id }) => id === preserveMissed),
       ]);
-      setLatest(resolved.scene);
+      // Keep review rows in their original positions as the seller resolves them.
+      // The next capture starts a new review order.
+      const reviewOrder = scene.reviewOrder ?? [
+        ...new Set([
+          ...resolved.pending.map(({ id }) => id),
+          ...scene.visible.flatMap(({ id, match }) =>
+            match === 'matched' ? [] : [id],
+          ),
+        ]),
+      ];
+      setLatest({ ...scene, ...resolved.scene, reviewOrder });
     },
     [unnamed, updatePending],
   );
@@ -175,7 +184,11 @@ export function useLiveCameraScene({
   });
   useEffect(() => () => segmentRequest.current?.abort(), []);
 
-  const replaceProduct = (item: CartLine, product: DraftProduct) => {
+  const replaceProduct = (
+    item: CartLine,
+    product: DraftProduct,
+    resolveReview = false,
+  ) => {
     const restoreLine = swapProduct(item, product);
     if (!restoreLine) return;
     const scanId = latest?.scan.id;
@@ -184,12 +197,17 @@ export function useLiveCameraScene({
         id === item.detectionId ||
         (!item.unitId && productId === item.productId),
     );
+    const newlyResolved = resolveReview
+      ? (detectionIdsByRow.get(cartLineKey(item)) ?? []).filter(
+          (id) => !latest?.resolvedIds?.has(id),
+        )
+      : [];
     const missedId =
       !item.unitId && missed?.productId === item.productId
         ? missed.id
         : undefined;
     const updateSceneProduct = (restore: boolean) => {
-      if (previousProducts.length)
+      if (previousProducts.length || newlyResolved.length)
         setLatest((current) => {
           if (!current || current.scan.id !== scanId) return current;
           const products = new Map(current.products);
@@ -198,7 +216,12 @@ export function useLiveCameraScene({
               products.set(id, restore ? previous : product.id);
             }
           }
-          return { ...current, products };
+          const resolvedIds = new Set(current.resolvedIds);
+          for (const id of newlyResolved) {
+            if (restore) resolvedIds.delete(id);
+            else resolvedIds.add(id);
+          }
+          return { ...current, products, resolvedIds };
         });
       if (missedId)
         setMissed((current) =>
@@ -219,7 +242,7 @@ export function useLiveCameraScene({
     product: DraftProduct,
     swapped?: Promise<string | undefined>,
   ) => {
-    const restore = replaceProduct(item, product);
+    const restore = replaceProduct(item, product, true);
     if (!restore) return;
     offerUndo(
       fill(t('segmentSwapDone'), { name: product.name }),
@@ -308,6 +331,7 @@ export function useLiveCameraScene({
           ...current,
           added: new Map(current.added).set(id, product.id),
           products: new Map(current.products).set(id, product.id),
+          resolvedIds: new Set(current.resolvedIds).add(id),
         },
     );
     if (fromCamera) setMissed({ ...missed, productId: product.id });
@@ -468,7 +492,7 @@ export function useLiveCameraScene({
         : undefined;
 
   const missedProduct = missed && getDetectionProduct(missed.id);
-  const { presentation, detectionIdsByRow } = useCameraReview({
+  const { presentation, detectionIdsByRow, reviewRanks } = useCameraReview({
     latest,
     missedId: missed?.id,
     lines,
@@ -524,6 +548,7 @@ export function useLiveCameraScene({
     swapRequest,
     presentation,
     detectionIdsByRow,
+    reviewRanks,
     missedProduct,
     dismissPending,
     confirmDetection,

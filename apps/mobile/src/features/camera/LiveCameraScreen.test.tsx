@@ -24,6 +24,7 @@ import { PayScreen } from '@/features/pay/PayScreen';
 import { buildVietQr } from '@/features/pay/vietqr';
 
 import { CameraScreen } from './CameraScreen';
+import * as liveScanDetections from './liveScanDetections';
 import type { ObjectDetectionProps } from './NativeLivePreview';
 import { initialQuickEnroll, useQuickEnrollStore } from './quickEnroll';
 import { uploadPartsAsBlobs } from './testing';
@@ -396,16 +397,34 @@ test.each(['tap', 'swipe'])(
   },
 );
 
-test('shows ambiguous alternatives and only bills the candidate the seller chooses', async () => {
-  jest.spyOn(images, 'createScan').mockResolvedValue({
-    ...scanResult,
-    detections: [{ ...scanResult.detections[0]!, match: 'ambiguous' }],
-  });
+test('confirming a pending suggestion clears review and keeps the row in place', async () => {
+  const cola = { ...scanResult.detections[0]!, match: 'ambiguous' as const };
+  const water = {
+    ...cola,
+    id: 'detection-water',
+    bbox: [500, 110, 250, 300],
+    candidates: [
+      { ...cola.candidates[0]!, product_id: 'water', name: 'Nước bàn' },
+    ],
+  };
+  jest
+    .spyOn(images, 'createScan')
+    .mockResolvedValueOnce({ ...scanResult, detections: [cola, water] })
+    .mockResolvedValueOnce({
+      ...scanResult,
+      id: 'next-scan',
+      detections: [{ ...water, id: 'next-water' }],
+    });
   const onFeedbackEdit = jest.fn();
   await renderCamera({ onFeedbackEdit });
+  await fireEvent(screen.getByTestId('live-camera-finder'), 'layout', {
+    nativeEvent: { layout: { width: 360, height: 480 } },
+  });
   await shoot();
 
-  expect(await screen.findByText('Chọn sản phẩm để thêm')).toBeOnTheScreen();
+  expect(
+    await screen.findByRole('button', { name: '? 1 · Coca bàn · 12.000đ' }),
+  ).toBeVisible();
   expect(
     screen.getByRole('button', { name: 'Thêm Coca bàn, 12.000đ' }),
   ).toBeOnTheScreen();
@@ -421,7 +440,22 @@ test('shows ambiguous alternatives and only bills the candidate the seller choos
       detectionId: 'detection-live',
     }),
   ]);
-  expect(screen.queryByText('Chọn sản phẩm để thêm')).toBeNull();
+  const resolvedSegment = screen.getByRole('button', {
+    name: '1 · Trà bàn · 15.000đ',
+  });
+  expect(
+    within(resolvedSegment).getByTestId('camera-segmentation-highlight'),
+  ).toHaveStyle({
+    borderStyle: 'solid',
+  });
+  const settledRow = screen.getByRole('button', { name: 'Chọn Trà bàn' });
+  expect(within(settledRow).queryByText('Kiểm tra')).toBeNull();
+  expect(
+    screen.getAllByRole('button', { name: /^Chọn (Trà bàn|ảnh Nước bàn)/ }),
+  ).toEqual([
+    settledRow,
+    screen.getByRole('button', { name: 'Chọn ảnh Nước bàn, cần kiểm tra' }),
+  ]);
   expect(onFeedbackEdit).toHaveBeenCalledWith(
     expect.objectContaining({
       type: 'tap_add',
@@ -430,6 +464,109 @@ test('shows ambiguous alternatives and only bills the candidate the seller choos
       selectedProductId: 'tea',
     }),
   );
+
+  await fireEvent.press(screen.getByRole('button', { name: 'Đổi Trà bàn' }));
+  await fireEvent.press(
+    screen.getByRole('button', { name: 'Đổi sang Coca bàn, 12.000đ' }),
+  );
+  await fireEvent.press(screen.getByRole('button', { name: 'Hoàn tác' }));
+  const restoredSegment = screen.getByRole('button', {
+    name: '1 · Trà bàn · 15.000đ',
+  });
+  expect(
+    within(restoredSegment).getByTestId('camera-segmentation-highlight'),
+  ).toHaveStyle({
+    borderStyle: 'solid',
+  });
+
+  await retake();
+  await shoot();
+  const nextPending = await screen.findByRole('button', {
+    name: 'Chọn ảnh Nước bàn, cần kiểm tra',
+  });
+  expect(
+    screen.getAllByRole('button', { name: /^Chọn (Trà bàn|ảnh Nước bàn)/ }),
+  ).toEqual([
+    nextPending,
+    screen.getByRole('button', { name: 'Chọn Trà bàn' }),
+  ]);
+});
+
+test('swapping a billed ambiguous detection clears review until undo restores it, without reordering rows', async () => {
+  const cola = { ...scanResult.detections[0]!, match: 'ambiguous' as const };
+  const water = {
+    ...cola,
+    id: 'detection-water',
+    bbox: [500, 110, 250, 300],
+    candidates: [
+      { ...cola.candidates[0]!, product_id: 'water', name: 'Nước bàn' },
+    ],
+  };
+  jest
+    .spyOn(images, 'createScan')
+    .mockResolvedValue({ ...scanResult, detections: [cola, water] });
+  const resolve = liveScanDetections.resolveLiveDetections;
+  // Exercise already-billed ambiguous lines while preserving the original match status in the UI.
+  jest
+    .spyOn(liveScanDetections, 'resolveLiveDetections')
+    .mockImplementationOnce((scene, visible, acceptMatches, unnamed) => {
+      const billable = {
+        ...scene.scan,
+        detections: scene.scan.detections.map((detection) => ({
+          ...detection,
+          match: 'matched' as const,
+        })),
+      };
+      const result = resolve(
+        { ...scene, scan: billable },
+        visible,
+        acceptMatches,
+        unnamed,
+      );
+      return { ...result, scene: { ...result.scene, scan: scene.scan } };
+    });
+  await renderCamera();
+  await fireEvent(screen.getByTestId('live-camera-finder'), 'layout', {
+    nativeEvent: { layout: { width: 360, height: 480 } },
+  });
+  await shoot();
+
+  const outline = (name: string) =>
+    within(screen.getByRole('button', { name })).getByTestId(
+      'camera-segmentation-outline-detection-live',
+    );
+  const reviewSegment = '? 1 · Coca bàn · 12.000đ';
+  await screen.findByRole('button', { name: reviewSegment });
+  expect(outline(reviewSegment)).toHaveStyle({ borderStyle: 'dashed' });
+  const reviewRow = 'Chọn Coca bàn, cần kiểm tra';
+  expect(
+    within(screen.getByRole('button', { name: reviewRow })).getByText(
+      'Kiểm tra',
+    ),
+  ).toBeVisible();
+
+  await fireEvent.press(
+    screen.getByRole('button', { name: 'Đổi sang Trà bàn, 15.000đ' }),
+  );
+  expect(outline('1 · Trà bàn · 15.000đ')).toHaveStyle({
+    borderStyle: 'solid',
+  });
+  const settledRow = screen.getByRole('button', { name: 'Chọn Trà bàn' });
+  expect(within(settledRow).queryByText('Kiểm tra')).toBeNull();
+  expect(
+    screen.getAllByRole('button', { name: /^Chọn (Trà bàn|Nước bàn)/ }),
+  ).toEqual([
+    settledRow,
+    screen.getByRole('button', { name: 'Chọn Nước bàn, cần kiểm tra' }),
+  ]);
+
+  await fireEvent.press(screen.getByRole('button', { name: 'Hoàn tác' }));
+  expect(outline(reviewSegment)).toHaveStyle({ borderStyle: 'dashed' });
+  expect(
+    within(screen.getByRole('button', { name: reviewRow })).getByText(
+      'Kiểm tra',
+    ),
+  ).toBeVisible();
 });
 
 test('shows multiple identified items without asking for a count or speaking', async () => {

@@ -6,6 +6,11 @@ import { cameraSegmentPresentation } from './cameraSegmentation';
 import type { LiveScan } from './liveScanDetections';
 import type { PendingCartDetection } from './SegmentedCartList';
 
+export type CameraScene = LiveScan & {
+  resolvedIds?: ReadonlySet<string>;
+  reviewOrder?: readonly string[];
+};
+
 /** Shared colour, index and uncertainty for every camera segment and cart row. */
 export function useCameraReview({
   latest,
@@ -14,21 +19,33 @@ export function useCameraReview({
   pending,
   getDetectionProduct,
 }: {
-  latest?: LiveScan;
+  latest?: CameraScene;
   missedId?: string;
   lines: readonly CartLine[];
   pending: readonly PendingCartDetection[];
   getDetectionProduct: (id: string) => CartLine | undefined;
 }) {
   const scan = latest?.scan;
+  const resolvedIds = latest?.resolvedIds;
   const presentation = useMemo(
     () =>
       cameraSegmentPresentation(
         scan,
         missedId ? [...lines, { detectionId: missedId }] : lines,
         pending,
+        resolvedIds,
       ),
-    [lines, missedId, pending, scan],
+    [lines, missedId, pending, resolvedIds, scan],
+  );
+  const reviewOrder = latest?.reviewOrder;
+  const reviewRanks = useMemo(
+    () =>
+      new Map(
+        [...(reviewOrder ?? []), ...(missedId ? [missedId] : [])].map(
+          (id, index) => [id, index],
+        ),
+      ),
+    [missedId, reviewOrder],
   );
   const detectionIdsByRow = new Map<string, string[]>();
   for (const id of [
@@ -42,5 +59,5 @@ export function useCameraReview({
     if (ids) ids.push(id);
     else detectionIdsByRow.set(key, [id]);
   }
-  return { presentation, detectionIdsByRow };
+  return { presentation, detectionIdsByRow, reviewRanks };
 }

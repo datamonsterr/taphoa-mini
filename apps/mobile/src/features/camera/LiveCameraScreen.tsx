@@ -389,6 +389,7 @@ export function LiveCameraScreen({
             pending,
             presentation: scene.presentation,
             detectionIdsByRow: scene.detectionIdsByRow,
+            reviewRanks: scene.reviewRanks,
             swapRequest: scene.swapRequest,
             onConfirm: confirmDetection,
             onRequestProduct: requestProduct,

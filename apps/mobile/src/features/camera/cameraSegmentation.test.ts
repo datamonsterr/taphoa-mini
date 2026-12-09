@@ -92,6 +92,34 @@ test('links detections and cart rows without renumbering for pending-first displ
   });
 });
 
+test('seller resolution clears uncertainty without changing a detection’s color or index', () => {
+  const scan = {
+    detections: ['resolved', 'in-review'].map((id): Detection => ({
+      id,
+      bbox: [0, 0, 1, 1],
+      score: 1,
+      match: 'ambiguous',
+      candidates: [],
+    })),
+  };
+  const cart = [{ detectionId: 'resolved' }];
+  const pending = [{ id: 'in-review' }];
+  const before = cameraSegmentPresentation(scan, cart, pending);
+  const after = cameraSegmentPresentation(
+    scan,
+    cart,
+    pending,
+    new Set(['resolved']),
+  );
+
+  expect(before.get('resolved')?.uncertain).toBe(true);
+  expect(after.get('resolved')).toEqual({
+    ...before.get('resolved'),
+    uncertain: false,
+  });
+  expect(after.get('in-review')).toEqual(before.get('in-review'));
+});
+
 test('projects cover bounds and inverts a tap through the centered crop', () => {
   const geometry = cameraSegmentationGeometry(image, view, 'cover')!;
   expect(geometry.imageRect).toMatchObject({
