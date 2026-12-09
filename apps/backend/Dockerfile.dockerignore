@@ -3,6 +3,14 @@
 !apps/
 !apps/backend/
 !apps/backend/**
+!infra/
+!infra/edge-infer/
+!infra/edge-infer/fetch-models.py
+!infra/edge-infer/testdata/
+!infra/edge-infer/testdata/models.json
+!ml/
+!ml/edge/
+!ml/edge/models.json
 apps/backend/target/
 # Worktree-specific target paths are not portable inside the build image.
 apps/backend/.cargo/

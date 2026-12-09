@@ -48,6 +48,7 @@ jobs:
       - run: pnpm --filter @taphoa/edge-infer lint
       - run: pnpm --filter @taphoa/edge-infer typecheck
       - run: pnpm --filter @taphoa/edge-infer test
+      - run: python3 -m unittest discover -s infra/edge-infer -p 'test_fetch_models.py'
       - name: Build CPU image with stub models
         run: |
           docker build --platform linux/amd64 --provenance=false --file infra/edge-infer/Dockerfile \

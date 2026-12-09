@@ -8,6 +8,19 @@ use image::RgbImage;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[test]
+fn typesafe_requires_a_nonempty_key_to_enable_system1() {
+    for (key, enabled) in [(None, false), (Some("  "), false), (Some("test-key"), true)] {
+        let system = System1::from_config(|name| match name {
+            "SYSTEM1_PROVIDER" => Some("typesafe".into()),
+            "TYPESAFE_API_KEY" => key.map(str::to_string),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(system.enabled(), enabled);
+    }
+}
+
+#[test]
 fn basket_gate() {
     let cases = [
         ("empty", vec![], false, false),

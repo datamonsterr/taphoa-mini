@@ -3,6 +3,7 @@ use anyhow::{Context, bail};
 use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD_INDIFFERENT};
 use std::{
     path::{Path, PathBuf},
+    process::Command,
     sync::Arc,
 };
 use taphoa_recognition::ocr::VietOcr;
@@ -92,6 +93,8 @@ pub struct Config {
     pub siglip2_model: Option<PathBuf>,
     pub embedder_name: String,
     pub edge_card: Option<Arc<taphoa_recognition::edge::ModelCard>>,
+    edge_card_path: Option<PathBuf>,
+    edge_model_dir: PathBuf,
     pub edge_segmenter: bool,
     pub edge_ort_threads: usize,
     pub embed_threads: usize,
@@ -129,29 +132,37 @@ impl Config {
             Some("edge") => true,
             _ => bail!("SEGMENTER must be sam or edge"),
         };
-        let edge_card = get("EDGE_MODELS_CARD")
+        let edge_card_path = get("EDGE_MODELS_CARD").map(PathBuf::from);
+        let edge_model_dir = get("MODEL_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("models"));
+        let edge_card = edge_card_path
+            .as_deref()
             .map(|path| {
-                let model_dir = get("MODEL_DIR")
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| PathBuf::from("models"));
-                taphoa_recognition::edge::ModelCard::load(Path::new(&path), &model_dir)
-                    .with_context(|| format!("load EDGE_MODELS_CARD {path}"))
+                taphoa_recognition::edge::ModelCard::load(path, &edge_model_dir)
+                    .with_context(|| format!("load EDGE_MODELS_CARD {}", path.display()))
                     .map(Arc::new)
             })
             .transpose()?;
         if (edge_segmenter || embedder_name == "edge") && edge_card.is_none() {
             bail!("edge models require EDGE_MODELS_CARD");
         }
-        if get("INFERENCE_URL").is_some() != get("INFERENCE_TOKEN").is_some() {
-            bail!("set both INFERENCE_URL and INFERENCE_TOKEN, or neither");
-        }
+        let inference_url = get("INFERENCE_URL").filter(|url| !url.trim().is_empty());
+        let inference_token = inference_url
+            .as_ref()
+            .map(|_| {
+                get("INFERENCE_TOKEN")
+                    .filter(|token| !token.trim().is_empty())
+                    .context("INFERENCE_TOKEN is required when INFERENCE_URL is set")
+            })
+            .transpose()?;
         let inference_allow_plaintext = match get("INFERENCE_ALLOW_PLAINTEXT").as_deref() {
             None | Some("0") => false,
             Some("1") => true,
             _ => bail!("INFERENCE_ALLOW_PLAINTEXT must be 0 or 1"),
         };
-        if let Some(url) = get("INFERENCE_URL") {
-            crate::remote_models::validate_url(&url, inference_allow_plaintext)?;
+        if let Some(url) = &inference_url {
+            crate::remote_models::validate_url(url, inference_allow_plaintext)?;
         }
         let clerk = ClerkSettings::from_lookup(&get)?;
         if clerk.is_none() {
@@ -237,8 +248,8 @@ impl Config {
             ocr_decoder,
             ocr_vocab,
             ocr_threads,
-            inference_url: get("INFERENCE_URL"),
-            inference_token: get("INFERENCE_TOKEN"),
+            inference_url,
+            inference_token,
             inference_allow_plaintext,
             model_idle_unload_secs: get("MODEL_IDLE_UNLOAD_SECS")
                 .unwrap_or_else(|| "900".into())
@@ -259,6 +270,8 @@ impl Config {
             siglip2_model: get("SIGLIP2_MODEL_PATH").map(PathBuf::from),
             embedder_name,
             edge_card,
+            edge_card_path,
+            edge_model_dir,
             edge_segmenter,
             edge_ort_threads: taphoa_recognition::edge::ort_threads(
                 get("EDGE_ORT_THREADS").as_deref(),
@@ -349,12 +362,32 @@ impl Config {
         }
     }
 
+    pub(crate) fn ensure_edge_artifact(&self, role: &str, path: &Path) -> anyhow::Result<()> {
+        if path.try_exists()? {
+            return Ok(());
+        }
+        let card = self
+            .edge_card_path
+            .as_deref()
+            .context("missing edge model card")?;
+        let status = Command::new("python3")
+            .arg("/usr/local/libexec/fetch-edge-models.py")
+            .arg(card)
+            .arg(&self.edge_model_dir)
+            .args(["0", role])
+            .status()
+            .context("run edge model downloader")?;
+        anyhow::ensure!(status.success(), "edge {role} download failed ({status})");
+        Ok(())
+    }
+
     pub fn embedder(&self) -> anyhow::Result<Option<Arc<dyn Embedder>>> {
         if self.embedder_name == "mock" {
             return Ok(Some(Arc::new(taphoa_recognition::MockEmbedder)));
         }
         if self.embedder_name == "edge" {
             let card = self.edge_card.as_ref().context("missing edge model card")?;
+            self.ensure_edge_artifact("embedder", &card.embedder.model.path)?;
             return Ok(Some(Arc::new(OnnxEmbedder::load_edge(
                 &card.embedder,
                 self.edge_ort_threads,
@@ -669,6 +702,36 @@ mod tests {
 
 #[cfg(test)]
 mod deployment_variables_tests {
+    use super::*;
+
+    #[test]
+    fn missing_worker_url_keeps_edge_models_local() {
+        let config = |url: Option<&str>, token: Option<&str>| {
+            Config::from_lookup(|name| match name {
+                "CLERK_ISSUER" => Some("https://test.clerk.example".into()),
+                "EMBEDDER" | "SEGMENTER" => Some("edge".into()),
+                "EDGE_MODELS_CARD" => Some(
+                    concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/../recognition/tests/fixtures/edge-models.json"
+                    )
+                    .into(),
+                ),
+                "INFERENCE_URL" => url.map(str::to_string),
+                "INFERENCE_TOKEN" => token.map(str::to_string),
+                _ => None,
+            })
+        };
+        for url in [None, Some("")] {
+            let config = config(url, Some("retained-token")).unwrap();
+            assert!(config.edge_segmenter);
+            assert!(config.edge_card.is_some());
+            assert!(config.inference_url.is_none());
+            assert!(config.inference_token.is_none());
+        }
+        assert!(config(Some("https://inference.example"), None).is_err());
+    }
+
     #[test]
     fn new_inference_variables_are_preserved_and_documented() {
         let railway = include_str!(concat!(

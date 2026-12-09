@@ -57,10 +57,12 @@ impl LazyModels {
                 .expect("validated edge config")
                 .detector
                 .clone();
-            let threads = config.edge_ort_threads;
+            let config = config.clone();
             Some(ModelHolder::new("edge-detector", idle, move || {
+                config.ensure_edge_artifact("detector", &spec.model.path)?;
                 Ok(Arc::new(taphoa_recognition::edge::XyxyDetector::load(
-                    &spec, threads,
+                    &spec,
+                    config.edge_ort_threads,
                 )?))
             }))
         } else {

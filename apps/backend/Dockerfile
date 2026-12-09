@@ -35,17 +35,23 @@ RUN /scripts/fetch-onnxruntime.sh && mkdir -p /opt/models \
     && if [ "$SKIP_MODELS" != "1" ]; then FETCH_SIGLIP2="$FETCH_SIGLIP2" /scripts/fetch-models.sh; fi
 
 FROM debian:bookworm-slim AS runtime
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl libstdc++6 libgomp1 \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl libstdc++6 libgomp1 python3 \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --system --uid 10001 --create-home app
+    && useradd --system --uid 10001 --create-home app \
+    && mkdir -p /opt/models \
+    && install -d -o app -g app /opt/models/edge
 WORKDIR /app
 COPY --from=builder /taphoa-api /usr/local/bin/taphoa-api
 COPY --from=assets /opt/onnxruntime/lib/ /opt/onnxruntime/lib/
 COPY --from=assets /opt/onnxruntime/LICENSE /opt/onnxruntime/LICENSE
 COPY --from=assets /opt/onnxruntime/ThirdPartyNotices.txt /opt/onnxruntime/ThirdPartyNotices.txt
 COPY --from=assets --chown=app:app /opt/models/ /app/models/
+ARG MODELS_CARD=ml/edge/models.json
+COPY ${MODELS_CARD} /opt/models/models.json
+COPY infra/edge-infer/fetch-models.py /usr/local/libexec/fetch-edge-models.py
 ENV PORT=8080 LOG_FORMAT=json \
     ORT_DYLIB_PATH=/opt/onnxruntime/lib/libonnxruntime.so.1.23.2 \
+    MODEL_DIR=/opt/models/edge EDGE_MODELS_CARD=/opt/models/models.json \
     SAM_ENCODER_PATH=/app/models/mobile_sam_image_encoder.onnx \
     SAM_DECODER_PATH=/app/models/sam_mask_decoder_multi.onnx \
     EMBEDDER=dinov2 EMBED_THREADS=4 \

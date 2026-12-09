@@ -145,11 +145,17 @@ impl System1 {
         let value = |key, default: &str| get(key).unwrap_or_else(|| default.into());
         let provider: Arc<dyn System1Provider> = match value("SYSTEM1_PROVIDER", "off").as_str() {
             "off" => return Ok(Self::default()),
-            "typesafe" => Arc::new(TypesafeJev::new(
-                &value("JEV_URL", "https://api.typesafe.ai/v1/systemone"),
-                &value("TYPESAFE_API_KEY", ""),
-                &value("JEV_MODEL", "jev-1.14.0"),
-            )?),
+            "typesafe" => {
+                let key = value("TYPESAFE_API_KEY", "");
+                if key.trim().is_empty() {
+                    return Ok(Self::default());
+                }
+                Arc::new(TypesafeJev::new(
+                    &value("JEV_URL", "https://api.typesafe.ai/v1/systemone"),
+                    &key,
+                    &value("JEV_MODEL", "jev-1.14.0"),
+                )?)
+            }
             "openrouter" => Arc::new(OpenRouterVlm::new(
                 &value(
                     "SYSTEM1_OPENROUTER_URL",

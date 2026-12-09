@@ -96,9 +96,17 @@ export default defineRailway((ctx) => {
       OCR_THREADS: preserve(),
       // Lazy model family idle timeout; backend defaults to 900 seconds (0 disables unload).
       MODEL_IDLE_UNLOAD_SECS: preserve(),
-      // Optional owner-hosted inference worker; lazy CPU models remain the fallback.
+      EMBEDDER: 'edge',
+      SEGMENTER: 'edge',
+      EDGE_MODELS_CARD: '/opt/models/models.json',
+      // Read-only Hugging Face token for the first local load of each pinned model.
+      HF_TOKEN: preserve(),
+      // Optional Cloudflare Worker; the image includes the same models for lazy local inference.
       INFERENCE_URL: preserve(),
       INFERENCE_TOKEN: preserve(),
+      // The backend keeps System-1 off when the TypeSafe key is absent.
+      SYSTEM1_PROVIDER: ctx.isEnvironment('production') ? 'typesafe' : 'off',
+      TYPESAFE_API_KEY: preserve(),
       // Opt in only when the outer network transport is already encrypted.
       INFERENCE_ALLOW_PLAINTEXT: preserve(),
       // Shared recognition provider settings; Railway keeps the default CPU provider.
