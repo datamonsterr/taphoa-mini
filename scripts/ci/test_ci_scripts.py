@@ -375,6 +375,45 @@ class LatencyConnectionReuse(unittest.TestCase):
         self.assertEqual(len(accepted), 1, f"expected 1 connection, got {len(accepted)}")
 
 
+class LatencyServerTiming(unittest.TestCase):
+    """latency_check.py must judge Server-Timing app time when every response has it."""
+
+    def serve(self, header):
+        class Timed(Handler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self):  # noqa: N802
+                time.sleep(0.05)
+                self.send_response(200)
+                if header:
+                    self.send_header("Server-Timing", header)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Timed)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_address[1]}"
+
+    def check(self, url, budget):
+        return run(["python3", "-I", str(HERE / "latency_check.py"), url, "/healthz", "5", budget])
+
+    def test_server_time_passes_despite_slow_round_trip(self):
+        out = self.check(self.serve("db;dur=3.0, app;dur=0.4"), "20")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("server p95=0.4ms", out.stdout)
+
+    def test_slow_server_time_fails(self):
+        out = self.check(self.serve("app;dur=900"), "400")
+        self.assertNotEqual(out.returncode, 0)
+
+    def test_missing_header_falls_back_to_round_trip(self):
+        out = self.check(self.serve(None), "20")
+        self.assertNotEqual(out.returncode, 0)
+
+
 class RailwayEnv(unittest.TestCase):
     def test_build_env_uses_public_proxies_and_bucket(self):
         import importlib.util
