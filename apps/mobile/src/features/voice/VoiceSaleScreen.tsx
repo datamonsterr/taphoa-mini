@@ -2,11 +2,10 @@ import type { VoiceUtterance } from '@taphoa/api-client';
 import * as Haptics from 'expo-haptics';
 import { onlineManager } from '@tanstack/react-query';
 import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
-import { Check } from '@/components/icons';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, Linking, StyleSheet, View } from 'react-native';
+import { AppState } from 'react-native';
 
-import { Icon, Sheet, Text } from '@/components/ui';
+import { Sheet } from '@/components/ui';
 import { capture } from '@/lib/analytics';
 import { useCreateSale } from '@/lib/api';
 import { formatVnd } from '@/lib/format';
@@ -14,12 +13,10 @@ import { fill, useT } from '@/lib/i18n';
 import { newUuid } from '@/lib/uuid';
 import { useCartStore } from '@/stores/cart';
 import { useSettingsStore } from '@/stores/settings';
-import { colors, radius, space, typography } from '@/theme';
 
 import { assistantHref } from '../assistant/route';
 import { CustomerPicker } from '../debts/CustomerPicker';
 import { classifyFailure, postOutcome, useVoiceUtterance } from './api';
-import { CatalogSearch } from './CatalogSearch';
 import {
   activeLines,
   cartLines,
@@ -34,56 +31,26 @@ import {
   type DraftAction,
   type DraftProduct,
 } from './draft';
-import { DraftView } from './DraftView';
-import { FallbackPane } from './FallbackPane';
 import { fixtureName, type VoiceClip } from './fixture';
 import { ListeningView } from './ListeningView';
-import { PriceEditor } from './PriceEditor';
 import {
   isExternalEntry,
   parseEntry,
   parseReturnToPrevious,
   type VoiceRouteParams,
 } from './route';
-import { StatusPanel } from './StatusPanel';
 import { voiceStrings } from './strings';
 import { UnderstandingView } from './UnderstandingView';
 import { recorderAvailable, useVoiceRecorder } from './useVoiceRecorder';
 import { useVoiceSettings } from './voiceSettings';
 import { voiceExit } from './voiceExit';
 
+import { VoiceDraftEditor, type Editing } from './VoiceDraftEditor';
+import { HEIGHTS, type Phase } from './voiceSalePhase';
+import { VoiceSaleStatus } from './VoiceSaleStatus';
+
 /** How long the green "sold" state shows before the sheet leaves. */
 export const SUCCESS_MS = 900;
-
-type Phase =
-  | 'listening'
-  | 'understanding'
-  | 'draft'
-  | 'noSpeech'
-  | 'quota'
-  | 'fallback'
-  | 'chat'
-  | 'permission'
-  | 'error'
-  | 'search'
-  | 'done';
-
-/** Which sub-view of the draft is open: a price keypad, or the catalog search for one line. */
-type Editing = { kind: 'price' | 'search'; id: string } | null;
-
-const HEIGHTS: Record<Phase, number> = {
-  listening: 488,
-  understanding: 420,
-  draft: 724,
-  noSpeech: 420,
-  quota: 420,
-  fallback: 520,
-  chat: 420,
-  permission: 420,
-  error: 420,
-  search: 620,
-  done: 420,
-};
 
 const join = (a: string, b: string) => [a, b].filter(Boolean).join(' ');
 
@@ -381,9 +348,6 @@ export function VoiceSaleScreen() {
     [router],
   );
 
-  const editedLine = editing
-    ? draft?.lines.find((l) => l.id === editing.id)
-    : undefined;
   const micMode = isExternalEntry(entry) ? 'toggle' : 'hold';
   const adding = draft
     ? status === 'recording' || status === 'starting'
@@ -418,42 +382,12 @@ export function VoiceSaleScreen() {
     );
   else if (shown === 'understanding')
     body = <UnderstandingView onCancel={abandon} />;
-  else if (
-    shown === 'draft' &&
-    draft &&
-    editing?.kind === 'price' &&
-    editedLine
-  )
-    body = (
-      <PriceEditor
-        name={editedLine.product?.name || editedLine.spoken}
-        initial={editedLine.unitPrice}
-        onCancel={() => setEditing(null)}
-        onSave={(price) => {
-          dispatch({ type: 'price', id: editedLine.id, price });
-          setEditing(null);
-        }}
-      />
-    );
-  else if (
-    shown === 'draft' &&
-    draft &&
-    editing?.kind === 'search' &&
-    editedLine
-  )
-    body = (
-      <CatalogSearch
-        initialQuery={editedLine.spoken}
-        onPick={(product) => {
-          dispatch({ type: 'resolve', id: editedLine.id, product });
-          setEditing(null);
-        }}
-      />
-    );
   else if (shown === 'draft' && draft)
     body = (
-      <DraftView
+      <VoiceDraftEditor
         draft={draft}
+        editing={editing}
+        setEditing={setEditing}
         transcript={transcript}
         dispatch={dispatch}
         expandedId={expanded}
@@ -474,143 +408,21 @@ export function VoiceSaleScreen() {
         onClose={abandon}
       />
     );
-  else if (shown === 'noSpeech')
-    body = (
-      <StatusPanel
-        testID="voice-no-speech"
-        title={t('noSpeech')}
-        actions={[
-          {
-            label: t('retry'),
-            onPress: retry,
-            testID: 'voice-retry',
-            primary: true,
-          },
-        ]}
-        closeLabel={t('close')}
-        onClose={abandon}
-      />
-    );
-  else if (shown === 'quota')
-    body = (
-      <StatusPanel
-        testID="voice-quota"
-        title={t('quota')}
-        hint={t('quotaHint')}
-        actions={[
-          {
-            label: t('openCart'),
-            onPress: openCart,
-            testID: 'voice-open-cart',
-            primary: true,
-          },
-        ]}
-        closeLabel={t('close')}
-        onClose={abandon}
-      />
-    );
-  else if (shown === 'fallback')
-    body = (
-      <FallbackPane
-        reason={available ? 'server' : 'device'}
-        onAddToCart={addToCart}
-        onOpenCart={openCart}
-        onClose={abandon}
-      />
-    );
-  else if (shown === 'chat')
-    body = (
-      <StatusPanel
-        testID="voice-chat-intent"
-        title={t('chatTitle')}
-        hint={t('chatHint')}
-        actions={[
-          {
-            label: t('askAssistant'),
-            onPress: askAssistant,
-            testID: 'voice-ask-assistant',
-            primary: true,
-          },
-        ]}
-        closeLabel={t('close')}
-        onClose={abandon}
-      >
-        <Text style={styles.quote}>{`“${transcript}”`}</Text>
-      </StatusPanel>
-    );
-  else if (shown === 'permission')
-    body = (
-      <StatusPanel
-        testID="voice-permission"
-        title={t('permissionTitle')}
-        hint={t('permissionHint')}
-        actions={[
-          {
-            label: t('openSettings'),
-            onPress: () => void Linking.openSettings(),
-            testID: 'voice-open-settings',
-            primary: true,
-          },
-        ]}
-        closeLabel={t('close')}
-        onClose={abandon}
-      />
-    );
-  else if (shown === 'search')
-    body = (
-      <StatusPanel
-        testID="voice-search-pane"
-        title={t('search')}
-        actions={[
-          {
-            label: t('openCart'),
-            onPress: openCart,
-            testID: 'voice-open-cart',
-            primary: addedToCart > 0,
-          },
-        ]}
-        closeLabel={t('close')}
-        onClose={abandon}
-      >
-        <CatalogSearch
-          initialQuery={searchQuery}
-          onPick={putInCart}
-          notice={
-            addedToCart > 0 ? `${t('addedToCart')} (${addedToCart})` : undefined
-          }
-        />
-      </StatusPanel>
-    );
-  else if (shown === 'done')
-    body = (
-      <View testID="voice-done" style={styles.done}>
-        <View style={styles.disc}>
-          <Icon icon={Check} size={64} color={colors.onInk} />
-        </View>
-        <Text
-          accessibilityRole="alert"
-          accessibilityLiveRegion="polite"
-          style={styles.sold}
-        >
-          {soldMessage}
-        </Text>
-      </View>
-    );
   else
     body = (
-      <StatusPanel
-        testID="voice-error"
-        title={t('genericError')}
-        actions={[
-          {
-            label: t('retry'),
-            onPress: retry,
-            testID: 'voice-retry',
-            primary: true,
-          },
-        ]}
-        closeLabel={t('close')}
-        onClose={abandon}
+      <VoiceSaleStatus
+        shown={shown}
+        transcript={transcript}
+        available={available}
+        addedToCart={addedToCart}
+        searchQuery={searchQuery}
+        soldMessage={soldMessage}
+        retry={retry}
+        openCart={openCart}
+        askAssistant={askAssistant}
+        addToCart={addToCart}
+        putInCart={putInCart}
+        abandon={abandon}
       />
     );
 
@@ -640,22 +452,3 @@ export function VoiceSaleScreen() {
     </>
   );
 }
-
-const styles = StyleSheet.create({
-  quote: { ...typography.heading, textAlign: 'center', color: colors.ink },
-  done: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: space[4],
-  },
-  disc: {
-    width: 128,
-    height: 128,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: radius.full,
-    backgroundColor: colors.success,
-  },
-  sold: { ...typography.heading, textAlign: 'center', color: colors.success },
-});

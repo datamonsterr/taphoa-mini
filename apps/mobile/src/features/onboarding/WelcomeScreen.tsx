@@ -4,7 +4,7 @@ import { StyleSheet, View } from 'react-native';
 
 import { ScaledText } from '@/components/ui';
 import { useT } from '@/lib/i18n';
-import { colors, fontFamily, fontSize, radius, space } from '@/theme';
+import { camera, colors, fontFamily, fontSize, radius, space } from '@/theme';
 
 import { useCurrentSessionSignOut } from '@/features/auth/useCurrentSessionSignOut';
 
@@ -89,7 +89,7 @@ const styles = StyleSheet.create({
     right: 0,
     top: 200,
     height: 100,
-    backgroundColor: '#38383e',
+    backgroundColor: camera.previewBg,
   },
   bottleCap: {
     position: 'absolute',
@@ -117,7 +117,7 @@ const styles = StyleSheet.create({
   label: {
     width: 50,
     height: 50,
-    backgroundColor: 'rgba(255,255,255,0.85)',
+    backgroundColor: camera.cornerMark,
   },
   frame: {
     position: 'absolute',
@@ -128,7 +128,7 @@ const styles = StyleSheet.create({
     borderWidth: 3,
     borderColor: colors.cameraInk,
     borderRadius: 20,
-    backgroundColor: 'rgba(90,67,232,0.22)',
+    backgroundColor: camera.accentTint,
   },
   tag: {
     position: 'absolute',
@@ -139,7 +139,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     borderRadius: radius.full,
     backgroundColor: colors.surface,
-    shadowColor: '#000',
+    shadowColor: camera.shadow,
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.35,
     shadowRadius: 14,

@@ -10,6 +10,7 @@
     "lint": "bash scripts/ci/lint-maestro.sh && turbo run lint",
     "format": "prettier --write . && pnpm --filter @taphoa/backend format",
     "format:check": "prettier --check .",
+    "check:rules": "python3 -I -m unittest discover -s scripts/ci -p 'test_repo_rules.py' -v",
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",
     "test:integration": "turbo run test:integration",

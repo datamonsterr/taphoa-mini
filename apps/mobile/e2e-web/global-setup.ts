@@ -55,7 +55,7 @@ export default async function globalSetup() {
         'The web e2e suite signs in through Clerk. Export the keys of the Clerk DEVELOPMENT ' +
         'instance the backend verifies against (the same CLERK_PUBLISHABLE_KEY the backend ' +
         'runs with, plus CLERK_SECRET_KEY) in the shell that runs Playwright. Never put them ' +
-        'in a file. See apps/mobile/CLERK.md, "Playwright web".',
+        'in a file. See docs/specs/assistant/auth-clerk.md, "Playwright web".',
     );
   }
 

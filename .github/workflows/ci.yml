@@ -88,6 +88,16 @@ jobs:
             workflows:
               - '.github/**'
               - 'scripts/ci/**'
+              - 'AGENTS.md'
+              - 'CLAUDE.md'
+              - 'apps/mobile/AGENTS.md'
+              - 'apps/mobile/CLAUDE.md'
+              - '.agents/**'
+              - 'apps/mobile/.eas/**'
+              - 'apps/backend/Cargo.toml'
+              - 'apps/backend/Cargo.lock'
+              - 'apps/backend/deny.toml'
+              - 'docs/**'
             eval:
               - 'packages/eval/**'
               - 'apps/backend/crates/api/src/assistant/**'
@@ -137,6 +147,26 @@ jobs:
         env:
           JOB_STATUS: ${{ job.status }}
         run: scripts/ci/job-summary.sh "rust-clippy" "cargo clippy --all-targets -D warnings"
+
+  rust-deny:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Start job timer
+        run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - run: cargo deny check advisories
+        working-directory: apps/backend
+      - name: Summary
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: scripts/ci/job-summary.sh "rust-deny" "cargo deny check advisories"
 
   # Builds every test binary once; unit and integration jobs reuse the archive.
   # Heavy jobs use GitHub-hosted runners by default; CI_HEAVY_RUNNER can select a custom runner.
@@ -758,7 +788,7 @@ jobs:
           if [ -n "$CLERK_SECRET_KEY" ] && [ -n "$CLERK_PUBLISHABLE_KEY" ]; then
             echo "configured=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::error title=Clerk secrets missing::CLERK_SECRET_KEY and CLERK_PUBLISHABLE_KEY must both be set for web-e2e (see docs/deploy.md, Clerk identity)."
+            echo "::error title=Clerk secrets missing::CLERK_SECRET_KEY and CLERK_PUBLISHABLE_KEY must both be set for web-e2e (see .agents/skills/taphoa-deploy-ops/SKILL.md, Clerk identity)."
             exit 1
           fi
 
@@ -1058,6 +1088,21 @@ jobs:
 
   # ---------- Workflows and CI scripts ----------
 
+  repo-rules:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Start job timer
+        run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+      - name: Check repository rules
+        run: python3 -I -m unittest discover -s scripts/ci -p 'test_repo_rules.py' -v
+      - name: Summary
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: scripts/ci/job-summary.sh "repo-rules" "python3 -I -m unittest (test_repo_rules.py)"
+
   actionlint:
     needs: changes
     if: needs.changes.outputs.workflows == 'true'
@@ -1099,6 +1144,7 @@ jobs:
       - changes
       - rust-fmt
       - rust-clippy
+      - rust-deny
       - rust-build
       - rust-test
       - rust-integration
@@ -1117,6 +1163,7 @@ jobs:
       - clerk-secrets
       - web-e2e
       - assistant-eval-smoke
+      - repo-rules
       - actionlint
       - ci-scripts
       - otel-collector

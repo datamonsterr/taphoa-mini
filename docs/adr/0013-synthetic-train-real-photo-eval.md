@@ -1,6 +1,6 @@
 # ADR 0013: Train on synthetic, evaluate on real phone photos
 
-Status: Accepted · Date: 2026-12-07 · Protocol: [Capture protocol](../../ml/autoresearch/CAPTURE_PROTOCOL.md)
+Status: Accepted · Date: 2026-12-07 · Protocol: [Capture and split rules](#decision)
 
 ## Context
 

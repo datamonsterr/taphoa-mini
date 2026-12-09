@@ -23,6 +23,14 @@ export const colors = {
   scrim: 'rgba(12, 12, 14, 0.45)',
 } as const;
 
+export const googleBlue = '#4285f4';
+
+export const tutorialColors = {
+  inactiveDot: '#cbd5e1',
+  action: '#15803d',
+  actionSoft: '#ecfdf5',
+} as const;
+
 export const space = { 1: 4, 2: 8, 3: 12, 4: 16, 6: 24, 8: 32 } as const;
 
 export const radius = { sm: 14, md: 22, lg: 28, xl: 36, full: 9999 } as const;

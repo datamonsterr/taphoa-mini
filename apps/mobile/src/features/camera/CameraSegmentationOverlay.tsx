@@ -40,6 +40,8 @@ export type CameraSegmentationOverlayProps = {
   fit?: Fit;
   /** Set when the preview is horizontally mirrored relative to the scan image. */
   mirrored?: boolean;
+  /** Inset from the top of the overlay (e.g. status bar) to keep labels and dismiss clear. */
+  topInset?: number;
   selectedDetectionId?: string;
   segmentation?: CameraPointSegmentation;
   segmentationSelected?: boolean;
@@ -86,6 +88,7 @@ export function CameraSegmentationOverlay({
   imageSize,
   fit = 'cover',
   mirrored = false,
+  topInset = 0,
   selectedDetectionId,
   segmentation,
   segmentationSelected,
@@ -246,6 +249,7 @@ export function CameraSegmentationOverlay({
           : segmentationLabel || unnamed;
         const left = Math.max(0, rect.x);
         const top = Math.max(0, rect.y);
+        const labelTop = Math.max(topInset, rect.y);
         return (
           <Pressable
             key={testID}
@@ -302,7 +306,7 @@ export function CameraSegmentationOverlay({
                   styles.label,
                   {
                     left: left - rect.x,
-                    top: top - rect.y,
+                    top: labelTop - rect.y,
                     maxWidth: viewSize.width - left,
                   },
                 ]}
@@ -331,7 +335,10 @@ export function CameraSegmentationOverlay({
                       0,
                       Math.min(rect.x + rect.width - 44, viewSize.width - 44),
                     ),
-                    top: Math.max(0, rect.y),
+                    top: Math.min(
+                      Math.max(topInset, rect.y),
+                      Math.max(topInset, viewSize.height - 44),
+                    ),
                   },
                 ]}
                 onPress={() => onDismiss(selected)}

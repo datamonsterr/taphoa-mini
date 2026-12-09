@@ -79,7 +79,7 @@ jobs:
           elif [ "$SKIP_ALLOWED" = "true" ]; then
             echo "::notice::Secrets CLERK_SECRET_KEY and CLERK_PUBLISHABLE_KEY are not available (fork pull request); skipping the Android E2E jobs."
           else
-            echo "::error title=Clerk secrets missing::CLERK_SECRET_KEY and CLERK_PUBLISHABLE_KEY must both be set for the Android E2E jobs. Fork pull requests may skip them. Set them with gh secret set (see docs/deploy.md, Clerk identity)."
+            echo "::error title=Clerk secrets missing::CLERK_SECRET_KEY and CLERK_PUBLISHABLE_KEY must both be set for the Android E2E jobs. Fork pull requests may skip them. Set them with gh secret set (see .agents/skills/taphoa-deploy-ops/SKILL.md, Clerk identity)."
             exit 1
           fi
 

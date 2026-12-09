@@ -113,6 +113,12 @@ appId: com.datamonsterr.taphoamini
     id: 'undo-toast'
 - tapOn: 'Hoàn tác'
 - assertVisible: 'Thanh toán, 1 món, 17.000đ'
+- tapOn:
+    id: 'camera-segmentation-dismiss-.*'
+- extendedWaitUntil:
+    notVisible:
+      id: 'undo-toast'
+    timeout: 10000
 
 # Tap-to-add a missed item: a tap outside every box adds a pending row to pick a product for.
 - tapOn:

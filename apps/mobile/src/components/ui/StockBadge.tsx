@@ -2,8 +2,7 @@ import { TriangleAlert } from '@/components/icons';
 import { memo } from 'react';
 import { StyleSheet, View } from 'react-native';
 
-import { strings } from '@/features/stock/strings';
-import type { Product } from '@/lib/api/types';
+import { stockLabels, type StockBadgeStatus } from '@/lib/stockLabels';
 import { useT } from '@/lib/i18n';
 import { colors, fontFamily, fontSize, radius, space } from '@/theme';
 
@@ -12,7 +11,7 @@ import { Text } from './ScaledText';
 
 export type StockBadgeProps = {
   quantity: number | null;
-  status: Product['stock_status'];
+  status: StockBadgeStatus;
   /** On a product photo the normal chip is white; elsewhere it is the soft grey. */
   onPhoto?: boolean;
 };
@@ -22,7 +21,7 @@ export const StockBadge = memo(function StockBadge({
   status,
   onPhoto = false,
 }: StockBadgeProps) {
-  const t = useT(strings);
+  const t = useT(stockLabels);
   if (quantity === null || status === 'untracked') return null;
   const color =
     status === 'out'

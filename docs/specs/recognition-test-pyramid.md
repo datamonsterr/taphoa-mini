@@ -1,7 +1,7 @@
 # Edge recognition test pyramid
 
 Run commands from the repository root. The [model card](edge-models.md) and the
-[recognition plan](../plans/cv-edge-recognition.md#quality-and-speed-gates-definition-of-done)
+[edge recognition decision](../adr/0015-cv-on-cloudflare-containers.md#decision)
 define the serving contract and promotion gates.
 
 | Layer            | Owner and coverage                                                                                                                                                                       | Command                                                                                                                                                                                                                                                             | CI job                                                                            |
@@ -39,8 +39,7 @@ locked R1 `val_dev` split through the benchmark manifest. Run it with
 The Gallery v2 regression floors in [thresholds.yaml](../../ml/edge/thresholds.yaml) are
 calibrated to the published edge-v1 pair. The R1 promotion targets are F1 ≥ 0.80,
 Top-1 ≥ 0.91 and Top-5 ≥ 0.97. Both profiles require warm basket p95 ≤ 1600 ms and
-combined ONNX size ≤ 600,000,000 bytes. See [edge-v1 results](../../ml/edge/RESULTS.md)
-for measured values and calibration details. The benchmark times one detector pass
+combined ONNX size ≤ 600,000,000 bytes. See the [accepted edge-v1 outcome](../adr/0015-cv-on-cloudflare-containers.md#outcome-2026-12-09). The benchmark times one detector pass
 and one five-crop embedding batch on each sample, including preprocessing and box decoding.
 It cycles through up to 20 labeled images, repeats annotated crops as needed for a fixed workload,
 and reports nearest-rank p95 over 20 samples after three warmups. Image I/O, gallery search,

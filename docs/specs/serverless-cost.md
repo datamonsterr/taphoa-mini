@@ -64,7 +64,7 @@ Acceptance:
 
 - After a workflow run, `railway deployment list -s backend -e test` shows no running
   deployment, and `https://backend-test-70c2.up.railway.app/healthz` does not answer 200 (the `test`
-  environment is ephemeral, see [deploy.md](../deploy.md#railway-test-environment)).
+  environment is ephemeral, see [Railway operations](../../.agents/skills/taphoa-deploy-ops/SKILL.md#railway)).
 - The `production` job still runs only after a green `test` job.
 - `docs/deploy.md` says that preview app builds reach the `test` backend only while a workflow
   run holds it, and how to keep it up.
@@ -131,7 +131,7 @@ Teardown removes backend, Redis and Postgres in that order, even after failure. 
 Manual runs start and stop their own dependencies and retain real proxy and bucket checks.
 Both workflows share a FIFO queue through teardown so one run cannot stop another's services.
 Image services restart with `redeploy --from-source`; stopping deployments preserves data.
-Never delete volumes: they are shared with production. See [operations](../deploy.md#railway-test-environment).
+Never delete volumes: they are shared with production. See [Railway operations](../../.agents/skills/taphoa-deploy-ops/SKILL.md#railway).
 
 Acceptance:
 

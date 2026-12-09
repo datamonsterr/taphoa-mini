@@ -36,7 +36,7 @@ jobs:
           if [ -n "$RAILWAY_TOKEN_TEST" ]; then
             echo "configured=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::notice::Secret RAILWAY_TOKEN_TEST is not set; skipping Railway integration tests (see docs/deploy.md)."
+            echo "::notice::Secret RAILWAY_TOKEN_TEST is not set; skipping Railway integration tests (see .agents/skills/taphoa-deploy-ops/SKILL.md)."
           fi
       - uses: actions/setup-node@v7
         if: steps.railway.outputs.configured == 'true'

@@ -12,7 +12,7 @@ import Animated, {
 import { Icon } from '@/components/ui/Icon';
 import type { ProductImage } from '@/lib/api/types';
 import { useT } from '@/lib/i18n';
-import { colors, fontFamily, fontSize, radius, space } from '@/theme';
+import { camera, colors, fontFamily, fontSize, radius, space } from '@/theme';
 
 import { fill, strings } from './strings';
 
@@ -164,7 +164,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 9,
     paddingVertical: 5,
     borderRadius: radius.full,
-    backgroundColor: 'rgba(255,255,255,0.82)',
+    backgroundColor: camera.photoCounter,
   },
   counterText: {
     color: colors.ink,

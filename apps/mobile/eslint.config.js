@@ -15,6 +15,24 @@ const compatibleExpoConfig = expoConfig.map((config) =>
     : config,
 );
 
+const sourceFiles = ['src/**/*.{ts,tsx}'];
+const testFiles = ['src/test/**', 'src/**/*.test.*'];
+const restrictImports = (...patterns) => ['error', { patterns }];
+const lucideImport = {
+  group: ['lucide-react-native', 'lucide-react-native/*'],
+  message: 'Import icons from @/components/icons to keep the bundle small.',
+};
+const testImports = {
+  group: ['@/test', '@/test/**', '**/test/mock*'],
+  message: 'Import test helpers only from tests.',
+};
+const layeredImports = {
+  group: ['@/features', '@/features/**', '@/lib/api', '@/lib/api/**'],
+  message: 'Keep shared UI and theme independent of features and API modules.',
+};
+const colorLiteral =
+  /^\s*(?:#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})\s*$|(?:rgba?|hsla?)\()/i;
+
 module.exports = defineConfig([
   compatibleExpoConfig,
   {
@@ -28,26 +46,39 @@ module.exports = defineConfig([
     ],
   },
   {
-    files: ['src/**/*.{ts,tsx}'],
+    files: sourceFiles,
     ignores: ['src/components/icons.ts'],
     rules: {
-      'no-restricted-imports': [
-        'error',
-        {
-          patterns: [
-            {
-              group: ['lucide-react-native', 'lucide-react-native/*'],
-              message:
-                'Import icons from @/components/icons to keep the bundle small.',
-            },
-          ],
-        },
-      ],
+      'no-restricted-imports': restrictImports(lucideImport),
     },
   },
   {
-    files: ['src/**/*.{ts,tsx}'],
-    ignores: ['src/theme/**', 'src/**/*.test.{ts,tsx}', 'src/test/**'],
+    files: sourceFiles,
+    ignores: [...testFiles, 'src/components/icons.ts'],
+    rules: {
+      'no-restricted-imports': restrictImports(lucideImport, testImports),
+    },
+  },
+  {
+    files: ['src/components/icons.ts'],
+    rules: {
+      'no-restricted-imports': restrictImports(testImports),
+    },
+  },
+  {
+    files: ['src/theme/**/*.{ts,tsx}', 'src/components/ui/**/*.{ts,tsx}'],
+    ignores: testFiles,
+    rules: {
+      'no-restricted-imports': restrictImports(
+        lucideImport,
+        testImports,
+        layeredImports,
+      ),
+    },
+  },
+  {
+    files: sourceFiles,
+    ignores: ['src/theme/**', ...testFiles],
     rules: {
       'no-restricted-syntax': [
         'error',
@@ -55,6 +86,10 @@ module.exports = defineConfig([
           selector: "Property[key.name='fontSize'] > Literal[raw=/^[0-9.]/]",
           message:
             'No numeric fontSize literals. Use typography.* or fontSize[n] from @/theme.',
+        },
+        {
+          selector: `:matches(Literal[value=/${colorLiteral.source}/i], TemplateElement[value.cooked=/${colorLiteral.source}/i])`,
+          message: 'Use a color token from @/theme.',
         },
       ],
     },

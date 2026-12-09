@@ -1,6 +1,6 @@
 # Navigation — November 2026
 
-Status: Accepted · Date: 2026-11-23 · [Roadmap X1 / D4](../plans/roadmap-2026-11.md#6-owner-decisions) · [ADR 0012](../adr/0012-shop-navigation.md)
+Status: Accepted · Date: 2026-11-23 · Roadmap X1 / D4 · [ADR 0012](../adr/0012-shop-navigation.md)
 
 For the [elder shopkeeper](../PRD.md#24-users) on a cheap Android phone: fewer places to look, familiar Vietnamese labels, explicit confirmation. D4 authorizes this agent-written decision; X2–X6 proceed without another approval. This proposal supersedes the navigation and tap targets in [DESIGN.md](DESIGN.md), not the shipped UI; each implementation updates its boards first.
 

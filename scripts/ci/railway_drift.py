@@ -50,7 +50,7 @@ def report(drift, environment):
     lines += [
         "A human must reconcile it: edit .railway/railway.ts to match Railway, or run",
         "`railway config plan` and `railway config apply` (the plan is project-wide; review it",
-        "first, see docs/deploy.md). CI never applies it.",
+        "first, see .agents/skills/taphoa-deploy-ops/SKILL.md). CI never applies it.",
     ]
     return "\n".join(lines)
 

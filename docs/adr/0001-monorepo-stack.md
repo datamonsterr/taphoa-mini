@@ -5,7 +5,7 @@ Status: Accepted · Date: 2026-10-23
 ## Context
 
 The [PRD](../PRD.md) calls for a phone-first Vietnamese family-store POS with
-photo enrollment and eventual multi-item recognition. The [setup spec](../specs/monorepo-setup.md)
+photo enrollment and eventual multi-item recognition. The setup spec
 requires a runnable, testable skeleton before product features. One repository
 must support mobile, inference, persistence, local development, and delivery.
 

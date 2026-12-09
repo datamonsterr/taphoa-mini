@@ -269,3 +269,21 @@ test('no dismiss button on an unselected box', async () => {
   await render(overlay({ onDismiss: jest.fn() }));
   expect(screen.queryByTestId('camera-segmentation-dismiss-juice')).toBeNull();
 });
+
+test('clamps the dismiss button and highlighted label below topInset for top-edge detections', async () => {
+  await render(
+    overlay({
+      scan: {
+        ...scan,
+        detections: [{ ...scan.detections[0]!, bbox: [0, 0, 1200, 800] }],
+      },
+      selectedDetectionId: 'juice',
+      topInset: 24,
+      onDismiss: jest.fn(),
+    }),
+  );
+  expect(screen.getByTestId('camera-segmentation-dismiss-juice')).toHaveStyle({
+    top: 24,
+  });
+  expect(screen.getByText('Orange juice')).toHaveStyle({ top: 24 });
+});

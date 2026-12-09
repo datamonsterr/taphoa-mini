@@ -1,15 +1,13 @@
+import { stockLabels } from '@/lib/stockLabels';
 import type { Dict } from '@/lib/i18n';
 
 export const strings: Dict = {
   vi: {
-    stock: 'Tồn kho',
+    ...stockLabels.vi,
     filter: 'Lọc tồn kho',
     products: 'Sản phẩm',
     segments: 'Sản phẩm hoặc tồn kho',
     all: 'Tất cả',
-    low: 'Sắp hết',
-    out: 'Hết hàng',
-    ok: 'Còn hàng',
     threshold: 'Ngưỡng {n}',
     dailyRate: 'bán {rate}/ngày',
     summary: '{count} món sắp hết hoặc hết',
@@ -25,14 +23,11 @@ export const strings: Dict = {
     back: 'Quay lại',
   },
   en: {
-    stock: 'Stock',
+    ...stockLabels.en,
     filter: 'Filter stock',
     products: 'Products',
     segments: 'Products or stock',
     all: 'All',
-    low: 'Low stock',
-    out: 'Out of stock',
-    ok: 'In stock',
     threshold: 'Threshold {n}',
     dailyRate: 'sell {rate}/day',
     summary: '{count} items low or out',

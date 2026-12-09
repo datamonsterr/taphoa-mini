@@ -18,7 +18,6 @@ built test-first and validated on Railway `test`, then production.
 
 | File                                           | Content                                                                      |
 | ---------------------------------------------- | ---------------------------------------------------------------------------- |
-| [epics.md](epics.md)                           | Epic briefs: scope, owned files, tasks, acceptance, out of scope             |
 | [assistant.md](assistant.md)                   | Use cases, tool catalog, API contract, UI (chat button, strip, receipt chat) |
 | [auth-clerk.md](auth-clerk.md)                 | Clerk integration contract and migration                                     |
 | [debt-book.md](debt-book.md)                   | Debt book data model, API and flows                                          |
@@ -116,7 +115,7 @@ dependencies are merged, answers questions from epic sessions, and runs nothing 
   regenerate `packages/api-client/src/schema.d.ts` after every change. Only X0 (assistant, push,
   next steps), X1 (auth) and X5 (debt) edit the contract. Others request changes from the
   program controller.
-- **File ownership.** Edit only the files your epic owns (listed in [epics.md](epics.md)) plus
+- **File ownership.** Edit only the files your epic owns plus
   the named integration points. Rebase on `main` before opening the PR and again before merge.
 - **Migrations** use the epic's reserved range, are immutable once deployed to `test`, and are
   never edited across epics. X0 makes the migrator tolerate missing versions so branch deploys

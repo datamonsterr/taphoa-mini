@@ -1,56 +1,33 @@
-This is an Expo/React Native mobile application. Prioritize mobile-first patterns, performance, and cross-platform compatibility.
+# Mobile development
 
-## Expo has changed — do not trust your training data
+Prioritize mobile-first patterns, performance, and cross-platform behavior. For Expo, EAS, or React Native changes, check the Expo major in [package.json](package.json). Use the matching `https://docs.expo.dev/versions/v<major>.0.0/` docs and find other topics in the [Expo docs index](https://docs.expo.dev/llms.txt).
 
-Expo ships breaking changes every SDK release. APIs you remember are likely renamed, moved, or removed. Before writing any code that touches an Expo, EAS, or React Native API:
+Run commands from `apps/mobile` with pnpm 11.5.0.
 
-1. Read the major version of the `expo` package in `package.json`.
-2. Fetch the matching versioned docs: `https://docs.expo.dev/versions/v<major>.0.0/`
-3. For anything else, fetch https://docs.expo.dev/llms.txt — an index of all Expo docs with corrections to common LLM misconceptions. Follow its links to the specific page you need; never answer from memory.
-
-## Commands
-
-Use `bunx` instead of `npx` if the project uses bun (`bun.lock` present).
-
-```bash
-npx expo install <package>  # ALWAYS use instead of npm/yarn/pnpm/bun add — resolves SDK-compatible versions
-npx expo start              # start the dev server
-npx expo lint               # lint
-npx tsc --noEmit            # typecheck
-npx expo-doctor             # diagnose dependency and config issues
-npx expo install --fix      # fix incompatible package versions
+```sh
+pnpm exec expo install <package>
+pnpm start
+pnpm lint
+pnpm typecheck
+pnpm dlx expo-doctor
+pnpm exec expo install --fix
 ```
 
-Run lint and typecheck before declaring any task done.
+Use Expo Install for SDK-compatible dependencies. Prefer Expo modules and check [project skills](../../.agents/skills/) before adding dependencies. Run lint and typecheck before finishing mobile work.
 
-## Navigation & Routing
+## Routing and native code
 
-- Use **Expo Router** for all navigation. Routes live in `src/app/` — every file there is a screen, `_layout.tsx` files define navigators. Keep non-route code (components, hooks, utils) outside `src/app/`.
-- Import `Link`, `router`, and `useLocalSearchParams` from `expo-router`.
-- Docs: https://docs.expo.dev/router/introduction.md
+- Use Expo Router for navigation. Keep screens and `_layout.tsx` navigators in `src/app/`. Keep components, hooks, and utilities outside it. Import `Link`, `router`, and `useLocalSearchParams` from `expo-router`. See the [Expo Router guide](https://docs.expo.dev/router/introduction.md).
+- Continuous Native Generation owns the generated `ios/` and `android/` directories. Configure native behavior in `app.json`, `app.config.ts`, and config plugins.
+- For native modules beyond those bundled in Expo Go, use `pnpm exec expo run:android` or `pnpm exec expo run:ios` locally, or `pnpm dlx eas-cli@latest build --profile development`.
 
-## Building with EAS
+## EAS and GitHub Actions
 
-Use EAS to build, sign, and submit the app in the cloud (`eas build`, `eas submit`) and to ship over-the-air updates (`eas update`) — no local Xcode or Android Studio required. Run EAS CLI as `bunx eas-cli <command>` in Bun projects, or `npx eas-cli@latest <command>` otherwise; substitute that for bare `eas` in docs examples.
-Docs: https://docs.expo.dev/eas/index.md
+- Use EAS for cloud builds, signing, submissions, and over-the-air updates. Run `pnpm dlx eas-cli@latest <command>`. See the [EAS guide](https://docs.expo.dev/eas/index.md).
+- The linked Expo project loads workflows from [.eas/workflows](.eas/workflows/). Keep triggers narrow to conserve EAS minutes and builds.
+- [Android preview](.eas/workflows/build-preview.yml) reuses the last matching native fingerprint. [Web deploy](.eas/workflows/deploy-web.yml) exports to EAS Hosting. Both trigger on app changes pushed to `main`.
+- GitHub Actions runs [Maestro](../../.github/workflows/android-e2e.yml) and owns [lint, typecheck, Jest, bundle budgets, Expo Doctor, and web E2E](../../.github/workflows/ci.yml). EAS Maestro jobs require a paid plan.
+- Use `[eas skip]` in the commit message to skip EAS runs for that push.
+- Validate edited workflows from `apps/mobile` with `pnpm dlx eas-cli@latest workflow:validate .eas/workflows/<file>.yml --non-interactive`.
 
-## Rules
-
-- If `ios/` and `android/` directories do not exist, they are generated (Continuous Native Generation). Never create or edit them by hand — configure native behavior in `app.json` and config plugins.
-- Expo Go only includes its bundled native modules. After adding a library with native code, the app needs a development build: `npx expo run:ios|android` locally, or `eas build --profile development`.
-- Prefer recommended Expo modules over third-party libraries, and check your available skills before adding dependencies. Docs: https://docs.expo.dev/versions/latest/index.md
-
-## CI/CD
-
-The GitHub repo is linked to the Expo project, so every file in `.eas/workflows/` runs on EAS automatically. EAS minutes and builds count against the plan quota; keep triggers narrow.
-
-- `build-preview.yml`: on push to `main` touching the app. Computes the Android fingerprint and reuses the last preview build with the same fingerprint; it builds only when native code changed.
-- `deploy-web.yml`: on push to `main` touching the app. Exports and deploys web to EAS Hosting.
-- No EAS e2e workflow: EAS Maestro jobs need a paid plan, and `workflow:validate` rejects them on the current plan. The Maestro suite runs on GitHub Actions (`.github/workflows/android-e2e.yml`).
-- GitHub Actions (`.github/workflows/ci.yml`) owns lint, typecheck, jest, bundle budget, `expo-doctor` and web e2e. Do not duplicate these checks in EAS workflows.
-- Add `[eas skip]` to a commit message to skip EAS runs for that push.
-- Validate every edited workflow: `npx -y eas-cli@latest workflow:validate .eas/workflows/<file>.yml --non-interactive`.
-
-## Finishing a task
-
-A task is done when its PR is merged. Then clean up the worktree it ran in. Follow the repo-root `AGENTS.md` section "Finishing a task".
+Follow the [root rules](../../AGENTS.md#finishing-a-task) for merge and worktree cleanup.
