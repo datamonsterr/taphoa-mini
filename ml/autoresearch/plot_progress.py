@@ -363,6 +363,21 @@ def render_readme(rows: list[dict[str, str]], readme_path: Path, image_name: str
             "verifies and replays the latest appended row on CPU from pinned private Hugging Face artifacts. "
             "Repository secret `HF_TOKEN` must have read access to both private repositories."),
             "",
+            "## Checkout interaction replay (M3)",
+            "",
+            ("Replay a JSONL file with `scene_id`, `items`, and `predictions` on each line, "
+             "or generate predictions from local models on `val_dev`."),
+            "",
+            "```bash",
+            "python ml/autoresearch/interaction_sim.py predictions.jsonl --output m3.json",
+            "python ml/autoresearch/interaction_sim.py --models --detector detector.onnx --embedder embedder.onnx \\",
+            "  --gallery references --config config.json --dump-predictions predictions.jsonl --output m3.json",
+            "```",
+            "",
+            ("Model mode includes `val_end_to_end_f1` from the same predictions. Use the same models, gallery, "
+             "config, and benchmark as the metrics report. Pass `--interactions m3.json` to "
+             "`loop_controller.py record` to store M3 median and p90 next to F1."),
+            "",
         ]
     )
     readme_path.parent.mkdir(parents=True, exist_ok=True)

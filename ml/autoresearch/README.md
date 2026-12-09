@@ -56,3 +56,15 @@ Use `benchmark_round`, `round`, an iteration prefix like `round2_` or `hard_200_
 Use `postproc_sweep.py` to screen confidence, NMS, background rejection, and reranking on `val_dev`. Replay any apparent improvement with `eval_harness.py --include-index-test` before recording it. Use unseen-index scores for reporting only and keep `locked_test` sealed until the stopping rule fires.
 
 [`hf_artifacts.json`](hf_artifacts.json) pins the benchmark snapshot and winning ONNX pair. It also records the latest replay pair when it differs from the winner. The replay config at `configs/<iteration>.json` pins that row's model revision and paths. A PR that changes `results.tsv` runs `.github/workflows/ml-autoresearch-gate.yml`. It preserves the base ledger byte for byte, checks each appended decision in order (including rebaselines), and verifies and replays the latest appended row on CPU from pinned private Hugging Face artifacts. Repository secret `HF_TOKEN` must have read access to both private repositories.
+
+## Checkout interaction replay (M3)
+
+Replay a JSONL file with `scene_id`, `items`, and `predictions` on each line, or generate predictions from local models on `val_dev`.
+
+```bash
+python ml/autoresearch/interaction_sim.py predictions.jsonl --output m3.json
+python ml/autoresearch/interaction_sim.py --models --detector detector.onnx --embedder embedder.onnx \
+  --gallery references --config config.json --dump-predictions predictions.jsonl --output m3.json
+```
+
+Model mode includes `val_end_to_end_f1` from the same predictions. Use the same models, gallery, config, and benchmark as the metrics report. Pass `--interactions m3.json` to `loop_controller.py record` to store M3 median and p90 next to F1.

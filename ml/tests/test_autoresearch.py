@@ -178,6 +178,8 @@ def test_plot_progress_generates_png_and_readme_from_ledger(tmp_path):
                     "2026-12-07T08:41:15+00:00",
                     decision,
                     str(f1),
+                    "",
+                    "",
                     str(bp),
                     str(br),
                     str(ec),

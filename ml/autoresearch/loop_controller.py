@@ -35,10 +35,11 @@ FRACTIONS = (
     "seen_top1", "seen_top5", "unseen_index_top1", "unseen_index_f1", "unknown_auroc",
 )
 NONNEGATIVE = ("count_mae", "latency_ms_5crop_est")
+M3_FIELDS = ("m3_median", "m3_p90")
 GALLERY_DIGESTS = ("seen_gallery_sha256", "unseen_gallery_sha256")
 DIGESTS = ("benchmark_manifest_sha256", "detector_sha256", "embedder_sha256", *GALLERY_DIGESTS)
 FIELDS = (
-    "iteration", "commit", "timestamp_utc", "decision", *FRACTIONS, *NONNEGATIVE,
+    "iteration", "commit", "timestamp_utc", "decision", FRACTIONS[0], *M3_FIELDS, *FRACTIONS[1:], *NONNEGATIVE,
     *DIGESTS, "hypothesis",
 )
 # Real-photo ledger (ADR 0013): no unseen-SKU columns; decisions use the paired ΔF1 CI.
@@ -142,7 +143,10 @@ def report_fields(report: dict, benchmark_sha256: str) -> dict:
 
 
 def record(ledger: TextIO, rows: list[dict], args: argparse.Namespace, benchmark_sha256: str) -> dict:
+    interactions = getattr(args, "interactions", None)
     if getattr(args, "mode", "benchmark") == "real":
+        if interactions is not None:
+            raise ValueError("--interactions requires benchmark mode")
         return record_real(ledger, rows, args, benchmark_sha256)
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", args.iteration):
         raise ValueError("Iteration ID must contain only letters, numbers, '.', '_', or '-'")
@@ -156,6 +160,15 @@ def record(ledger: TextIO, rows: list[dict], args: argparse.Namespace, benchmark
     if status["stop"]:
         raise ValueError("Validation stopping rule reached")
     values = report_fields(json.loads(args.metrics.read_text(encoding="utf-8")), benchmark_sha256)
+    if interactions is not None:
+        report = json.loads(interactions.read_text(encoding="utf-8"))
+        if not isinstance(report, dict):
+            raise ValueError("Interactions report must be a JSON object")
+        if "val_end_to_end_f1" in report:
+            f1 = metric_number(report["val_end_to_end_f1"], "interactions val_end_to_end_f1", 1)
+            if f1 != values["val_end_to_end_f1"]:
+                raise ValueError("Interactions val_end_to_end_f1 differs from metrics report")
+        values.update({key: metric_number(report.get(key), key) for key in M3_FIELDS})
     segment = active_segment(rows)
     if segment and not getattr(args, "rebaseline", False) and any(
         values[key] != segment[0][key] for key in GALLERY_DIGESTS
@@ -324,6 +337,7 @@ def main() -> int:
     record_parser = commands.add_parser("record")
     record_parser.add_argument("--iteration", required=True)
     record_parser.add_argument("--metrics", type=Path, required=True)
+    record_parser.add_argument("--interactions", type=Path, help="M3 summary JSON for the benchmark ledger")
     record_parser.add_argument("--hypothesis", required=True)
     record_parser.add_argument("--commit", default="HEAD")
     record_parser.add_argument("--allow-placeholder", action="store_true", help="real mode dry runs only")
