@@ -12,7 +12,8 @@ appId: com.datamonsterr.taphoamini
 - inputText: '0000000000'
 - tapOn: 'Chủ tài khoản'
 - inputText: 'E2E TEST'
-- hideKeyboard
+- pressKey: Enter
+- assertVisible: 'Lưu'
 - tapOn: 'Lưu'
 - extendedWaitUntil:
     notVisible: 'Tài khoản nhận tiền'
