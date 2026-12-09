@@ -1,19 +1,19 @@
 use super::*;
 
 #[test]
-fn letterbox_fill_and_round_trip_match_the_resized_pixels() {
-    let image = image::RgbImage::from_pixel(80, 41, image::Rgb([255; 3]));
+fn letterbox_rounds_ties_even_and_unprojects_at_the_original_scale() {
+    let image = image::RgbImage::from_pixel(80, 45, image::Rgb([255; 3]));
     let geometry = Letterbox::new(&image, 8);
-    assert_eq!(geometry.unproject([0., 2., 8., 6.]), [0., 0., 80., 41.]);
+    assert_eq!(geometry.resized, [8, 4]);
+    assert_eq!(geometry.unproject([0., 2., 8., 6.]), [0., 0., 80., 40.]);
     let mut values = vec![0.; 3 * 64];
     crate::crop::normalize_letterbox(
-        &image,
+        &geometry.resize(&image, image::imageops::FilterType::Triangle),
         &mut values,
         8,
         [0.; 3],
         [1.; 3],
         [114; 3],
-        image::imageops::FilterType::Triangle,
     );
     assert_eq!(values[0], 114. / 255.);
     assert_eq!(values[16], 1.);
@@ -30,6 +30,8 @@ fn decode_validates_shape_confidence_and_class_agnostic_nms() {
         [4., 2., 9., 6., 0.49, 0.],
         [0., 0., 3., 1., 0.99, 0.],
         [f32::NAN, 2., 4., 6., 0.99, 0.],
+        [0., 2., 1., 6., 0.99, 0.],
+        [0.; 6],
     ];
     let data = rows.as_flattened();
     let params = Postprocess {
@@ -37,8 +39,9 @@ fn decode_validates_shape_confidence_and_class_agnostic_nms() {
         conf: 0.5,
         nms_iou: 0.3,
         max_detections: 2,
+        min_box_side: 12,
     };
-    let boxes = decode(&[1, 6, 6], data, &params, geometry).unwrap();
+    let boxes = decode(&[1, 8, 6], data, &params, geometry).unwrap();
     assert_eq!(boxes.len(), 2);
     assert_eq!(boxes[0].bbox, [0., 0., 40., 40.]);
     assert_eq!(boxes[1].bbox, [40., 0., 40., 40.]);
@@ -69,6 +72,7 @@ fn decode_rejects_out_of_range_scores() {
         conf: 0.5,
         nms_iou: 0.3,
         max_detections: 2,
+        min_box_side: 0,
     };
     for score in [-0.01, 1.01, f32::NAN] {
         let error = decode(&[1, 1, 5], &[0., 0., 4., 4., score], &params, geometry).unwrap_err();

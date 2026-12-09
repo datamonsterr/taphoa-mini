@@ -278,8 +278,9 @@ impl Engine {
             {
                 control.check().map_err(|_| Failure::timeout())?;
                 let [x, y, w, h] = segment.bbox;
+                let primary_pad = if mask.is_some() { 0.08 } else { 0.0 };
                 let boxes = [
-                    (segment.bbox, 0.08),
+                    (segment.bbox, primary_pad),
                     (segment.bbox, 0.0),
                     ([x, y, w * 0.65, h], 0.0),
                     ([x + w * 0.35, y, w * 0.65, h], 0.0),

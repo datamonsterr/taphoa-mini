@@ -68,18 +68,24 @@ fn edge_matches_python_reference() {
         .collect();
     let embeddings = embedder.embed_crops(&crops).unwrap();
     assert_eq!(embeddings.len(), parity.crops.len());
+    let mut min_cosine = 1.0_f64;
     for (actual, reference) in embeddings.iter().zip(&parity.crops) {
         assert_eq!(actual.len(), card.embedder.output_dim);
         assert_eq!(actual.len(), reference.embedding.len());
         let similarity = cosine(actual, &reference.embedding);
+        min_cosine = min_cosine.min(similarity);
         assert!(
             similarity >= MIN_COSINE,
             "embedding cosine {similarity:.6} < {MIN_COSINE} for {}",
             reference.image.display()
         );
     }
+    eprintln!("{} embeddings: minimum cosine {min_cosine:.9}", crops.len());
+    drop(embedder);
 
     let detector = XyxyDetector::load(&card.detector, 4).unwrap();
+    let mut min_iou = 1.0_f32;
+    let mut box_count = 0;
     for scene in parity.scenes {
         let bytes = std::fs::read(fixture_root.join(&scene.image)).unwrap();
         let actual = detector.segment(&bytes).unwrap();
@@ -111,7 +117,12 @@ fn edge_matches_python_reference() {
                 scene.boxes
             );
         }
+        for (bbox, index) in scene.boxes.into_iter().zip(matched) {
+            min_iou = min_iou.min(bbox_iou(actual[index.unwrap()].bbox, bbox));
+            box_count += 1;
+        }
     }
+    eprintln!("{box_count} detector boxes: minimum IoU {min_iou:.9}");
 }
 
 fn cosine(actual: &[f32], expected: &[f32]) -> f64 {

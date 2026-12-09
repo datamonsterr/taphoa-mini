@@ -9,7 +9,8 @@ Cases (no image bytes are committed, see ADR 0014):
 Expected vectors use the exact ``eval_harness`` preprocessing (PIL bicubic letterbox) and ORT CPU.
 
     PY=~/.cache/taphoa-ml/venv-gpu-cu126/bin/python
-    $PY ml/edge/make_fixture.py --models-json ml/edge/models.json --model-dir <dir with the ONNX files>
+    $PY ml/edge/make_fixture.py --model-dir <dir with the ONNX files> \
+        --dataset-revision c2948fbfa2b50a47bb132186d9fc8ad60d710bbd
 """
 
 from __future__ import annotations
@@ -23,8 +24,9 @@ import numpy as np
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "ml" / "autoresearch"))
-import eval_harness as eh
+if not __package__:
+    sys.path.insert(0, str(ROOT))
+from ml.autoresearch import eval_harness as eh
 
 V2_EMBEDDER = Path.home() / ".cache" / "taphoa-ml" / "final_dataset_v2" / "embedder"
 CASES = [
@@ -53,7 +55,7 @@ def main() -> None:
     parser.add_argument("--models-json", type=Path, default=ROOT / "ml" / "edge" / "models.json")
     parser.add_argument("--model-dir", type=Path, required=True)
     parser.add_argument("--dataset-revision", required=True, help="pinned revision of taphoa-vn-100sku-dataset")
-    parser.add_argument("--output", type=Path, default=ROOT / "ml" / "edge" / "fixtures" / "parity.json")
+    parser.add_argument("--output", type=Path, default=ROOT / "ml" / "edge" / "fixtures" / "edge-v1-reference.json")
     args = parser.parse_args()
 
     import onnxruntime as ort

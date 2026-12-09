@@ -116,7 +116,7 @@ pub(crate) struct BlockingResult {
 }
 
 /// Runs on the blocking thread pool while the inference permit is held:
-/// segment, crop every box with padding, embed all crops in one call and
+/// segment, crop every proposal, embed all crops in one call and
 /// encode the crop thumbnails.
 pub(crate) fn block_pipeline(
     segmenter: &dyn Segmenter,
@@ -170,7 +170,7 @@ pub(crate) fn block_pipeline(
     for (segment, mask) in chosen {
         let crop = match &mask {
             Some(mask) => cutout(&decoded, mask, segment.bbox, CROP_PADDING),
-            None => crop_with_padding(&decoded, segment.bbox, CROP_PADDING),
+            None => crop_with_padding(&decoded, segment.bbox, 0.),
         };
         let Some(crop) = crop else {
             continue;

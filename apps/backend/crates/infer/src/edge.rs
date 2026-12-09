@@ -41,12 +41,19 @@ impl<T: Send + 'static> Lazy<T> {
 
     fn with<R, E>(
         &self,
+        model_id: &str,
         load: impl FnOnce() -> Result<T, E>,
         run: impl FnOnce(&T) -> Result<R, E>,
     ) -> Result<R, E> {
         let mut state = self.state.lock().unwrap();
         if state.is_none() {
+            let started = Instant::now();
             *state = Some((load()?, Instant::now()));
+            tracing::debug!(
+                model = model_id,
+                load_ms = started.elapsed().as_millis() as u64,
+                "edge ONNX session loaded"
+            );
         }
         let (model, last_used) = state.as_mut().expect("model present after successful load");
         let result = run(model);
@@ -72,6 +79,7 @@ impl Segmenter for LazyDetector {
 
     fn segment(&self, image: &[u8]) -> Result<Vec<Segment>, SegmentError> {
         self.1.with(
+            self.model(),
             || XyxyDetector::load(&self.0, self.2),
             |model| model.segment(image),
         )
@@ -84,6 +92,7 @@ impl Segmenter for LazyDetector {
     ) -> Result<Vec<Segment>, SegmentError> {
         control.check()?;
         self.1.with(
+            self.model(),
             || XyxyDetector::load(&self.0, self.2),
             |model| model.segment_with_control(image, control),
         )
@@ -107,6 +116,7 @@ impl Embedder for LazyEmbedder {
 
     fn embed(&self, image: &[u8]) -> Result<Vec<f32>, EmbedError> {
         self.1.with(
+            self.model(),
             || OnnxEmbedder::load_edge(&self.0, self.2),
             |model| model.embed(image),
         )
@@ -119,6 +129,7 @@ impl Embedder for LazyEmbedder {
     ) -> Result<Vec<f32>, EmbedError> {
         control.check()?;
         self.1.with(
+            self.model(),
             || OnnxEmbedder::load_edge(&self.0, self.2),
             |model| model.embed_with_control(image, control),
         )
@@ -131,6 +142,7 @@ impl Embedder for LazyEmbedder {
     ) -> Result<Vec<Vec<f32>>, EmbedError> {
         control.check()?;
         self.1.with(
+            self.model(),
             || OnnxEmbedder::load_edge(&self.0, self.2),
             |model| model.embed_crops_with_control(crops, control),
         )

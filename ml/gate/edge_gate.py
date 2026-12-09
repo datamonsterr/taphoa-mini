@@ -27,6 +27,7 @@ from ml.autoresearch import eval_harness as harness
 from ml.gate.contract import create_ort_session, load_registry, sha256_file
 from ml.gate.evaluate_gate import (
     DEFAULT_CACHE_DIR,
+    _eval_detector_split,
     _list_images,
     _load_a1_metadata,
     _load_cropped_item,
@@ -39,6 +40,8 @@ EDGE = Path(__file__).resolve().parents[1] / "edge"
 THRESHOLDS = EDGE / "thresholds.yaml"
 HF_MODEL_REPO = "datamonsterr/taphoa-vn-recognition-models"
 CPU_THREADS = 4
+CI_SCENE_LIMIT = 48
+CI_SEED = 42
 LATENCY_SAMPLES = 20
 LATENCY_WARMUPS = 3
 CROP_PAD = 0.08
@@ -65,6 +68,27 @@ def load_card(path):
         raise ValueError("Detector and embedder id must be distinct")
     if det["path"] == emb["path"] or "models.json" in (det["path"], emb["path"]):
         raise ValueError("Detector and embedder path must be distinct model files")
+    extra = card.get("extra", {})
+    if not isinstance(extra, dict):
+        raise ValueError("Invalid edge model card extra")
+    remote_paths = extra.get("hf_paths", {})
+    if not isinstance(remote_paths, dict):
+        raise ValueError("Invalid edge model card extra.hf_paths")
+    path_validator = Draft202012Validator(schema["$defs"]["path"])
+    for role, remote_path in remote_paths.items():
+        if not path_validator.is_valid(remote_path):
+            raise ValueError(f"Invalid edge model card extra.hf_paths.{role}")
+    crop_pad = extra.get("crop_pad", CROP_PAD)
+    if type(crop_pad) not in (int, float) or not 0 <= crop_pad <= 0.5:
+        raise ValueError("Invalid edge model card extra.crop_pad")
+    min_box_side = extra.get("min_box_side", 0)
+    if type(min_box_side) is not int or min_box_side < 0:
+        raise ValueError("Invalid edge model card extra.min_box_side")
+    background_threshold = extra.get("match", {}).get("background_threshold")
+    if background_threshold is not None and (
+        type(background_threshold) not in (int, float) or not -1 <= background_threshold <= 1
+    ):
+        raise ValueError("Invalid edge model card extra.match.background_threshold")
     for field, spec in schema["properties"]["detector"]["properties"].items():
         if "default" in spec:
             det.setdefault(field, spec["default"])
@@ -80,14 +104,16 @@ def prepare_models(card, model_dir, cache_dir, *, download):
     revision = card.get("hf_revision")
     if download and revision is None:
         raise ValueError("Downloads require hf_revision to pin the Hugging Face commit")
+    extra = card.get("extra", {})
+    remote_paths = extra.get("hf_paths", {})
     paths = {}
     for role in ("detector", "embedder"):
         model = card[role]
         path = model_dir / model["path"]
         if download and not path.is_file():
             cached = Path(hf_hub_download(
-                repo_id=HF_MODEL_REPO,
-                filename=model.get("hf_path", model["path"]),
+                repo_id=extra.get("hf_repo", HF_MODEL_REPO),
+                filename=model.get("hf_path", remote_paths.get(role, model["path"])),
                 revision=revision,
                 token=os.environ.get("HF_TOKEN") or False,
                 cache_dir=str(cache_dir),
@@ -113,7 +139,7 @@ def _session(path):
 
 
 class EdgeModel:
-    def __init__(self, path, spec, *, detector):
+    def __init__(self, path, spec, *, detector, min_box_side=0):
         self.session = _session(path)
         info, = self.session.get_inputs()
         self.output = self.session.get_outputs()[0].name
@@ -128,6 +154,7 @@ class EdgeModel:
             raise ValueError(f"Invalid edge input for {spec['id']}: {info.shape} {info.type}")
         self.input = info.name
         self.spec = spec
+        self.min_box_side = min_box_side
         self.resize = Image.Resampling.BILINEAR if detector else Image.Resampling.BICUBIC
         self.mean = np.asarray(spec["mean"], dtype=np.float32)
         self.std = np.asarray(spec["std"], dtype=np.float32)
@@ -137,19 +164,21 @@ class EdgeModel:
         )
 
     def preprocess(self, image):
-        scale = self.side / max(image.size)
-        size = tuple(max(1, math.floor(n * scale + 0.5)) for n in image.size)
-        offset = tuple((self.side - n) // 2 for n in size)
-        canvas = Image.new("RGB", (self.side, self.side), self.fill)
-        canvas.paste(image.resize(size, self.resize), offset)
+        canvas, scale, offset = harness._resize_canvas(
+            image, self.side, self.side, self.fill, self.resize,
+        )
         pixels = np.asarray(canvas, dtype=np.float32) / 255.0
-        return ((pixels - self.mean) / self.std).transpose(2, 0, 1), size, offset
+        return ((pixels - self.mean) / self.std).transpose(2, 0, 1), scale, offset
 
     def infer(self, tensors):
-        return self.session.run([self.output], {self.input: np.stack(tensors)})[0]
+        batch = np.ascontiguousarray(np.stack(tensors))
+        return self.session.run([self.output], {self.input: batch})[0]
 
     def detect(self, image):
-        tensor, size, offset = self.preprocess(image)
+        return self.predict(image)[0]
+
+    def predict(self, image):
+        tensor, scale, offset = self.preprocess(image)
         output = self.infer([tensor])
         columns = 6 if self.spec["output_layout"] == "xyxy_score_cls" else 5
         if (
@@ -161,19 +190,19 @@ class EdgeModel:
         scores = rows[:, 4]
         if not ((0 <= scores) & (scores <= 1)).all():
             raise ValueError("Edge detector score must be in [0, 1]")
-        rows = rows[(scores >= self.spec["conf"]) & np.isfinite(rows[:, :4]).all(axis=1)]
-        boxes = ((rows[:, :4] - np.asarray(offset * 2, dtype=np.float32))
-                 / np.asarray(size * 2, dtype=np.float32)).clip(0, 1)
-        boxes *= image.size * 2
+        rows = rows[(scores >= self.spec["conf"]) & np.isfinite(rows).all(axis=1)]
+        boxes = (rows[:, :4].astype(np.float64) - np.asarray(offset * 2)) / scale
+        boxes = boxes.clip(0, image.size * 2)
         order = np.argsort(-rows[:, 4], kind="stable")
-        order = order[((boxes[:, 2:] - boxes[:, :2]) > 0).all(axis=1)[order]]
+        sides = boxes[:, 2:] - boxes[:, :2]
+        order = order[((sides > 0) & (sides >= self.min_box_side)).all(axis=1)[order]]
         kept = []
         while len(order) and len(kept) < self.spec["max_detections"]:
             first, order = order[0], order[1:]
             kept.append(first)
             overlaps = harness._iou_matrix(boxes[[first]], boxes[order])[0]
             order = order[overlaps <= self.spec["nms_iou"]]
-        return boxes[kept]
+        return boxes[kept], rows[kept, 4]
 
     def embed(self, crops):
         output = self.infer([self.preprocess(crop)[0] for crop in crops])
@@ -189,11 +218,11 @@ class EdgeModel:
         return (output / norms).astype(np.float32)
 
 
-def _ci_gallery(root):
+def _ci_gallery(root, crop_pad=CROP_PAD):
     seen = root / "embedder/a1_seen"
     refs = _load_a1_metadata(seen, ("metadata.json", "manifest.json"))["references"]
     for ref in refs:
-        yield ref["product_id"], _load_cropped_item(seen, ref, pad=CROP_PAD)
+        yield ref["product_id"], _load_cropped_item(seen, ref, pad=crop_pad)
 
 
 def _ci_scenes(root):
@@ -202,7 +231,9 @@ def _ci_scenes(root):
     if isinstance(classes, list):
         classes = dict(enumerate(classes))
     classes = {int(key): str(value) for key, value in classes.items()}
-    paths = _sample_deterministic(_list_images(detector / "multiclass/images/test"), 48, 42)
+    paths = _sample_deterministic(
+        _list_images(detector / "multiclass/images/test"), CI_SCENE_LIMIT, CI_SEED,
+    )
     for path in paths:
         label_path = detector / "multiclass/labels/test" / f"{path.stem}.txt"
         with Image.open(path) as image:
@@ -235,7 +266,9 @@ def _internal_gallery(root, seen_skus):
             raise ValueError(f"Missing gallery reference for {sku}")
 
 
-def evaluate_accuracy(detector, embedder, gallery, scenes):
+def evaluate_accuracy(
+    detector, embedder, gallery, scenes, *, crop_pad=CROP_PAD, background_threshold=None,
+):
     refs = defaultdict(list)
     while batch := list(islice(gallery, 16)):
         for (sku, _), vec in zip(batch, embedder.embed([im for _, im in batch]), strict=True):
@@ -250,11 +283,13 @@ def evaluate_accuracy(detector, embedder, gallery, scenes):
         boxes = detector.detect(scene)
         predictions = []
         if len(boxes):
-            vectors = embedder.embed([harness._crop(scene, box, CROP_PAD) for box in boxes])
-            rankings = np.argsort(-(vectors @ centroids.T), axis=1, kind="stable")[:, :5]
+            vectors = embedder.embed([harness._crop(scene, box, crop_pad) for box in boxes])
+            scores = vectors @ centroids.T
+            rankings = np.argsort(-scores, axis=1, kind="stable")[:, :5]
             predictions = [
                 {"bbox": box, "ranked_skus": [skus[i] for i in ranking]}
-                for box, ranking in zip(boxes, rankings, strict=True)
+                for box, ranking, similarities in zip(boxes, rankings, scores, strict=True)
+                if background_threshold is None or similarities[ranking[0]] >= background_threshold
             ]
         if items and (
             len(parity_scenes) < 3 or (len(boxes) and not any(len(b) for _, b, _ in parity_scenes))
@@ -268,19 +303,19 @@ def evaluate_accuracy(detector, embedder, gallery, scenes):
     return harness._summarize(total), examples, parity_scenes
 
 
-def basket_p95(detector, embedder, examples):
+def basket_p95(detector, embedder, examples, crop_pad=CROP_PAD):
     samples = []
     for index in range(LATENCY_WARMUPS + LATENCY_SAMPLES):
         scene, boxes = examples[index % len(examples)]
         start = time.perf_counter()
         detector.detect(scene)
-        embedder.embed([harness._crop(scene, boxes[i % len(boxes)], CROP_PAD) for i in range(5)])
+        embedder.embed([harness._crop(scene, boxes[i % len(boxes)], crop_pad) for i in range(5)])
         if index >= LATENCY_WARMUPS:
             samples.append((time.perf_counter() - start) * 1000)
     return sorted(samples)[math.ceil(0.95 * len(samples)) - 1]
 
 
-def write_parity(path, card_sha256, embedder, scenes):
+def write_parity(path, card_sha256, embedder, scenes, crop_pad):
     path.parent.mkdir(parents=True, exist_ok=True)
     crops, scene_records = [], []
     for index, (scene, boxes, items) in enumerate(scenes):
@@ -289,7 +324,7 @@ def write_parity(path, card_sha256, embedder, scenes):
         xywh = boxes.copy()
         xywh[:, 2:] -= xywh[:, :2]
         scene_records.append({"image": name, "boxes": xywh.tolist()})
-        crops.extend(harness._crop(scene, item["bbox"], CROP_PAD) for item in items[:3])
+        crops.extend(harness._crop(scene, item["bbox"], crop_pad) for item in items[:3])
     if not crops or not any(len(boxes) for _, boxes, _ in scenes):
         raise ValueError("Parity needs at least one scene with both detections and annotated crops")
     crop_records = []
@@ -307,8 +342,11 @@ def _checks(path, profile, metrics):
     if limits["schema_version"] != 1:
         raise ValueError("Unsupported edge thresholds schema")
     checks = []
+    accuracy = {"end_to_end_f1": "min", "top1": "min", "top5": "min"}
+    if profile == "ci":
+        accuracy["openset_precision"] = "min"
     for group, required in (
-        (profile, {"end_to_end_f1": "min", "top1": "min", "top5": "min"}),
+        (profile, accuracy),
         ("common", {"basket_p95_ms": "max", "model_bytes": "max"}),
     ):
         for metric, op in required.items():
@@ -328,10 +366,17 @@ def run_gate(args):
     paths = prepare_models(
         card, args.model_dir, args.cache_dir / "edge-models-hf", download=not args.local_models
     )
+    extra = card.get("extra", {})
+    crop_pad = extra.get("crop_pad", CROP_PAD)
+    background_threshold = None
     model_bytes = sum(path.stat().st_size for path in paths.values())
-    detector = EdgeModel(paths["detector"], card["detector"], detector=True)
+    detector = EdgeModel(
+        paths["detector"], card["detector"], detector=True, min_box_side=extra.get("min_box_side", 0),
+    )
     embedder = EdgeModel(paths["embedder"], card["embedder"], detector=False)
     if args.profile == "internal":
+        # R1 validation uses the edge-v1 match configuration.
+        background_threshold = extra.get("match", {}).get("background_threshold")
         if args.gallery_dir is None or args.benchmark_dir is None:
             raise ValueError("Internal profile requires --gallery-dir and --benchmark-dir")
         manifest = harness.verify_integrity(harness.MANIFEST, args.benchmark_dir)
@@ -342,14 +387,24 @@ def run_gate(args):
         root = args.dataset_dir or resolve_dataset_dir(
             "v2", args.cache_dir, load_registry(), need_detector=True, need_embedder=True,
         )
-        gallery = _ci_gallery(root)
+        gallery = _ci_gallery(root, crop_pad)
         scenes = _ci_scenes(root)
 
-    metrics, examples, parity_scenes = evaluate_accuracy(detector, embedder, gallery, scenes)
-    metrics.update(model_bytes=model_bytes, basket_p95_ms=basket_p95(detector, embedder, examples))
+    metrics, examples, parity_scenes = evaluate_accuracy(
+        detector, embedder, gallery, scenes, crop_pad=crop_pad, background_threshold=background_threshold,
+    )
+    if args.profile == "ci":
+        openset = _eval_detector_split(
+            detector, root / "detector/images/openset_test", root / "detector/labels/openset_test",
+            CI_SCENE_LIMIT, CI_SEED + 1,
+        )
+        if not openset["total_gt"]:
+            raise ValueError("No annotated items in the Gallery v2 open-set split")
+        metrics.update(openset_precision=openset["precision"], openset_scenes=openset["num_scenes"])
+    metrics.update(model_bytes=model_bytes, basket_p95_ms=basket_p95(detector, embedder, examples, crop_pad))
     checks = _checks(args.thresholds, args.profile, metrics)
     if args.parity_output and any(len(boxes) for _, boxes, _ in parity_scenes):
-        write_parity(args.parity_output, card_sha256, embedder, parity_scenes)
+        write_parity(args.parity_output, card_sha256, embedder, parity_scenes, crop_pad)
     elif args.parity_output and all(check["pass"] for check in checks):
         raise ValueError("Accuracy passed without any detector parity examples")
     passed = all(check["pass"] for check in checks)

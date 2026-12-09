@@ -289,14 +289,10 @@ impl OnnxEmbedder {
                     return Err(EmbedError::InvalidImage("empty crop".into()));
                 }
                 if let Some(fill) = self.fill {
+                    let resized = crate::edge::Letterbox::new(crop, spec.side)
+                        .resize(crop, image::imageops::FilterType::CatmullRom);
                     crate::crop::normalize_letterbox(
-                        crop,
-                        slot,
-                        spec.side,
-                        spec.mean,
-                        spec.std,
-                        fill,
-                        image::imageops::FilterType::CatmullRom,
+                        &resized, slot, spec.side, spec.mean, spec.std, fill,
                     );
                 } else if spec.letterbox {
                     normalize_with_stats(crop, slot, spec.side, spec.mean, spec.std);

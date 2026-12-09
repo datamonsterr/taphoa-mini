@@ -163,28 +163,30 @@ pub fn normalize_with_stats(
     std: [f32; 3],
 ) {
     let fill = mean.map(|v| (v * 255.).round().clamp(0., 255.) as u8);
-    normalize_letterbox(crop, out, side_px, mean, std, fill, FilterType::CatmullRom);
+    let (width, height) = fit_dimensions(crop, side_px);
+    let resized = image::imageops::resize(crop, width, height, FilterType::CatmullRom);
+    normalize_letterbox(&resized, out, side_px, mean, std, fill);
 }
 
-pub fn normalize_letterbox(
-    crop: &RgbImage,
+pub(crate) fn normalize_letterbox(
+    resized: &RgbImage,
     out: &mut [f32],
     side_px: u32,
     mean: [f32; 3],
     std: [f32; 3],
     background: [u8; 3],
-    filter: FilterType,
 ) {
     let side = side_px as usize;
-    assert!(side_px > 0 && crop.width() > 0 && crop.height() > 0);
+    assert!(side_px > 0 && resized.width() > 0 && resized.height() > 0);
     assert_eq!(out.len(), 3 * side * side);
     for channel in 0..3 {
         out[channel * side * side..(channel + 1) * side * side]
             .fill((f32::from(background[channel]) / 255. - mean[channel]) / std[channel]);
     }
-    let (width, height) = fit_dimensions(crop, side_px);
-    let resized = image::imageops::resize(crop, width, height, filter);
-    let (left, top) = ((side_px - width) / 2, (side_px - height) / 2);
+    let (left, top) = (
+        (side_px - resized.width()) / 2,
+        (side_px - resized.height()) / 2,
+    );
     for (x, y, pixel) in resized.enumerate_pixels() {
         for channel in 0..3 {
             out[channel * side * side + (top + y) as usize * side + (left + x) as usize] =

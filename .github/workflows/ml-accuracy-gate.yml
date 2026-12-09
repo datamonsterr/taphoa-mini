@@ -381,17 +381,24 @@ jobs:
         run: |
           python -m ml.gate.edge_gate --card ml/edge/models.json \
             --cache-dir "$EDGE_CACHE" --model-dir "$RUNNER_TEMP/edge-models" \
-            --output-json "$RUNNER_TEMP/edge-result.json" \
-            --parity-output "$RUNNER_TEMP/edge-parity/parity.json"
+            --output-json "$RUNNER_TEMP/edge-result.json"
 
-      - name: Compare Rust to the Python model references
+      - name: Prepare committed edge-v1 model references
+        if: "!cancelled() && steps.live.outputs.enabled == 'true'"
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python -m ml.edge.fixtures.materialize_edge_v1 --cache-dir "$EDGE_CACHE" \
+            --output "$RUNNER_TEMP/edge-parity/parity.json"
+
+      - name: Compare Rust to the committed Python model references
         if: "!cancelled() && steps.live.outputs.enabled == 'true'"
         working-directory: apps/backend
         env:
           EDGE_MODELS_CARD: ${{ github.workspace }}/ml/edge/models.json
           EDGE_PARITY_FIXTURE: ${{ runner.temp }}/edge-parity/parity.json
           MODEL_DIR: ${{ runner.temp }}/edge-models
-        run: cargo nextest run --locked -p taphoa-recognition --test edge_parity --run-ignored only
+        run: cargo nextest run --locked -p taphoa-recognition --test edge_parity --run-ignored only --success-output immediate
 
       - name: Upload edge gate report
         if: always() && steps.live.outputs.enabled == 'true'

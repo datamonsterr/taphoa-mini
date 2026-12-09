@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-HF_REPO = "https://huggingface.co/datamonsterr/taphoa-vn-recognition-models"
+HF_REPO = "datamonsterr/taphoa-vn-recognition-models"
 RELATIVE_PATH = r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]*(/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)*"
 
 
@@ -17,10 +17,14 @@ def package(card_path: Path, model_dir: Path, stub: bool) -> None:
     revision = card["hf_revision"]
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("hf_revision must be a full Hugging Face commit SHA")
+    extra = card.get("extra", {})
+    repo = extra.get("hf_repo", HF_REPO)
+    if not re.fullmatch(RELATIVE_PATH, repo) or repo.count("/") != 1:
+        raise ValueError("hf_repo must have the form owner/repository")
 
     if not stub:
         token = Path("/run/secrets/HF_TOKEN").read_text(encoding="ascii").strip()
-        if not re.fullmatch(r"[a-zA-Z0-9_-]+", token):
+        if not re.fullmatch(r"[a-zA-Z0-9._~+/-]+=*", token):
             raise ValueError("HF_TOKEN must be a Hugging Face access token")
 
     model_dir.mkdir(parents=True, exist_ok=True)
@@ -28,7 +32,7 @@ def package(card_path: Path, model_dir: Path, stub: bool) -> None:
     for role in ("detector", "embedder"):
         model = card[role]
         path = model["path"]
-        remote_path = model.get("hf_path", path)
+        remote_path = model.get("hf_path", extra.get("hf_paths", {}).get(role, path))
         if not re.fullmatch(RELATIVE_PATH, path) or not re.fullmatch(RELATIVE_PATH, remote_path):
             raise ValueError(f"{role} paths must be safe relative paths")
         checksum = model["sha256"].lower()
@@ -47,7 +51,7 @@ def package(card_path: Path, model_dir: Path, stub: bool) -> None:
                     "curl", "--disable", "--fail", "--location", "--silent", "--show-error",
                     "--retry", "3", "--connect-timeout", "20", "--proto", "=https",
                     "--proto-redir", "=https", "--header", "@-", "--output", str(destination),
-                    f"{HF_REPO}/resolve/{revision}/{remote_path}",
+                    f"https://huggingface.co/{repo}/resolve/{revision}/{remote_path}",
                 ],
                 input=f"Authorization: Bearer {token}\n",
                 text=True,

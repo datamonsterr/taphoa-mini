@@ -2527,6 +2527,52 @@ async fn edge_scan_reindexes_references_and_excludes_same_dim_legacy_vectors() {
         .unwrap();
 }
 
+#[tokio::test]
+#[ignore = "requires a real edge worker, the Gallery v2 parity basket and CI services"]
+async fn edge_scan_uses_real_worker_for_five_item_basket() {
+    let Some(basket) = std::env::var_os("EDGE_SCAN_BASKET") else {
+        eprintln!("SKIP real edge scan: set EDGE_SCAN_BASKET to vn_test_0015.png");
+        return;
+    };
+    let (_, mut state, _) = build_state(vec![]).await.expect("CI services");
+    let config = taphoa_api::config::Config::from_lookup(|key| match key {
+        "CLERK_ISSUER" => Some("https://test.clerk.accounts.dev".into()),
+        "EMBEDDER" | "SEGMENTER" => Some("edge".into()),
+        "EDGE_MODELS_CARD" | "MODEL_DIR" | "INFERENCE_URL" | "INFERENCE_TOKEN" => {
+            std::env::var(key).ok()
+        }
+        _ => None,
+    })
+    .unwrap();
+    let card = config.edge_card.as_ref().unwrap();
+    state.embedder = None;
+    state.segmenter = None;
+    let remote = taphoa_api::remote_models::RemoteModels::from_config(&config, state.clone())
+        .unwrap()
+        .expect("configure INFERENCE_URL and INFERENCE_TOKEN");
+    let (_stop, shutdown) = tokio::sync::watch::channel(false);
+    let monitor = remote.spawn_monitor(shutdown);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !remote.healthy() {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("edge worker became healthy");
+    state.remote_models = Some(remote);
+    let app = router(state);
+    let (_, _, token) = create_store(&app).await;
+    let photo = std::fs::read(basket).unwrap();
+    let (status, body, _) = post_scan(&app, &token, Some(&photo), &[("mode", "multi")]).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["pipeline"]["segmenter"], card.detector.model.id);
+    assert_eq!(body["pipeline"]["embedder"], card.embedder.model.id);
+    let detections = body["detections"].as_array().unwrap();
+    assert_eq!(detections.len(), 5, "{body}");
+    assert!(detections.iter().all(|d| d["mask"].is_null()));
+    monitor.abort();
+}
+
 #[test]
 fn startup_rejects_invalid_system1_configuration() {
     let cases: &[(&[(&str, &str)], &str)] = &[

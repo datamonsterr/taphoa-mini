@@ -23,11 +23,35 @@ host was shared with other agents (1-min load average 4.7-6.3) during all latenc
 | Basket CPU p95 (1 detector pass + 5 crops, 4 threads) | <= 1.2 s        |                               **1.12 s** (p50 1.05 s; repeat runs 1.15-1.20 s) | pass, little headroom             |
 | Model files total                                     | <= 600 MB       |                                                          **391 MB** (36 + 354) | pass                              |
 | ONNX opset / external data                            | <= 17 / none    |                                                                      17 / none | pass                              |
-| Rust/Python parity fixture                            | provided        | [`fixtures/edge-v1-reference.json`](fixtures/edge-v1-reference.json) (8 cases) | for W2/W4                         |
+| Rust/Python parity fixture                            | provided        | [`fixtures/edge-v1-reference.json`](fixtures/edge-v1-reference.json) (8 cases) | pass in W8                        |
 
 Other edge-v1 metrics: box P/R 87.4% / 82.8%, exact count 81.8%, count MAE 0.25, unseen-index
 Top-1 81.8% / F1 43.9%, unknown AUROC 0.887 (report-only). Peak RSS 824 MB, session load 0.9 s.
 Full report: [`results/edge-v1_r1_val_dev.json`](results/edge-v1_r1_val_dev.json).
+
+## Gallery v2 CI calibration (W8)
+
+The edge CI gate used the SHA-256-verified `edge-v1` pair with ONNX Runtime 1.23.2 on four
+physical Ryzen 5 2600 cores. It enrolled 230 Gallery v2 seen references and scored 48
+multiclass checkout scenes (seed 42, 206 annotated items). The open-set detector evaluation
+used 48 scenes (seed 43) and class-agnostic precision at IoU ≥ 0.50 (141 matched detections
+out of 232 predictions).
+
+| Metric               | Gallery v2 baseline |             CI gate |
+| -------------------- | ------------------: | ------------------: |
+| End-to-end F1        |            91.6479% |            ≥ 90.64% |
+| Top-1 / Top-5        |         100% / 100% |       ≥ 99% / ≥ 99% |
+| Open-set precision   |              60.78% |            ≥ 59.78% |
+| Warm CPU basket p95  |          7,310.8 ms |          ≤ 1,200 ms |
+| Combined model files |   409,615,277 bytes | ≤ 600,000,000 bytes |
+
+The CI accuracy floors allow about one percentage point of tolerance. [CI threshold config](thresholds.yaml)
+
+The baseline missed the latency budget with a one-minute host load average of about 24. The
+calibrated rerun reproduced the accuracy and model size measurements. It failed only the
+latency check with a p95 of 2,460.8 ms and a one-minute host load average of about 12 at completion.
+A latency-only repeat used the same four threads, 20 scenes, and three warmups. It measured a
+p95 of 2,364.7 ms with one-minute host load averages of 10.0 at the start and 12.2 at completion.
 
 ## Frontier
 
@@ -108,3 +132,29 @@ AVX-512/VNNI is likely >= 1.5x faster per core, which would allow B/16 @224-256 
 
 See [README.md](README.md). Training artefacts: `/media/storage/cache/taphoa-ml/edge_w1/`
 (`student_s256_192_v3`, `student_s256_192_v4` = edge-v1 epoch 4, `student_b32_256_v1/v2`).
+
+## Rust worker and image verification (W8)
+
+Rust matched the committed Python references with minimum cosine **0.999975375** across eight
+crops and minimum IoU **0.994657338** across all 15 detector boxes in three scenes. The
+production Docker build verified both ONNX SHA-256 digests from the card's pinned revision.
+
+Release builds used CPU ONNX Runtime 1.23.2, four ORT threads and Gallery v2 `vn_test_0015`
+(five items). Times are loopback request wall-clock milliseconds. Cold means the first
+request for each model in a fresh process. Warm is the median of ten five-item baskets.
+The shared Ryzen 5 2600 host had a one-minute load average of about 24 during the smoke runs.
+
+| Measurement                           |  Native worker |  Docker worker |
+| ------------------------------------- | -------------: | -------------: |
+| Start to authenticated capabilities   |         991 ms |        1364 ms |
+| Lazy detector / embedder session load |  313 / 1191 ms |  283 / 1191 ms |
+| Cold segment / embed-crops            | 1357 / 5673 ms | 1150 / 4492 ms |
+| Warm segment / embed-crops            |  824 / 4808 ms |  567 / 3036 ms |
+| Warm basket total                     |        5686 ms |        3677 ms |
+| Peak process RSS (`VmHWM`)            |        754 MiB |        775 MiB |
+
+The image was 939,660,752 bytes per `docker image inspect`. Authenticated `/v2/capabilities`
+returned both pinned model identities and digests. `/v2/propose-embed` returned five boxes with
+five normalized 768-dimensional vectors in 3995 ms wall time in Docker.
+The API integration scan through the native worker returned HTTP 201, five detections and both
+expected model IDs, backed by local Postgres/pgvector, Redis and RustFS.

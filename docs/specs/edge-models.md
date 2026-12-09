@@ -41,15 +41,16 @@ change. The optional `hf_revision` records the pinned source revision.
 The digests above are placeholders. Both exports accept one RGB float32 NCHW input. Resize
 maintains aspect ratio using bilinear interpolation for the detector and Catmull–Rom bicubic
 interpolation for the embedder. Preprocessing rounds resized dimensions to the nearest
-pixel, and centers the image using floor padding on the top and left. A fill is either three
+even pixel on ties and centers the image using floor padding on the top and left. A fill is either three
 RGB bytes or `"mean"` to round each mean channel to the nearest byte. Each channel uses
 `(pixel / 255 − mean) / std`.
 
 The detector's first output is float32 `[1, N, 6]` for `xyxy_score_cls` or `[1, N, 5]` for
-`xyxy_score`. Coordinates are in letterboxed input pixels. Boxes are clipped in photo pixel
-coordinates, filtered by confidence, and suppressed across classes by IoU. Detector side, confidence,
+`xyxy_score`. Coordinates are in letterboxed input pixels. Rust maps them back with the original
+resize scale, then clips them to the photo and filters by confidence and the optional
+`extra.min_box_side`. It suppresses overlaps across classes by IoU. Detector side, confidence,
 IoU and maximum count default to 640, 0.50, 0.30 and 24 respectively. Side 800 works with an export
-of that size. Detections have rectangular crops and no pixel mask. The embedder's first output is
+of that size. Edge detections use tight rectangular crops, with floor/ceil boundaries and no pixel mask. The embedder's first output is
 float32 `[batch, output_dim]`. It accepts a dynamic batch and returns L2-normalized embeddings.
 
 ## Activation

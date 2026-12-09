@@ -1,9 +1,13 @@
 schema_version: 1
-# Provisional on the Gallery v2 CI subset until the production models land.
+# Gallery v2 edge-v1 baseline, ONNX Runtime 1.23.2 CPU, 4 threads.
+# Checkout seed 42 (48 scenes): F1 91.6479%, Top-1 100%, Top-5 100%.
+# Open-set seed 43 (48 scenes): class-agnostic precision at IoU 0.50 was 60.78%.
+# Each CI accuracy floor allows about one percentage point of tolerance.
 ci:
-  end_to_end_f1: { min: 0.65 }
-  top1: { min: 0.80 }
-  top5: { min: 0.90 }
+  end_to_end_f1: { min: 0.9064 }
+  top1: { min: 0.99 }
+  top5: { min: 0.99 }
+  openset_precision: { min: 0.5978 }
 # Gallery v3 on the locked R1 val_dev split.
 internal:
   end_to_end_f1: { min: 0.80 }

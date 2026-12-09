@@ -78,6 +78,8 @@ struct Postprocess {
     nms_iou: f32,
     #[serde(default = "default_max_detections")]
     max_detections: usize,
+    #[serde(skip)]
+    min_box_side: u32,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -124,7 +126,14 @@ impl ModelCard {
         {
             detector.entry("input_side").or_insert(640.into());
         }
+        let min_box_side = value
+            .pointer("/extra/min_box_side")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()?
+            .unwrap_or(0);
         let mut card: Self = serde_json::from_value(value)?;
+        card.detector.post.min_box_side = min_box_side;
         let post = card.detector.post;
         if card.version.trim().is_empty()
             || !(0. ..=1.).contains(&post.conf)
@@ -274,14 +283,14 @@ impl XyxyDetector {
         let side = model.input_side as usize;
         let geometry = Letterbox::new(&image, model.input_side);
         let mut pixels = vec![0.; 3 * side * side];
+        let resized = geometry.resize(&image, image::imageops::FilterType::Triangle);
         crop::normalize_letterbox(
-            &image,
+            &resized,
             &mut pixels,
             model.input_side,
             model.mean,
             model.std,
             model.fill(),
-            image::imageops::FilterType::Triangle,
         );
         let mut session = self
             .session
@@ -326,26 +335,36 @@ impl Segmenter for XyxyDetector {
 }
 
 #[derive(Clone, Copy)]
-struct Letterbox {
-    size: [f32; 2],
-    resized: [f32; 2],
-    offset: [f32; 2],
+pub(crate) struct Letterbox {
+    size: [u32; 2],
+    scale: f64,
+    resized: [u32; 2],
+    offset: [u32; 2],
 }
 
 impl Letterbox {
-    fn new(image: &RgbImage, side: u32) -> Self {
-        let (width, height) = crop::fit_dimensions(image, side);
+    pub(crate) fn new(image: &RgbImage, side: u32) -> Self {
+        let size = [image.width(), image.height()];
+        let scale = f64::from(side) / f64::from(image.width().max(image.height()));
+        let resized = size.map(|n| (f64::from(n) * scale).round_ties_even().max(1.) as u32);
         Self {
-            size: [image.width() as f32, image.height() as f32],
-            resized: [width as f32, height as f32],
-            offset: [((side - width) / 2) as f32, ((side - height) / 2) as f32],
+            size,
+            scale,
+            resized,
+            offset: resized.map(|n| (side - n) / 2),
         }
     }
 
-    fn unproject(self, xyxy: [f32; 4]) -> [f32; 4] {
-        let [x, y, x2, y2] = std::array::from_fn(|index| {
+    pub(crate) fn resize(&self, image: &RgbImage, filter: image::imageops::FilterType) -> RgbImage {
+        let [width, height] = self.resized;
+        image::imageops::resize(image, width, height, filter)
+    }
+
+    fn unproject(self, xyxy: [f32; 4]) -> [f64; 4] {
+        let [x, y, x2, y2]: [f64; 4] = std::array::from_fn(|index| {
             let axis = index % 2;
-            ((xyxy[index] - self.offset[axis]) / self.resized[axis]).clamp(0., 1.) * self.size[axis]
+            ((f64::from(xyxy[index]) - f64::from(self.offset[axis])) / self.scale)
+                .clamp(0., f64::from(self.size[axis]))
         });
         [x, y, x2 - x, y2 - y]
     }
@@ -377,15 +396,18 @@ fn decode(
         .chunks_exact(fields)
         .filter_map(|row| {
             let score = row[4];
-            if score < post.conf || !row[..4].iter().all(|v| v.is_finite()) {
+            if score < post.conf || !row.iter().all(|v| v.is_finite()) {
                 return None;
             }
             let bbox = geom.unproject([row[0], row[1], row[2], row[3]]);
-            (bbox[2] > 0. && bbox[3] > 0.).then(|| Segment {
-                bbox,
-                score,
-                area: (bbox[2] * bbox[3]).ceil() as u32,
-            })
+            let min_side = f64::from(post.min_box_side);
+            (bbox[2] > 0. && bbox[3] > 0. && bbox[2] >= min_side && bbox[3] >= min_side).then(
+                || Segment {
+                    bbox: bbox.map(|v| v as f32),
+                    score,
+                    area: (bbox[2] * bbox[3]).ceil() as u32,
+                },
+            )
         })
         .collect();
     candidates.sort_by(|a, b| b.score.total_cmp(&a.score));

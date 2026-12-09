@@ -69,6 +69,15 @@ def test_card_rejects_unpinned_revision(tmp_path, revision):
         edge_gate.load_card(path)
 
 
+def test_card_rejects_traversing_production_hf_path(tmp_path):
+    path = tmp_path / "models.json"
+    card = json.loads(CARD.read_text())
+    card["extra"] = {"hf_paths": {"detector": "../model.onnx"}}
+    path.write_text(json.dumps(card))
+    with pytest.raises(ValueError, match=r"extra\.hf_paths\.detector"):
+        edge_gate.load_card(path)
+
+
 def test_download_pinned_models_and_verify_cached_bytes(tmp_path, monkeypatch):
     card = edge_gate.load_card(CARD)
     model_dir, cache = tmp_path / "models", tmp_path / "hf-cache"
@@ -76,6 +85,10 @@ def test_download_pinned_models_and_verify_cached_bytes(tmp_path, monkeypatch):
         edge_gate.prepare_models(card, model_dir, cache, download=True)
     card["hf_revision"] = "a" * 40
     card["detector"]["hf_path"] = "experiments/r1/detector.onnx"
+    card["extra"] = {
+        "hf_repo": "example/production-models",
+        "hf_paths": {"embedder": "edge/release/embedder.onnx"},
+    }
     monkeypatch.setenv("HF_TOKEN", "test-token")
     calls = []
 
@@ -86,11 +99,11 @@ def test_download_pinned_models_and_verify_cached_bytes(tmp_path, monkeypatch):
     monkeypatch.setattr(edge_gate, "hf_hub_download", download)
     downloaded = edge_gate.prepare_models(card, model_dir, cache, download=True)
     assert [call["filename"] for call in calls] == [
-        "experiments/r1/detector.onnx", "edge-embedder.onnx"
+        "experiments/r1/detector.onnx", "edge/release/embedder.onnx"
     ]
     assert all(
         (call["repo_id"], call["revision"], call["token"], Path(call["cache_dir"]))
-        == (edge_gate.HF_MODEL_REPO, "a" * 40, "test-token", cache)
+        == ("example/production-models", "a" * 40, "test-token", cache)
         for call in calls
     )
     assert downloaded["detector"].read_bytes() == (FIXTURES / "edge-detector.onnx").read_bytes()
@@ -108,13 +121,17 @@ def dataset(tmp_path):
     detector = root / "detector"
     images = detector / "multiclass/images/test"
     labels = detector / "multiclass/labels/test"
+    openset_images = detector / "images/openset_test"
+    openset_labels = detector / "labels/openset_test"
     gallery = root / "embedder/a1_seen"
-    for directory in (images, labels, gallery):
+    for directory in (images, labels, openset_images, openset_labels, gallery):
         directory.mkdir(parents=True)
     scene = Image.new("RGB", (80, 40), "red")
     scene.paste("lime", (40, 0, 80, 40))
     scene.save(images / "checkout.png")
     (labels / "checkout.txt").write_text("0 .25 .5 .5 1\n1 .75 .5 .5 1\n")
+    scene.save(openset_images / "checkout.png")
+    (openset_labels / "checkout.txt").write_text("0 .25 .5 .5 1\n0 .75 .5 .5 1\n")
     (detector / "data_multiclass.yaml").write_text("names: {0: red, 1: green}\n")
     refs = []
     for sku, color in [("red", "red"), ("green", "lime")]:
@@ -127,8 +144,12 @@ def dataset(tmp_path):
 def test_cli_scores_fixture_and_writes_report(dataset, tmp_path):
     report = tmp_path / "results/edge.json"
     parity = tmp_path / "parity/parity.json"
+    card_path = tmp_path / "models.json"
+    card = json.loads(CARD.read_text())
+    card["extra"] = {"crop_pad": 0}
+    card_path.write_text(json.dumps(card))
     args = [
-        "--card", str(CARD), "--model-dir", str(FIXTURES), "--local-models",
+        "--card", str(card_path), "--model-dir", str(FIXTURES), "--local-models",
         "--dataset-dir", str(dataset), "--output-json", str(report),
         "--parity-output", str(parity),
     ]
@@ -137,12 +158,15 @@ def test_cli_scores_fixture_and_writes_report(dataset, tmp_path):
     assert data["status"] == "PASS"
     assert data["metrics"]["end_to_end_f1"] == data["metrics"]["top1"] == data["metrics"]["top5"] == 1
     assert data["metrics"]["scenes"] == 1
+    assert data["metrics"]["openset_precision"] == data["metrics"]["openset_scenes"] == 1
     assert 0 < data["metrics"]["basket_p95_ms"] < 1200
     assert data["runtime"]["threads"] == 4
     assert data["latency_workload"] == {"detector_passes": 1, "crops": 5, "samples": 20}
     assert data["model_bytes"] == sum(p.stat().st_size for p in FIXTURES.glob("edge-*.onnx"))
     refs = json.loads(parity.read_text())
     assert len(refs["crops"]) == 2
+    with Image.open(parity.parent / refs["crops"][0]["image"]) as crop:
+        assert crop.size == (40, 40)
     assert len(refs["scenes"][0]["boxes"]) == 2
     assert refs["card_sha256"] == data["card_sha256"]
 
@@ -153,6 +177,13 @@ def test_cli_scores_fixture_and_writes_report(dataset, tmp_path):
     assert edge_gate.main(args + ["--thresholds", str(threshold_path)]) == 1
     check = next(c for c in json.loads(report.read_text())["checks"] if c["metric"] == "model_bytes")
     assert not check["pass"]
+
+    labels = dataset / "detector/labels/openset_test/checkout.txt"
+    labels.write_text("0 .50 .50 .1 .1\n")
+    assert edge_gate.main(args) == 1
+    data = json.loads(report.read_text())
+    assert data["metrics"]["openset_precision"] == 0
+    assert [c["metric"] for c in data["checks"] if not c["pass"]] == ["openset_precision"]
 
 
 def test_accuracy_gate_fails_wrong_top1_even_if_top5_contains_the_sku(dataset):
@@ -166,17 +197,19 @@ def test_accuracy_gate_fails_wrong_top1_even_if_top5_contains_the_sku(dataset):
     )
     assert metrics["end_to_end_f1"] == metrics["top1"] == 0
     assert metrics["top5"] == 1
-    metrics.update(basket_p95_ms=1, model_bytes=1)
+    metrics.update(basket_p95_ms=1, model_bytes=1, openset_precision=1)
     checks = edge_gate._checks(edge_gate.THRESHOLDS, "ci", metrics)
     assert {c["metric"] for c in checks if not c["pass"]} == {"end_to_end_f1", "top1"}
 
 
 def test_ci_and_internal_use_separate_accuracy_floors():
-    metrics = {"end_to_end_f1": 0.79, "top1": 0.91, "top5": 0.97,
-               "basket_p95_ms": 1200, "model_bytes": 600_000_000}
-    assert all(c["pass"] for c in edge_gate._checks(edge_gate.THRESHOLDS, "ci", metrics))
+    metrics = {"end_to_end_f1": 0.80, "top1": 0.91, "top5": 0.97,
+               "openset_precision": 1, "basket_p95_ms": 1200, "model_bytes": 600_000_000}
+    ci = edge_gate._checks(edge_gate.THRESHOLDS, "ci", metrics)
+    assert {c["metric"] for c in ci if not c["pass"]} == {"end_to_end_f1", "top1", "top5"}
+    del metrics["openset_precision"]
     internal = edge_gate._checks(edge_gate.THRESHOLDS, "internal", metrics)
-    assert [(c["metric"], c["min"]) for c in internal if not c["pass"]] == [("end_to_end_f1", 0.80)]
+    assert all(c["pass"] for c in internal)
 
 
 def test_internal_profile_scores_manifest_locked_val_dev(dataset, tmp_path, monkeypatch):
@@ -237,11 +270,33 @@ def test_latency_uses_one_detector_and_one_five_crop_batch_per_sample():
     assert embedder.calls == [("embed", 5)] * 23
 
 
+def test_detector_reverses_harness_letterbox_at_unrounded_scale(monkeypatch):
+    detector = edge_gate.EdgeModel.__new__(edge_gate.EdgeModel)
+    detector.spec = {
+        "conf": 0.5, "output_layout": "xyxy_score", "max_detections": 4, "nms_iou": 0.3,
+    }
+    detector.side = 10
+    detector.min_box_side = 0
+    detector.fill = (114, 114, 114)
+    detector.resize = Image.Resampling.BILINEAR
+    detector.mean = np.zeros(3, dtype=np.float32)
+    detector.std = np.ones(3, dtype=np.float32)
+    rows = np.array([[[0, 4, 10, 6, 0.9]]], dtype=np.float32)
+    monkeypatch.setattr(detector, "infer", lambda _: rows)
+
+    image = Image.new("RGB", (4, 1), "white")
+    tensor, _, _ = detector.preprocess(image)
+    assert np.flatnonzero(tensor[0, :, 0] == 1).tolist() == [4, 5]
+    np.testing.assert_allclose(detector.detect(image), [[0, 0, 4, 0.8]])
+    detector.min_box_side = 1
+    assert detector.detect(image).size == 0
+
+
 @pytest.mark.parametrize("score", [-0.01, 1.01, float("nan")])
 def test_detector_rejects_out_of_range_scores(score, monkeypatch):
     detector = edge_gate.EdgeModel.__new__(edge_gate.EdgeModel)
     detector.spec = {"conf": 0.5, "output_layout": "xyxy_score"}
-    monkeypatch.setattr(detector, "preprocess", lambda _: (None, (8, 8), (0, 0)))
+    monkeypatch.setattr(detector, "preprocess", lambda _: (None, 1, (0, 0)))
     rows = np.array([[[0, 0, 8, 8, score]]], dtype=np.float32)
     monkeypatch.setattr(detector, "infer", lambda _: rows)
     with pytest.raises(ValueError, match=r"score.*\[0, 1\]"):
