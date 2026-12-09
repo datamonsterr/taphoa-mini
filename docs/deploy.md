@@ -216,6 +216,13 @@ container wake or model load when the camera was opened a few seconds earlier.
 If the edge warm-up inference fails at startup, the sessions stay lazy and load
 on first use.
 
+The edge worker does not serve receipt OCR or the document signal (`worker_unsupported`),
+so the API answers them with its local OCR family, which loads lazily. The warm request
+also loads that family locally (reported as `ocr.backend: "local"`). The scan handler
+keeps a 50 ms tail budget for the document signal when the detector is resident; when it
+is cold (first scan after deploy or idle unload) it allows 2 s so a receipt photo is not
+reported as `document.detected=false`.
+
 **Local fallback.** Railway's [Dockerfile builder](https://docs.railway.com/builds/dockerfiles)
 injects build variables through `ARG`. The backend image adds the card, the
 shared downloader and about 24 MiB of installed Python packages. The first

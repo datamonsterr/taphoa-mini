@@ -680,6 +680,11 @@ impl RemoteModels {
     pub fn local_state(&self) -> &AppState {
         &self.local
     }
+    /// The edge worker implements detection and embedding only, so OCR and the document
+    /// signal are answered by the local models (`worker_unsupported` fallback).
+    pub fn ocr_falls_back_locally(&self) -> bool {
+        self.edge_detector.is_some() || self.edge_embedder
+    }
     /// Read the monitor's state without doing network I/O on a user request.
     pub fn healthy(&self) -> bool {
         matches!(
@@ -1999,6 +2004,39 @@ mod tests {
             serde_json::to_value(warm).unwrap()["dinov2"]["backend"],
             "local"
         );
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
+        task.abort();
+    }
+    #[tokio::test]
+    async fn warm_loads_local_ocr_when_edge_worker_cannot_serve_it() {
+        let (url, fake, task) = worker().await;
+        let (local, _) = local();
+        let mut local = local;
+        let loads = Arc::new(AtomicUsize::new(0));
+        let count = loads.clone();
+        local.models.ocr = Some(crate::model_holder::ModelHolder::new(
+            "ocr",
+            Duration::ZERO,
+            move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                anyhow::bail!("ocr fixture is not loadable")
+            },
+        ));
+        let mut state = local.clone();
+        let mut remote = ready_remote(&url, TOKEN, local.clone()).unwrap();
+        // Without an edge worker the legacy worker is assumed to serve OCR itself.
+        state.remote_models = Some(Arc::new(remote));
+        crate::recognition::warm::warm_models(&state).await.unwrap();
+        assert_eq!(loads.load(Ordering::SeqCst), 0);
+        remote = ready_remote(&url, TOKEN, local).unwrap();
+        remote.edge_embedder = true;
+        state.remote_models = Some(Arc::new(remote));
+        let warm = crate::recognition::warm::warm_models(&state).await.unwrap();
+        let warm = serde_json::to_value(warm).unwrap();
+        assert_eq!(warm["sam"]["backend"], "remote");
+        assert_eq!(warm["dinov2"]["backend"], "remote");
+        // The wake call still happens, and the local OCR family was asked to load.
+        assert_eq!(fake.capability_calls.load(Ordering::SeqCst), 2);
         assert_eq!(loads.load(Ordering::SeqCst), 1);
         task.abort();
     }

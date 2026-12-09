@@ -370,6 +370,45 @@ async fn required_with_optional<R, O>(
     Ok((required?, optional))
 }
 
+/// Tail budget for the optional document signal when its detector is already loaded.
+pub(crate) const DOCUMENT_WARM_BUDGET: std::time::Duration = std::time::Duration::from_millis(50);
+/// Budget when the detector had to load for this request (first scan after deploy or idle
+/// unload). It covers the lazy OCR load plus detection and stays far below the request budget.
+pub(crate) const DOCUMENT_COLD_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn document_budget(cold: bool) -> std::time::Duration {
+    if cold {
+        DOCUMENT_COLD_BUDGET
+    } else {
+        DOCUMENT_WARM_BUDGET
+    }
+}
+
+type DocumentTask = tokio::task::JoinHandle<
+    Result<taphoa_recognition::ocr::DocumentSignal, taphoa_recognition::ocr::OcrError>,
+>;
+
+/// Wait at most `budget` for the document signal, degrading to the absent signal on
+/// detector failure or overload rather than delaying a checkout scan.
+async fn settle_document(
+    task: Option<DocumentTask>,
+    budget: std::time::Duration,
+) -> taphoa_recognition::ocr::DocumentSignal {
+    let Some(task) = task else {
+        return pipeline::no_document();
+    };
+    match tokio::time::timeout(budget, task).await {
+        Ok(Ok(Ok(signal))) => signal,
+        _ => {
+            tracing::warn!(
+                budget_ms = budget.as_millis() as u64,
+                "optional document signal failed or exceeded its tail budget"
+            );
+            pipeline::no_document()
+        }
+    }
+}
+
 async fn create_scan(
     State(state): State<AppState>,
     actor: Actor,
@@ -483,6 +522,8 @@ async fn create_scan(
     // and stops the next cooperative inference stage.
     let permit = crate::inference::admit(permit);
     let detector_permit = permit.clone();
+    // Decided before the task starts: a cold detector loads inside the task.
+    let document_budget = document_budget(state.document_detector_cold());
     let document_task = text_detector.map(|detector| {
         let bytes = image_bytes.clone();
         crate::inference::spawn_blocking(move || {
@@ -530,18 +571,7 @@ async fn create_scan(
     };
     // Detection overlaps SAM. Bound any tail latency, degrading to the absent signal
     // on detector failure/overload rather than delaying a checkout scan.
-    let document = match document_task {
-        Some(task) => {
-            match tokio::time::timeout(std::time::Duration::from_millis(50), task).await {
-                Ok(Ok(Ok(signal))) => signal,
-                _ => {
-                    tracing::warn!("optional document signal failed or exceeded 50 ms tail budget");
-                    pipeline::no_document()
-                }
-            }
-        }
-        None => pipeline::no_document(),
-    };
+    let document = settle_document(document_task, document_budget).await;
     // The primary lookup and any optional tight-view lookup are each batched.
     let search_wall = Instant::now();
     let multi_checkout =
@@ -991,5 +1021,53 @@ mod optional_tests {
         .unwrap()
         .unwrap();
         assert_eq!(result, (42, None));
+    }
+}
+
+#[cfg(test)]
+mod document_budget_tests {
+    use super::*;
+    use taphoa_recognition::ocr::DocumentSignal;
+
+    fn slow_task(delay_ms: u64) -> Option<DocumentTask> {
+        Some(tokio::task::spawn_blocking(move || {
+            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            Ok(DocumentSignal {
+                detected: true,
+                score: 0.9,
+                text_lines: 12,
+                line_boxes: vec![],
+            })
+        }))
+    }
+
+    #[test]
+    fn cold_detector_gets_a_larger_bounded_budget() {
+        assert_eq!(document_budget(false), DOCUMENT_WARM_BUDGET);
+        assert_eq!(document_budget(true), DOCUMENT_COLD_BUDGET);
+        assert!(DOCUMENT_COLD_BUDGET > DOCUMENT_WARM_BUDGET);
+        assert!(DOCUMENT_COLD_BUDGET <= std::time::Duration::from_secs(3));
+    }
+
+    #[tokio::test]
+    async fn warm_budget_drops_a_slow_signal_but_cold_budget_waits() {
+        let warm = settle_document(slow_task(200), document_budget(false)).await;
+        assert!(!warm.detected);
+        let cold = settle_document(slow_task(200), document_budget(true)).await;
+        assert!(cold.detected);
+        let fast = settle_document(slow_task(0), document_budget(false)).await;
+        assert!(fast.detected);
+    }
+
+    #[tokio::test]
+    async fn cold_state_reflects_local_ocr_holder_load() {
+        let mut state = AppState::default();
+        assert!(!state.document_detector_cold());
+        state.models.ocr = Some(crate::model_holder::ModelHolder::new(
+            "ocr",
+            std::time::Duration::ZERO,
+            || anyhow::bail!("not loadable in this test"),
+        ));
+        assert!(state.document_detector_cold());
     }
 }
