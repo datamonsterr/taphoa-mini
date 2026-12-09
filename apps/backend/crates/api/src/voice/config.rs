@@ -1,5 +1,6 @@
 //! Voice settings from the environment. Paid slugs are allowed here (the assistant accepts
 //! only `:free` ones): one audio-native call per utterance is cheap and must be fast.
+use super::gemini::{self, GeminiConfig};
 use anyhow::{Context, bail, ensure};
 use std::{fmt, time::Duration};
 
@@ -14,6 +15,8 @@ pub const MULTIPART_OVERHEAD: usize = 64 * 1024;
 pub enum VoiceProvider {
     #[default]
     OpenRouter,
+    /// Direct Google Gemini API (`GEMINI_API_KEY`); model ids are bare (`gemini-3.5-flash-lite`).
+    Gemini,
     /// Deterministic local/e2e model; forbidden in production.
     Scripted,
 }
@@ -210,28 +213,70 @@ impl VoiceConfig {
             tts,
             ..Self::default()
         };
+        if let Some(value) = get("VOICE_MODEL_PROVIDER") {
+            config.provider = match value.to_ascii_lowercase().as_str() {
+                "openrouter" => VoiceProvider::OpenRouter,
+                "gemini" => VoiceProvider::Gemini,
+                "scripted" => VoiceProvider::Scripted,
+                _ => bail!("VOICE_MODEL_PROVIDER must be openrouter, gemini or scripted"),
+            };
+        }
+        let gemini = config.provider == VoiceProvider::Gemini;
+        if gemini {
+            GeminiConfig::from_lookup(get)?;
+            // The Gemini API has no per-request zero-data-retention switch; fail closed.
+            ensure!(
+                !flag(&get, "VOICE_REQUIRE_ZDR"),
+                "VOICE_REQUIRE_ZDR=1 cannot be honored with VOICE_MODEL_PROVIDER=gemini \
+                 (the Gemini API has no zero-data-retention option); unset it or use openrouter"
+            );
+            config.models = gemini::DEFAULT_MODELS
+                .split(',')
+                .filter_map(gemini::normalize_model)
+                .collect();
+            config.parse_models = gemini::DEFAULT_PARSE_MODELS
+                .split(',')
+                .filter_map(gemini::normalize_model)
+                .collect();
+            config.stt_model = gemini::DEFAULT_STT_MODEL.into();
+        }
+        // Gemini mode takes bare ids or `google/` slugs; OpenRouter mode takes provider/model slugs.
+        let valid = |m: &str| {
+            if gemini {
+                gemini::normalize_model(m).is_some()
+            } else {
+                slug(m)
+            }
+        };
+        let kept = |m: String| {
+            if gemini {
+                gemini::normalize_model(&m).unwrap_or(m)
+            } else {
+                m
+            }
+        };
         if let Some(value) = get("VOICE_MODELS") {
             let models: Vec<String> = value.split(',').map(|s| s.trim().to_owned()).collect();
             ensure!(
-                !models.is_empty() && models.len() <= 5 && models.iter().all(|m| slug(m)),
+                !models.is_empty() && models.len() <= 5 && models.iter().all(|m| valid(m)),
                 "VOICE_MODELS must be 1-5 comma-separated provider/model slugs"
             );
-            config.models = models;
+            config.models = models.into_iter().map(kept).collect();
         }
         if let Some(value) = get("VOICE_PARSE_MODELS") {
             let models: Vec<String> = value.split(',').map(|s| s.trim().to_owned()).collect();
             ensure!(
-                !models.is_empty() && models.len() <= 5 && models.iter().all(|m| slug(m)),
+                !models.is_empty() && models.len() <= 5 && models.iter().all(|m| valid(m)),
                 "VOICE_PARSE_MODELS must be 1-5 comma-separated provider/model slugs"
             );
-            config.parse_models = models;
+            config.parse_models = models.into_iter().map(kept).collect();
         }
         if let Some(value) = get("VOICE_STT_MODEL") {
             ensure!(
-                slug(&value),
+                valid(&value),
                 "VOICE_STT_MODEL must be a provider/model slug"
             );
-            config.stt_model = value;
+            config.stt_model = kept(value);
         }
         if let Some(n) = positive("VOICE_DAILY_UTTERANCES_PER_STORE")? {
             config.daily_utterances_per_store =
@@ -261,13 +306,6 @@ impl VoiceConfig {
         }
         config.require_zdr = flag(&get, "VOICE_REQUIRE_ZDR");
         config.allow_eval_headers = flag(&get, "VOICE_ALLOW_EVAL_HEADERS");
-        if let Some(value) = get("VOICE_MODEL_PROVIDER") {
-            config.provider = match value.to_ascii_lowercase().as_str() {
-                "openrouter" => VoiceProvider::OpenRouter,
-                "scripted" => VoiceProvider::Scripted,
-                _ => bail!("VOICE_MODEL_PROVIDER must be openrouter or scripted"),
-            };
-        }
         if config.provider == VoiceProvider::Scripted {
             require_scripted_opt_in(&get, "VOICE_MODEL_PROVIDER")?;
             config.models = vec!["scripted/voice".into()];
@@ -418,6 +456,61 @@ mod tests {
                 "{pairs:?}"
             );
         }
+    }
+    #[test]
+    fn gemini_provider_defaults_and_overrides() {
+        let c = VoiceConfig::from_lookup(lookup(&[
+            ("VOICE_MODEL_PROVIDER", "Gemini"),
+            ("GEMINI_API_KEY", "k"),
+        ]))
+        .unwrap();
+        assert_eq!(c.provider, VoiceProvider::Gemini);
+        assert_eq!(c.models, ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"]);
+        assert_eq!(
+            c.parse_models,
+            ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+        );
+        assert_eq!(c.stt_model, "gemini-3.5-flash-lite");
+        let c = VoiceConfig::from_lookup(lookup(&[
+            ("VOICE_MODEL_PROVIDER", "gemini"),
+            ("GEMINI_API_KEY", "k"),
+            ("VOICE_MODELS", "google/gemini-x, gemini-y"),
+            ("VOICE_PARSE_MODELS", "gemini-z"),
+            ("VOICE_STT_MODEL", "google/gemini-s"),
+        ]))
+        .unwrap();
+        assert_eq!(c.models, ["gemini-x", "gemini-y"]);
+        assert_eq!(c.parse_models, ["gemini-z"]);
+        assert_eq!(c.stt_model, "gemini-s");
+        assert!(
+            VoiceConfig::from_lookup(lookup(&[
+                ("VOICE_MODEL_PROVIDER", "gemini"),
+                ("GEMINI_API_KEY", "k"),
+                ("VOICE_MODELS", "openai/gpt-4o"),
+            ]))
+            .is_err()
+        );
+    }
+    #[test]
+    fn gemini_requires_key_and_refuses_zdr() {
+        assert!(VoiceConfig::from_lookup(lookup(&[("VOICE_MODEL_PROVIDER", "gemini")])).is_err());
+        assert!(
+            VoiceConfig::from_lookup(lookup(&[
+                ("VOICE_MODEL_PROVIDER", "gemini"),
+                ("GEMINI_API_KEY", " "),
+            ]))
+            .is_err()
+        );
+        assert!(
+            VoiceConfig::from_lookup(lookup(&[
+                ("VOICE_MODEL_PROVIDER", "gemini"),
+                ("GEMINI_API_KEY", "k"),
+                ("VOICE_REQUIRE_ZDR", "1"),
+            ]))
+            .is_err()
+        );
+        // The key is only required in gemini mode.
+        assert!(VoiceConfig::from_lookup(lookup(&[])).is_ok());
     }
     #[test]
     fn scripted_forbidden_in_production() {

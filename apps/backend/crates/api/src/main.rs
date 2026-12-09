@@ -120,6 +120,14 @@ async fn serve(analytics: Option<Arc<PostHogAnalytics>>) -> anyhow::Result<()> {
                 .transpose()?
                 .map(|client| Arc::new(client) as Arc<dyn taphoa_api::voice::VoiceModel>);
         }
+        taphoa_api::voice::VoiceProvider::Gemini => {
+            let client = taphoa_api::voice::gemini::GeminiVoice::new(
+                taphoa_api::voice::gemini::GeminiConfig::from_env()?,
+                taphoa_api::voice::gemini::DEFAULT_BASE_URL,
+                voice_config.model_timeout,
+            )?;
+            state.voice.model = Some(Arc::new(client));
+        }
         taphoa_api::voice::VoiceProvider::Scripted => {
             tracing::warn!("voice uses the scripted provider for local/e2e runs");
             state.voice.model = Some(Arc::new(taphoa_api::voice::scripted::MarkerVoiceModel));
