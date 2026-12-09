@@ -2604,13 +2604,16 @@ fn startup_rejects_invalid_system1_configuration() {
         ),
     ];
     for (config, expected) in cases {
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_taphoa-api"))
-            .env_clear()
-            .env("CLERK_ISSUER", "https://test.clerk.accounts.dev")
-            .env("DATABASE_URL", "invalid-url")
-            .envs(config.iter().copied())
-            .output()
-            .unwrap();
+        let output = std::process::Command::new(
+            std::env::var("CARGO_BIN_EXE_taphoa-api")
+                .unwrap_or_else(|_| env!("CARGO_BIN_EXE_taphoa-api").to_string()),
+        )
+        .env_clear()
+        .env("CLERK_ISSUER", "https://test.clerk.accounts.dev")
+        .env("DATABASE_URL", "invalid-url")
+        .envs(config.iter().copied())
+        .output()
+        .unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(!output.status.success());
         assert!(stderr.contains(expected), "{stderr}");

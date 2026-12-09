@@ -19,15 +19,18 @@ fn starts_with_only_the_edge_card() {
         .unwrap();
     let token = "edge-only-test-token-with-at-least-32-characters";
     let mut worker = Worker(
-        Command::new(env!("CARGO_BIN_EXE_taphoa-infer"))
-            .env_clear()
-            .env("EDGE_MODELS_CARD", fixtures.join("edge-models.json"))
-            .env("MODEL_DIR", &fixtures)
-            .env("INFERENCE_BIND", port.to_string())
-            .env("INFERENCE_TOKEN", token)
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap(),
+        Command::new(
+            std::env::var("CARGO_BIN_EXE_taphoa-infer")
+                .unwrap_or_else(|_| env!("CARGO_BIN_EXE_taphoa-infer").to_string()),
+        )
+        .env_clear()
+        .env("EDGE_MODELS_CARD", fixtures.join("edge-models.json"))
+        .env("MODEL_DIR", &fixtures)
+        .env("INFERENCE_BIND", port.to_string())
+        .env("INFERENCE_TOKEN", token)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap(),
     );
     let started = Instant::now();
     let mut stream = loop {
