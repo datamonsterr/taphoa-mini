@@ -221,7 +221,7 @@ jobs:
 
       - name: Upload smoke gate report
         if: always() && steps.preflight.outputs.can_run == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ml-accuracy-gate-smoke-report
           path: |
@@ -297,7 +297,7 @@ jobs:
 
       - name: Upload full gate report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ml-accuracy-gate-full-report
           path: |
@@ -402,7 +402,7 @@ jobs:
 
       - name: Upload edge gate report
         if: always() && steps.live.outputs.enabled == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ml-accuracy-gate-edge-report
           path: ${{ runner.temp }}/edge-result.json
