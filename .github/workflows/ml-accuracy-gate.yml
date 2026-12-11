@@ -94,7 +94,7 @@ jobs:
           python-version: '3.12'
 
       - name: Cache pip dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pip
           key: ml-gate-pip-${{ runner.os }}-${{ hashFiles('ml/gate/requirements-ci.txt') }}
@@ -165,7 +165,7 @@ jobs:
 
       - name: Cache pip dependencies
         if: steps.preflight.outputs.can_run == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pip
           key: ml-gate-pip-${{ runner.os }}-${{ hashFiles('ml/gate/requirements-ci.txt') }}
@@ -174,7 +174,7 @@ jobs:
 
       - name: Cache downloaded models & datasets
         if: steps.preflight.outputs.can_run == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/taphoa-gate
           key: ml-gate-data-${{ runner.os }}-${{ inputs.dataset_uri || 'v2' }}-${{ hashFiles('ml/gate/registry.yaml') }}
@@ -244,7 +244,7 @@ jobs:
           python-version: '3.12'
 
       - name: Cache pip dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pip
           key: ml-gate-pip-${{ runner.os }}-${{ hashFiles('ml/gate/requirements-ci.txt') }}
@@ -252,7 +252,7 @@ jobs:
             ml-gate-pip-${{ runner.os }}-
 
       - name: Cache downloaded models & datasets
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/taphoa-gate
           key: ml-gate-data-${{ runner.os }}-${{ inputs.dataset_uri || 'v2' }}-${{ hashFiles('ml/gate/registry.yaml') }}
@@ -369,7 +369,7 @@ jobs:
       # are accessible from fork PRs.
       - name: Cache pinned edge models
         if: steps.live.outputs.enabled == 'true' && github.event_name == 'pull_request'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ env.EDGE_CACHE }}/edge-models-hf
           key: edge-models-${{ runner.os }}-${{ hashFiles('ml/edge/models.json') }}
