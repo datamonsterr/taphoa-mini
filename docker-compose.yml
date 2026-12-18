@@ -2,7 +2,7 @@ name: taphoa-mini
 
 services:
   postgres:
-    image: pgvector/pgvector:0.8.7-pg18-trixie
+    image: pgvector/pgvector:1.0.0-pg18-trixie
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-taphoa}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-taphoa}
